@@ -1,7 +1,7 @@
 // JPR Coach · función health-ingest
 // Recibe los datos que envía el atajo "JPR Salud" desde el iPhone de cada cliente.
 // Supabase > Edge Functions > Deploy a new function > Via Editor > nombre: health-ingest
-// Después, en los detalles de la función, desactivar "Verify JWT".
+// Verify JWT desactivado: la función comprueba el código de cada cliente.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const sb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
@@ -22,8 +22,8 @@ export function toNum(v: unknown): number | null {
     // el último separador es el decimal: "1.234,5" o "1,234.5"
     s = lastC > lastD ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
   } else if (lastC >= 0) {
-    s = /^-?\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
-  } else if (lastD >= 0 && /^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+    s = /^-?[1-9]\d{0,2}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+  } else if (lastD >= 0 && /^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) { // "0.035" es decimal
     s = s.replace(/\./g, ''); // "8.432" en español = ocho mil
   }
   const n = parseFloat(s);
@@ -50,14 +50,36 @@ const madridDay = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Mad
 const inRange = (n: number | null, lo: number, hi: number) => (n != null && n >= lo && n <= hi ? n : null);
 const round = (n: number | null, d = 1) => (n == null ? null : Math.round(n * 10 ** d) / 10 ** d);
 
+/* El atajo a veces manda una lista (una línea por muestra) en vez de un solo valor.
+   Según el dato se suma, se hace la media o se coge el más reciente. */
+const listOf = (v: unknown): unknown[] => Array.isArray(v) ? v : (v != null && /\n/.test(String(v)) ? String(v).split(/\n+/).map(x => x.trim()).filter(Boolean) : (v == null || v === '' ? [] : [v]));
+const nums = (v: unknown) => listOf(v).map(toNum).filter((n): n is number => n != null);
+// Pasos y calorías: con "Agrupar por día" llega 1-2 totales (se coge el mayor); sin agrupar, muchas muestras (se suman)
+const total = (v: unknown) => { const ns = nums(v); if (!ns.length) return null; return ns.length <= 3 ? Math.max(...ns) : ns.reduce((a, b) => a + b, 0); };
+const avg = (v: unknown) => { const ns = nums(v); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : null; };
+const first = (v: unknown) => { const ns = nums(v); return ns.length ? ns[0] : null; };
+// Sueño: un solo valor ("7:20", "7 h 20 min", minutos o segundos) o una lista de tramos ("46:30" = 46 min 30 s)
+function sleepTotal(v: unknown): number | null {
+  const xs = listOf(v); if (!xs.length) return null;
+  if (xs.length === 1) return sleepHours(xs[0]);
+  let min = 0, any = false;
+  for (const x of xs) {
+    const r = String(x).trim(); let m: RegExpMatchArray | null;
+    if ((m = r.match(/^(\d{1,2}):(\d{2}):(\d{2})$/))) { min += +m[1] * 60 + +m[2] + +m[3] / 60; any = true; }
+    else if ((m = r.match(/^(\d{1,3}):(\d{2})$/))) { min += +m[1] + +m[2] / 60; any = true; }
+    else { const h = sleepHours(r); if (h != null) { min += /min|h/i.test(r) ? h * 60 : (toNum(r) ?? 0) / 60; any = true; } }
+  }
+  return any ? min / 60 : null;
+}
+
 export function parsePayload(b: Record<string, unknown>) {
   return {
-    steps: round(inRange(toNum(b.steps ?? b.pasos), 0, 150000), 0),
-    active_kcal: round(inRange(toNum(b.active_kcal ?? b.calorias), 0, 15000), 0),
-    resting_hr: round(inRange(toNum(b.resting_hr ?? b.fc_reposo), 25, 150), 0),
-    hrv_ms: round(inRange(toNum(b.hrv_ms ?? b.vfc), 1, 300), 0),
-    sleep_h: round(inRange(sleepHours(b.sleep_h ?? b.sueno), 0, 20), 2),
-    weight_kg: round(inRange(toNum(b.weight_kg ?? b.peso), 25, 350), 1),
+    steps: round(inRange(total(b.steps ?? b.pasos), 0, 150000), 0),
+    active_kcal: round(inRange(total(b.active_kcal ?? b.calorias), 0, 15000), 0),
+    resting_hr: round(inRange(avg(b.resting_hr ?? b.fc_reposo), 25, 150), 0),
+    hrv_ms: round(inRange(avg(b.hrv_ms ?? b.vfc), 1, 300), 0),
+    sleep_h: round(inRange(sleepTotal(b.sleep_h ?? b.sueno), 0, 20), 2),
+    weight_kg: round(inRange(first(b.weight_kg ?? b.peso), 25, 350), 1),
   };
 }
 
@@ -84,7 +106,7 @@ Deno.serve(async (req) => {
   }
   // Lo que llegó (sin el código), para revisar el atajo si algo no cuadra
   const raw: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(body)) if (!['token', 'codigo'].includes(k)) raw[k] = typeof v === 'string' ? v.slice(0, 80) : v;
+  for (const [k, v] of Object.entries(body)) if (!['token', 'codigo'].includes(k)) raw[k] = typeof v === 'string' ? v.slice(0, 400) : v;
   await sb.from('health_links').update({ last_sync_at: new Date().toISOString(), last_payload: raw }).eq('client_id', link.client_id);
 
   return json({ ok: true, guardado: Object.keys(row).filter(k => !['client_id', 'day', 'updated_at'].includes(k)) });
