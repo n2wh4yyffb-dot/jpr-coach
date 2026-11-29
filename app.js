@@ -661,7 +661,7 @@ const tplAll = () => { try { return JSON.parse((S.settings || {}).plan_templates
 async function tplSaveAll(list){ await api.saveSetting('plan_templates', JSON.stringify(list)); await refreshSettings(); }
 const cleanDays = days => days.map(d => ({name: (d.name || '').trim() || 'Día', notes: (d.notes || '').trim(), exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => {
       const o = {...x, name: x.name.trim(), video: (x.video || '').trim()};
-      if (o.detail?.length){ o.detail = o.detail.map(z => ({reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), note: String(z.note || '').trim()}));
+      if (o.detail?.length){ o.detail = o.detail.map(z => ({reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: z.type || '', note: String(z.note || '').trim()}));
         o.sets = String(o.detail.length); const rs = o.detail.map(z => z.reps || '-'); o.reps = rs.every(r => r === rs[0]) ? rs[0] : rs.join('/'); o.load = ''; o.rir = ''; }
       else delete o.detail;
       return o; })}));
@@ -675,6 +675,16 @@ const phOf = (t, st, i) => { const d = detOf(t, i), lk = t?.load ? String(parseF
 /* Serie de back-off: la nota de la serie dice "back off" (o "drop"). Se apunta la serie inicial y hasta 3 bajadas de peso. */
 const BO_DROPS = 3;
 const isBackoff = d => /back\s*-?\s*off|backoff|drop\s*set/i.test(d?.note || '');
+/* Tipo de cada serie: normal, superserie (sin descanso, enlazada con el siguiente ejercicio) o back off (serie inicial + bajadas).
+   Con series distintas se elige serie a serie; en modo simple, para todo el ejercicio (back off = la última serie). */
+const SET_TYPES = [['', 'Serie'], ['super', 'Superserie'], ['backoff', 'Back off']];
+const setTypeOf = (t, i) => {
+  const d = detOf(t, i);
+  if (d){ if (d.type) return d.type; if (isBackoff(d)) return 'backoff'; return t?.kind === 'super' ? 'super' : ''; }
+  const n = Math.max(1, parseInt(t?.sets) || 1);
+  return t?.kind === 'super' ? 'super' : t?.kind === 'backoff' && i === n - 1 ? 'backoff' : '';
+};
+const hasType = (t, ty) => (t?.detail?.length ? t.detail.map((_, i) => setTypeOf(t, i)) : [t?.kind === ty ? ty : '']).includes(ty);
 const dropsOf = st => (st.drops || []).filter(d => d && (String(d.kg || '').trim() || String(d.reps || '').trim()))
   .map(d => ({kg: String(d.kg || '').trim().replace(',', '.'), reps: String(d.reps || '').trim()}));
 const repsFor = (t, i) => { const d = detOf(t, i); if (d && d.reps) return parseInt(d.reps) || d.reps; const rs = String(t?.reps || '').split('/'); return parseInt(rs[Math.min(i, rs.length - 1)]) || ''; };
@@ -1424,16 +1434,21 @@ VIEWS.planEdit = async () => {
               <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             ${x.detail?.length ? `<div class="det">
-              <div class="det-row det-h"><span>Serie</span><span>Reps</span><span>Kg</span><span>RIR</span><span>Nota de la serie</span><span></span></div>
-              ${x.detail.map((d, k) => `<div class="det-row"><span class="n">${k + 1}</span>
+              <div class="det-row det-h"><span>Serie</span><span>Tipo</span><span>Reps</span><span>Kg</span><span>RIR</span><span></span></div>
+              ${x.detail.map((d, k) => { const ty = setTypeOf(x, k); return `<div class="det-row ty-${ty || 'n'}"><span class="n">${k + 1}</span>
+                <select class="in ty" data-path="days.${di}.exercises.${xi}.detail.${k}.type">${SET_TYPES.map(([v, l]) => `<option value="${v}" ${ty === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
                 ${['reps','kg','rir'].map(f => `<input class="in" data-path="days.${di}.exercises.${xi}.detail.${k}.${f}" value="${esc(d[f] || '')}" ${f !== 'reps' ? 'inputmode="decimal"' : ''}>`).join('')}
-                <input class="in nt" data-path="days.${di}.exercises.${xi}.detail.${k}.note" value="${esc(d.note || '')}" placeholder="Ej.: drop set">
-                <button class="mini bad" data-act="detDel" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar serie">${icon('x')}</button></div>`).join('')}
+                <button class="mini bad" data-act="detDel" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar serie">${icon('x')}</button>
+                <input class="in nt" data-path="days.${di}.exercises.${xi}.detail.${k}.note" value="${esc(d.note || '')}" placeholder="Nota de la serie (opcional)"></div>`; }).join('')}
               <div class="row between" style="margin-top:6px"><button class="btn ghost sm" data-act="detAdd" data-d="${di}" data-x="${xi}">${icon('plus')} Serie</button><button class="btn ghost sm" data-act="detOff" data-d="${di}" data-x="${xi}">Todas iguales</button></div>
               <div class="grid4" style="grid-template-columns:1fr 2fr;margin-top:6px"><div><div class="lbl">Descanso</div><input class="in" data-path="days.${di}.exercises.${xi}.rest" value="${esc(x.rest || '')}"></div><div></div></div>
             </div>` : `<div class="grid4" style="grid-template-columns:.7fr 1.5fr .7fr 1fr 1fr">
               ${[['sets','Series'],['reps','Reps'],['rir','RIR'],['rest','Descanso'],['load','Carga']].map(([k,l]) => `<div><div class="lbl">${l}</div><input class="in" data-path="days.${di}.exercises.${xi}.${k}" value="${esc(x[k])}"></div>`).join('')}
             </div>
+            <label class="tyrow"><span>Tipo de series</span><select class="in ty" data-path="days.${di}.exercises.${xi}.kind">
+              <option value="" ${!x.kind ? 'selected' : ''}>Serie normal</option>
+              <option value="super" ${x.kind === 'super' ? 'selected' : ''}>Superserie (con el siguiente ejercicio)</option>
+              <option value="backoff" ${x.kind === 'backoff' ? 'selected' : ''}>Back off en la última serie</option></select></label>
             <button class="btn ghost sm" style="margin:4px 0 2px" data-act="detOn" data-d="${di}" data-x="${xi}">${icon('edit')} Series distintas (reps, kg o nota por serie)</button>`}
             <input class="in" data-path="days.${di}.exercises.${xi}.notes" value="${esc(x.notes)}" placeholder="${esc(exTip(x.name) ? 'Explicación automática: ' + exTip(x.name) : 'Notas de técnica (opcional)')}" style="font-size:14px;padding:9px 10px">
             <input class="in" type="url" data-path="days.${di}.exercises.${xi}.video" value="${esc(x.video || '')}" placeholder="Enlace del vídeo (opcional)" style="font-size:14px;padding:9px 10px;margin-top:6px">
@@ -1535,7 +1550,7 @@ VIEWS.train = async () => {
         <div class="small muted">${d.exercises.length} ejercicios. ${last ? `Último: ${relDate(last.date)}` : 'Sin hacer todavía'}</div>
         <div class="target">${d.exercises.slice(0, 4).map(x => `<span class="chip">${esc(x.name || 'Ejercicio')}</span>`).join('')}${d.exercises.length > 4 ? `<span class="chip">+${d.exercises.length - 4}</span>` : ''}</div>
         <details class="exlist"><summary>Ver ejercicios, vídeos y cómo se hacen</summary>${d.exercises.map(x => `<div class="exrow">
-          <div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(x.name || 'Ejercicio')}</b><span class="tiny muted" style="white-space:nowrap">${[x.detail?.length ? `${x.detail.length} series: ${esc(detReps(x))}` : x.sets && `${esc(x.sets)} x ${esc(x.reps || '-')}`, x.rir && `RIR ${esc(x.rir)}`, restOf(x, d.name) && `desc. ${mmss(restOf(x, d.name))}`].filter(Boolean).join(' · ')}</span></div>
+          <div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(x.name || 'Ejercicio')}</b><span class="tiny muted" style="white-space:nowrap">${[x.detail?.length ? `${x.detail.length} series: ${esc(detReps(x))}` : x.sets && `${esc(x.sets)} x ${esc(x.reps || '-')}`, hasType(x, 'super') && 'superserie', hasType(x, 'backoff') && 'back off', x.rir && `RIR ${esc(x.rir)}`, restOf(x, d.name) && `desc. ${mmss(restOf(x, d.name))}`].filter(Boolean).join(' · ')}</span></div>
           ${exTip(x.name) ? `<div class="extip">${esc(exTip(x.name))}</div>` : ''}
           ${coachNote(x) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(x))}</div>` : ''}
           ${exVideo(x) ? `<div class="vids">${videoLinks(exVideo(x), x.name)}</div>` : ''}</div>`).join('')}</details>
@@ -1664,14 +1679,14 @@ VIEWS.session = async () => {
       const t = e._target || {};
       return `<div class="exs">
         <div class="exs-head"><b>${esc(e.exercise)}</b>
-          <div class="target">${t.sets ? `<span class="chip">${esc(t.sets)} series</span>` : ''}${t.reps && !t.detail?.length ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${restOf(t, s.day_name) ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(restOf(t, s.day_name))}</span>` : t.rest ? `<span class="chip">${esc(t.rest)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
+          <div class="target">${t.sets ? `<span class="chip">${esc(t.sets)} series</span>` : ''}${t.reps && !t.detail?.length ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : ''}${hasType(t, 'super') ? `<span class="chip ty-super">Superserie${s.entries[ei + 1] ? ` + ${esc(s.entries[ei + 1].exercise)}` : ''}</span>` : ''}${hasType(t, 'backoff') ? '<span class="chip ty-bo">Back off</span>' : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${restOf(t, s.day_name) ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(restOf(t, s.day_name))}</span>` : t.rest ? `<span class="chip">${esc(t.rest)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
           ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
           ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
           ${exVideo({...t, name: e.exercise}) ? `<div class="vids">${videoLinks(exVideo({...t, name: e.exercise}), e.exercise)}</div>` : ''}
           ${e._last ? `<div class="tiny muted" style="margin-top:4px">"Anterior" es lo que hiciste ${esc(relDate(e._last.date))}.</div>` : ''}
         </div>
         <div class="set-head"><span>Serie</span><span>Anterior</span><span>Kg</span><span>Reps</span><span>RIR</span><span></span></div>
-        ${e.sets.map((st, si) => { const dt = detOf(t, si) || {}; return `<div class="set ${st._done ? 'done' : ''}" data-set="${ei}.${si}">
+        ${e.sets.map((st, si) => { const dt = detOf(t, si) || {}, ty = setTypeOf(t, si); return `${ty === 'super' ? `<div class="set-tag ty-super">Superserie${s.entries[ei + 1] ? ` con ${esc(s.entries[ei + 1].exercise)}` : ''}: sin descanso, haz a continuación la serie del siguiente ejercicio</div>` : ty === 'backoff' ? '<div class="set-tag ty-bo">Back off: serie inicial y bajadas de peso</div>' : ''}<div class="set ${st._done ? 'done' : ''} ${ty ? 'ty-' + ty : ''}" data-set="${ei}.${si}">
           <span class="n">${si + 1}</span>
           <span class="prev">${st._prev && (st._prev.kg || st._prev.reps) ? `${esc(st._prev.kg || '-')}<i>×</i>${esc(st._prev.reps || '-')}${st._prev.rir !== undefined && st._prev.rir !== '' ? `<em>RIR ${esc(st._prev.rir)}</em>` : ''}` : '-'}</span>
           <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.kg" value="${esc(st.kg)}" placeholder="${esc(phOf(t, st, si).kg)}">
@@ -1679,13 +1694,13 @@ VIEWS.session = async () => {
           <input class="in rir" inputmode="numeric" data-path="entries.${ei}.sets.${si}.rir" value="${esc(st.rir ?? '')}" placeholder="${esc(phOf(t, st, si).rir)}">
           <button class="tick" data-act="setDone" data-e="${ei}" data-s="${si}" aria-label="Hecha">${icon('check')}</button>
         </div>
-        ${isBackoff(dt) ? Array.from({length: BO_DROPS}, (_, k) => { const d = (st.drops || [])[k] || {}, pd = (st._ph.drops || [])[k] || {}, pv = (st._prev?.drops || [])[k];
+        ${ty === 'backoff' ? Array.from({length: BO_DROPS}, (_, k) => { const d = (st.drops || [])[k] || {}, pd = (st._ph.drops || [])[k] || {}, pv = (st._prev?.drops || [])[k];
           return `<div class="set drop ${st._done ? 'done' : ''}"><span class="n">↓${k + 1}</span>
             <span class="prev">${pv && (pv.kg || pv.reps) ? `${esc(pv.kg || '-')}<i>×</i>${esc(pv.reps || '-')}` : '<span class="muted">Bajada</span>'}</span>
             <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.drops.${k}.kg" value="${esc(d.kg || '')}" placeholder="${esc(pd.kg || 'kg')}">
             <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.${si}.drops.${k}.reps" value="${esc(d.reps || '')}" placeholder="${esc(pd.reps || 'reps')}">
             <span></span><span></span></div>`; }).join('') : ''}
-        ${dt.note ? `<div class="set-cn">Serie ${si + 1}: ${esc(dt.note)}${isBackoff(dt) ? '. Apunta la serie inicial arriba y cada bajada de peso en ↓1, ↓2 y ↓3 (la última si la haces).' : ''}</div>` : ''}
+        ${dt.note ? `<div class="set-cn">Serie ${si + 1}: ${esc(dt.note)}${ty === 'backoff' ? '. Apunta la serie inicial arriba y cada bajada de peso en ↓1, ↓2 y ↓3 (la última si la haces).' : ''}</div>` : ''}
         <div class="set-note ${st._done || st.note ? '' : 'hidden'}" data-note="${ei}.${si}"><input class="in" data-path="entries.${ei}.sets.${si}.note" value="${esc(st.note || '')}" placeholder="¿Cómo ha ido la serie ${si + 1}? (opcional)"></div>`; }).join('')}
         <div class="exs-foot row between"><button class="btn ghost sm" data-act="setAdd" data-e="${ei}">${icon('plus')} Serie</button>${e.sets.length > 1 ? `<button class="btn ghost sm" data-act="setDel" data-e="${ei}">Quitar serie</button>` : ''}</div>
       </div>`; }).join('')}</div>
@@ -2584,10 +2599,12 @@ const ACT = {
     const nice = z => /^aprox/i.test(z) ? 'Aproximación' : cap(z);
     const m = Math.max(n, parts.length > 1 ? parts.length : 0);
     x.detail = Array.from({length: m}, (_, i) => { const z = parts.length > 1 ? parts[i] ?? '' : parts[0] ?? '';
-      return {reps: isR(z) ? z.replace(/\s*reps?\.?$/i, '') : '', kg, rir: x.rir || '', note: z && !isR(z) ? nice(z) : ''}; }); render(); },
+      const note = z && !isR(z) ? nice(z) : '', bo = isBackoff({note});
+      return {reps: isR(z) ? z.replace(/\s*reps?\.?$/i, '') : '', kg, rir: x.rir || '', type: bo || (x.kind === 'backoff' && i === m - 1) ? 'backoff' : x.kind === 'super' ? 'super' : '', note: bo ? '' : note}; }); render(); },
   detAdd: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: l.reps || '', kg: l.kg || '', rir: l.rir || '', note: ''}); render(); },
   detDel: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x]; if (x.detail.length === 1) return toast('Deja al menos una serie'); x.detail.splice(+el.dataset.k, 1); render(); },
   detOff: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], d = x.detail || [];
+    const tys = d.map((_, i) => setTypeOf(x, i)); x.kind = tys.includes('super') ? 'super' : tys.includes('backoff') ? 'backoff' : '';
     x.sets = String(d.length || x.sets); x.reps = d[0]?.reps || x.reps; x.rir = d[0]?.rir || x.rir; if (d[0]?.kg) x.load = String(d[0].kg).replace('.', ',') + ' kg'; delete x.detail; render(); },
   exDel: el => { const ex = S.draft.days[el.dataset.d].exercises; ex.splice(el.dataset.x, 1); render(); },
   exMove: el => { reorder(S.draft.days[el.dataset.d].exercises, +el.dataset.x, +el.dataset.dir); render(); },
@@ -2630,7 +2647,9 @@ const ACT = {
     row.querySelector('[data-path$=".kg"]').value = st.kg; row.querySelector('[data-path$=".reps"]').value = st.reps;
     const ri = row.querySelector('[data-path$=".rir"]'); if (ri) ri.value = st.rir ?? '';
     const e = S.draft.entries[el.dataset.e], lastSet = +el.dataset.s === e.sets.length - 1;
-    if (st._done) restTimer(restOf(t, S.draft.day_name), lastSet ? 'último de este ejercicio' : `antes de la serie ${+el.dataset.s + 2}`); else restTimer(0);
+    if (st._done && setTypeOf(t, +el.dataset.s) === 'super'){ restTimer(0); const nx = S.draft.entries[+el.dataset.e + 1]; toast(`Superserie: sin descanso${nx ? `, ahora ${nx.exercise}` : ''}`, 2500);
+      const tgt = document.querySelector(`[data-set="${+el.dataset.e + 1}.${+el.dataset.s}"]`) || document.querySelector(`[data-set="${+el.dataset.e + 1}.0"]`); tgt?.scrollIntoView({behavior: 'smooth', block: 'center'}); }
+    else if (st._done) restTimer(restOf(t, S.draft.day_name), lastSet ? 'último de este ejercicio' : `antes de la serie ${+el.dataset.s + 2}`); else restTimer(0);
   },
   setAdd: el => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); render(); },
   setDel: el => { S.draft.entries[el.dataset.e].sets.pop(); render(); },
@@ -2807,7 +2826,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 36;
+const APP_VERSION = 37;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
