@@ -2443,6 +2443,8 @@ VIEWS.healthConnect = async () => {
   return shell('Salud del iPhone', `
     <div class="card row between" style="gap:10px"><div><b><span class="live ${link.last_sync_at ? '' : 'off'}"></span>${link.last_sync_at ? 'Conectado' : 'Falta instalar el atajo'}</b><div class="small muted">Último envío: <span data-ago="${esc(link.last_sync_at || '')}">${esc(ago(link.last_sync_at))}</span></div></div>
       <span class="badge ${link.last_sync_at ? 'ok' : 'warn'}">${link.last_sync_at ? 'Recibiendo' : 'Pendiente'}</span></div>
+    <a class="btn gold block" href="shortcuts://run-shortcut?name=JPR%20Salud" style="margin-top:10px">${icon('send')} Enviar mis datos ahora</a>
+    <p class="tiny muted" style="margin:6px 0 0">Abre el atajo JPR Salud y manda los datos de hoy. Al volver a la app se actualiza solo.</p>
     ${pst !== 'on' ? pushCardHTML(pst) : ''}
     <div class="sec-title">Instálalo en 3 pasos</div>
     <div class="card stack hsteps">
@@ -2457,9 +2459,9 @@ VIEWS.healthConnect = async () => {
     <div class="sec-title">Que se envíe solo</div>
     <div class="card small stack" style="gap:6px">
       <div>En Atajos, pestaña <b>Automatización</b>, toca <b>+</b> y crea estas dos. En las dos elige <b>Ejecutar inmediatamente</b> y el atajo <b>JPR Salud</b>:</div>
-      <div><b>Al despertar:</b> Alarma › Al detenerse.</div>
-      <div><b>Al cargar el móvil:</b> Cargador › Está conectado.</div>
-      <div class="tiny muted">El iPhone solo deja leer Salud con el móvil desbloqueado, por eso usamos momentos en los que lo tienes en la mano.</div>
+      <div><b>Al abrir una app:</b> App › elige WhatsApp o Instagram (la que más uses) › Se abre.</div>
+      <div><b>Por la noche:</b> Hora del día › 21:30 › Diariamente.</div>
+      <div class="tiny muted">El iPhone solo deja leer Salud con el móvil desbloqueado. Si el atajo salta con el móvil bloqueado (alarma, cargador) no envía nada, por eso usamos momentos en los que lo estás usando. Si un día no llegan datos, toca "Enviar mis datos ahora".</div>
     </div>
     ${days.length ? `<div class="sec-title">Tus datos</div><div id="healthBox">${healthBoxHTML(link, days, false)}</div>` : '<div id="healthBox"></div>'}
     <div class="sec-title">Qué compartes</div>
@@ -2491,7 +2493,10 @@ VIEWS.healthConnect.mount = () => {
     // Si llega el primer envío mientras está en esta pantalla, se actualiza sola
     const tick = setInterval(() => document.querySelectorAll('[data-ago]').forEach(el => { el.textContent = ago(el.dataset.ago || null); }), 30000);
     let unsub = () => {}; try { unsub = api.subscribeHealth(S.me.id, () => render()); } catch(e){}
-    S.cleanup = () => { clearInterval(tick); unsub(); };
+    // Al volver desde Atajos, recarga para ver el envío aunque el tiempo real se haya cortado
+    const back = () => { if (document.visibilityState === 'visible') setTimeout(() => { if ($('#hTok')) render(); }, 1500); };
+    document.addEventListener('visibilitychange', back);
+    S.cleanup = () => { clearInterval(tick); unsub(); document.removeEventListener('visibilitychange', back); };
   }
 };
 
@@ -2827,7 +2832,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 38;
+const APP_VERSION = 39;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
