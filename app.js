@@ -676,11 +676,11 @@ const phOf = (t, st, i) => { const d = detOf(t, i), lk = t?.load ? String(parseF
 const BO_DROPS = 3;
 const isBackoff = d => /back\s*-?\s*off|backoff|drop\s*set/i.test(d?.note || '');
 /* Tipo de cada serie: normal, superserie (sin descanso, enlazada con el siguiente ejercicio) o back off (serie inicial + bajadas).
-   Con series distintas se elige serie a serie; en modo simple, para todo el ejercicio (back off = la última serie). */
+   Por defecto todas son series normales: el coach añade una superserie o un back off con sus botones cuando quiere. */
 const SET_TYPES = [['', 'Serie'], ['super', 'Superserie'], ['backoff', 'Back off']];
 const setTypeOf = (t, i) => {
   const d = detOf(t, i);
-  if (d){ if (d.type) return d.type; if (isBackoff(d)) return 'backoff'; return t?.kind === 'super' ? 'super' : ''; }
+  if (d){ if (d.type) return d.type; return t?.kind === 'super' ? 'super' : ''; }
   const n = Math.max(1, parseInt(t?.sets) || 1);
   return t?.kind === 'super' ? 'super' : t?.kind === 'backoff' && i === n - 1 ? 'backoff' : '';
 };
@@ -1434,21 +1434,19 @@ VIEWS.planEdit = async () => {
               <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             ${x.detail?.length ? `<div class="det">
-              <div class="det-row det-h"><span>Serie</span><span>Tipo</span><span>Reps</span><span>Kg</span><span>RIR</span><span></span></div>
+              <div class="det-row det-h"><span>Serie</span><span>Reps</span><span>Kg</span><span>RIR</span><span></span></div>
               ${x.detail.map((d, k) => { const ty = setTypeOf(x, k); return `<div class="det-row ty-${ty || 'n'}"><span class="n">${k + 1}</span>
-                <select class="in ty" data-path="days.${di}.exercises.${xi}.detail.${k}.type">${SET_TYPES.map(([v, l]) => `<option value="${v}" ${ty === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
                 ${['reps','kg','rir'].map(f => `<input class="in" data-path="days.${di}.exercises.${xi}.detail.${k}.${f}" value="${esc(d[f] || '')}" ${f !== 'reps' ? 'inputmode="decimal"' : ''}>`).join('')}
                 <button class="mini bad" data-act="detDel" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar serie">${icon('x')}</button>
+                ${ty ? `<span class="ty-pill ty-${ty}">${ty === 'super' ? 'Superserie con el siguiente ejercicio' : 'Back off: serie inicial y bajadas'}<button data-act="detTypeClear" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar">${icon('x')}</button></span>` : ''}
                 <input class="in nt" data-path="days.${di}.exercises.${xi}.detail.${k}.note" value="${esc(d.note || '')}" placeholder="Nota de la serie (opcional)"></div>`; }).join('')}
-              <div class="row between" style="margin-top:6px"><button class="btn ghost sm" data-act="detAdd" data-d="${di}" data-x="${xi}">${icon('plus')} Serie</button><button class="btn ghost sm" data-act="detOff" data-d="${di}" data-x="${xi}">Todas iguales</button></div>
+              <div class="row between" style="margin-top:6px"><span class="row wrap" style="gap:4px"><button class="btn ghost sm" data-act="detAdd" data-d="${di}" data-x="${xi}">${icon('plus')} Serie</button><button class="btn ghost sm ty-super" data-act="detAdd" data-ty="super" data-d="${di}" data-x="${xi}">${icon('plus')} Superserie</button><button class="btn ghost sm ty-bo" data-act="detAdd" data-ty="backoff" data-d="${di}" data-x="${xi}">${icon('plus')} Back off</button></span><button class="btn ghost sm" data-act="detOff" data-d="${di}" data-x="${xi}">Todas iguales</button></div>
               <div class="grid4" style="grid-template-columns:1fr 2fr;margin-top:6px"><div><div class="lbl">Descanso</div><input class="in" data-path="days.${di}.exercises.${xi}.rest" value="${esc(x.rest || '')}"></div><div></div></div>
             </div>` : `<div class="grid4" style="grid-template-columns:.7fr 1.5fr .7fr 1fr 1fr">
               ${[['sets','Series'],['reps','Reps'],['rir','RIR'],['rest','Descanso'],['load','Carga']].map(([k,l]) => `<div><div class="lbl">${l}</div><input class="in" data-path="days.${di}.exercises.${xi}.${k}" value="${esc(x[k])}"></div>`).join('')}
             </div>
-            <label class="tyrow"><span>Tipo de series</span><select class="in ty" data-path="days.${di}.exercises.${xi}.kind">
-              <option value="" ${!x.kind ? 'selected' : ''}>Serie normal</option>
-              <option value="super" ${x.kind === 'super' ? 'selected' : ''}>Superserie (con el siguiente ejercicio)</option>
-              <option value="backoff" ${x.kind === 'backoff' ? 'selected' : ''}>Back off en la última serie</option></select></label>
+            ${x.kind === 'super' ? `<div class="tyrow"><span class="ty-pill ty-super">Superserie con el siguiente ejercicio<button data-act="kindClear" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></span></div>`
+              : `<div class="tyrow"><button class="btn ghost sm ty-super" data-act="kindSuper" data-d="${di}" data-x="${xi}">${icon('plus')} Superserie</button><button class="btn ghost sm ty-bo" data-act="boAdd" data-d="${di}" data-x="${xi}">${icon('plus')} Back off</button></div>`}
             <button class="btn ghost sm" style="margin:4px 0 2px" data-act="detOn" data-d="${di}" data-x="${xi}">${icon('edit')} Series distintas (reps, kg o nota por serie)</button>`}
             <input class="in" data-path="days.${di}.exercises.${xi}.notes" value="${esc(x.notes)}" placeholder="${esc(exTip(x.name) ? 'Explicación automática: ' + exTip(x.name) : 'Notas de técnica (opcional)')}" style="font-size:14px;padding:9px 10px">
             <input class="in" type="url" data-path="days.${di}.exercises.${xi}.video" value="${esc(x.video || '')}" placeholder="Enlace del vídeo (opcional)" style="font-size:14px;padding:9px 10px;margin-top:6px">
@@ -2599,12 +2597,15 @@ const ACT = {
     const nice = z => /^aprox/i.test(z) ? 'Aproximación' : cap(z);
     const m = Math.max(n, parts.length > 1 ? parts.length : 0);
     x.detail = Array.from({length: m}, (_, i) => { const z = parts.length > 1 ? parts[i] ?? '' : parts[0] ?? '';
-      const note = z && !isR(z) ? nice(z) : '', bo = isBackoff({note});
-      return {reps: isR(z) ? z.replace(/\s*reps?\.?$/i, '') : '', kg, rir: x.rir || '', type: bo || (x.kind === 'backoff' && i === m - 1) ? 'backoff' : x.kind === 'super' ? 'super' : '', note: bo ? '' : note}; }); render(); },
-  detAdd: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: l.reps || '', kg: l.kg || '', rir: l.rir || '', note: ''}); render(); },
+      return {reps: isR(z) ? z.replace(/\s*reps?\.?$/i, '') : '', kg, rir: x.rir || '', type: x.kind === 'super' ? 'super' : '', note: z && !isR(z) ? nice(z) : ''}; }); render(); },
+  detAdd: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: l.reps || '', kg: l.kg || '', rir: l.rir || '', type: el.dataset.ty || '', note: ''}); render(); },
+  detTypeClear: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x]; x.detail[+el.dataset.k].type = ''; if (x.kind === 'super') x.kind = ''; render(); },
+  kindSuper: el => { S.draft.days[el.dataset.d].exercises[el.dataset.x].kind = 'super'; render(); },
+  kindClear: el => { S.draft.days[el.dataset.d].exercises[el.dataset.x].kind = ''; render(); },
+  boAdd: el => { ACT.detOn(el); const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: l.reps || '', kg: l.kg || '', rir: '', type: 'backoff', note: ''}); render(); },
   detDel: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x]; if (x.detail.length === 1) return toast('Deja al menos una serie'); x.detail.splice(+el.dataset.k, 1); render(); },
   detOff: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], d = x.detail || [];
-    const tys = d.map((_, i) => setTypeOf(x, i)); x.kind = tys.includes('super') ? 'super' : tys.includes('backoff') ? 'backoff' : '';
+    x.kind = d.some(z => z.type === 'super') ? 'super' : '';
     x.sets = String(d.length || x.sets); x.reps = d[0]?.reps || x.reps; x.rir = d[0]?.rir || x.rir; if (d[0]?.kg) x.load = String(d[0].kg).replace('.', ',') + ' kg'; delete x.detail; render(); },
   exDel: el => { const ex = S.draft.days[el.dataset.d].exercises; ex.splice(el.dataset.x, 1); render(); },
   exMove: el => { reorder(S.draft.days[el.dataset.d].exercises, +el.dataset.x, +el.dataset.dir); render(); },
@@ -2826,7 +2827,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 37;
+const APP_VERSION = 38;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
