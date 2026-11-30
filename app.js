@@ -659,6 +659,17 @@ const exVideo = x => (x?.video && String(x.video).trim()) || vidFor(x?.name || x
 /* Plantillas de entreno del coach (planes o días ya montados para reutilizar) */
 const tplAll = () => { try { return JSON.parse((S.settings || {}).plan_templates || '[]') || []; } catch(e){ return []; } };
 async function tplSaveAll(list){ await api.saveSetting('plan_templates', JSON.stringify(list)); await refreshSettings(); }
+/* Los enlaces de vídeo que traen los planes (por ejemplo, leídos del PDF) se guardan en la biblioteca de vídeos
+   para los ejercicios que todavía no tienen uno. Así salen solos en las próximas plantillas y planes. */
+async function learnVideos(days){
+  await refreshSettings(); const lib = vidAll(); let n = 0;
+  days.forEach(d => d.exercises.forEach(x => { const name = (x.name || '').trim(), url = String(x.video || '').split(/\s+/).find(u => /^https?:\/\//i.test(u));
+    if (!name || !url) return; const key = vWords(name).join(' ');
+    if (key && !Object.keys(lib).some(k => vWords(k).join(' ') === key)){ lib[name] = url; n++; } }));
+  if (n){ await api.saveSetting('ex_videos', JSON.stringify(lib)); await refreshSettings(); }
+  return n;
+}
+const draftFromImport = im => im.days.map(d => ({name: d.name, notes: (d.notes || []).join('\n'), exercises: d.exercises.length ? d.exercises : [blankEx()]}));
 const cleanDays = days => days.map(d => ({name: (d.name || '').trim() || 'Día', notes: (d.notes || '').trim(), exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => {
       const o = {...x, name: x.name.trim(), video: (x.video || '').trim()};
       if (o.detail?.length){ o.detail = o.detail.map(z => ({reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: z.type || '', note: String(z.note || '').trim()}));
@@ -1401,16 +1412,21 @@ const blankEx = () => ({name:'', sets:'3', reps:'10', rir:'', rest:'90 s', load:
 VIEWS.planEdit = async () => {
   await refreshSettings();
   if (!S.draft){
-    if (S.p.tpl){ const t = tplAll().find(x => x.id === S.p.tplId); S.draft = t ? clone(t) : {id: null, name: 'Nueva plantilla', notes: '', days: [{name: 'Día A', exercises: [blankEx()]}]}; }
+    if (S.p.tpl && S.p.imported){ const im = S.p.imported; S.draft = {id: null, name: im.name, notes: im.notes || '', days: draftFromImport(im)}; }
+    else if (S.p.tpl){ const t = tplAll().find(x => x.id === S.p.tplId); S.draft = t ? clone(t) : {id: null, name: 'Nueva plantilla', notes: '', days: [{name: 'Día A', exercises: [blankEx()]}]}; }
+    else if (S.p.fromTpl){ const t = tplAll().find(x => x.id === S.p.fromTpl); S.draft = {id: null, client_id: S.p.clientId, name: t ? t.name : 'Plan de entrenamiento', notes: t?.notes || '', active: true, days: t ? clone(t.days) : [{name: 'Día A', exercises: [blankEx()]}]}; }
     else if (S.p.planId){ const plans = await api.plans(S.p.clientId); S.draft = clone(plans.find(p => p.id === S.p.planId)); }
     else if (S.p.imported){ const im = S.p.imported; S.draft = {id: null, client_id: S.p.clientId, name: im.name, notes: im.notes || '', active: true,
-      days: im.days.map(d => ({name: d.name, notes: (d.notes || []).join('\n'), exercises: d.exercises.length ? d.exercises : [blankEx()]}))}; }
+      days: draftFromImport(im)}; }
     else S.draft = {id: null, client_id: S.p.clientId, name: 'Bloque 1', notes: '', active: true, days: [{name: 'Día A', exercises: [blankEx()]}]};
   }
   const p = S.draft;
   const tpls = tplAll();
   return shell(S.p.tpl ? (S.p.tplId ? 'Editar plantilla' : 'Nueva plantilla') : S.p.planId ? 'Editar plan' : 'Nuevo plan', `
-    ${S.p.imported ? `<div class="card cream small" style="margin-bottom:14px"><b>Plan leído del PDF${S.p.src ? ` «${esc(S.p.src.replace(/\.pdf$/i, ''))}»` : ''}</b><br>Revisa los ejercicios, las series y las repeticiones antes de guardar. Los calentamientos y la movilidad no se pasan al plan, y el cardio y el core sin series quedan como notas del día. Al guardar, este pasa a ser el plan activo de tu cliente.</div>` : ''}
+    ${S.p.imported ? `<div class="card cream small" style="margin-bottom:14px"><b>Plan leído del PDF${S.p.src ? ` «${esc(S.p.src.replace(/\.pdf$/i, ''))}»` : ''}</b><br>Revisa los ejercicios, las series y las repeticiones antes de guardar. Los calentamientos y la movilidad no se pasan al plan, y el cardio y el core sin series quedan como notas del día. ${S.p.tpl ? 'Al guardar, queda como plantilla en tu biblioteca y puedes asignarla a los clientes que quieras.' : 'Al guardar, este pasa a ser el plan activo de tu cliente.'} Los enlaces de vídeo del PDF se guardan también en tu biblioteca de vídeos.</div>` : ''}
+    ${S.p.fromTpl ? `<div class="card cream small" style="margin-bottom:14px"><b>Plan creado desde una plantilla</b><br>Ajústalo para este cliente si hace falta. Lo que cambies aquí no toca la plantilla.</div>` : ''}
+    ${(() => { const xs = p.days.flatMap(d => d.exercises).filter(x => (x.name || '').trim()); if (!xs.length) return ''; const ok = xs.filter(x => exVideo(x)).length;
+      return `<div class="small ${ok === xs.length ? 'muted' : ''}" style="margin:0 2px 12px">${ok} de ${xs.length} ejercicios con vídeo${ok < xs.length ? '. Los que no tienen vídeo están marcados: pega el enlace y se guardará en tu biblioteca.' : '.'}</div>`; })()}
     <div class="stack">
       <label class="f">${S.p.tpl ? 'Nombre de la plantilla' : 'Nombre del plan'}<input class="in" data-path="name" value="${esc(p.name)}"></label>
       <label class="f">Indicaciones generales<textarea class="in" data-path="notes" placeholder="Por ejemplo: 3 días por semana, deja 1-2 repeticiones en reserva">${esc(p.notes)}</textarea></label>
@@ -1449,7 +1465,8 @@ VIEWS.planEdit = async () => {
               : `<div class="tyrow"><button class="btn ghost sm ty-super" data-act="kindSuper" data-d="${di}" data-x="${xi}">${icon('plus')} Superserie</button><button class="btn ghost sm ty-bo" data-act="boAdd" data-d="${di}" data-x="${xi}">${icon('plus')} Back off</button></div>`}
             <button class="btn ghost sm" style="margin:4px 0 2px" data-act="detOn" data-d="${di}" data-x="${xi}">${icon('edit')} Series distintas (reps, kg o nota por serie)</button>`}
             <input class="in" data-path="days.${di}.exercises.${xi}.notes" value="${esc(x.notes)}" placeholder="${esc(exTip(x.name) ? 'Explicación automática: ' + exTip(x.name) : 'Notas de técnica (opcional)')}" style="font-size:14px;padding:9px 10px">
-            <input class="in" type="url" data-path="days.${di}.exercises.${xi}.video" value="${esc(x.video || '')}" placeholder="Enlace del vídeo (opcional)" style="font-size:14px;padding:9px 10px;margin-top:6px">
+            <input class="in" type="url" data-path="days.${di}.exercises.${xi}.video" value="${esc(x.video || '')}" placeholder="${esc((x.name || '').trim() && vidFor(x.name) ? 'Sale el vídeo de tu biblioteca (pega otro enlace para cambiarlo)' : 'Enlace del vídeo (opcional)')}" style="font-size:14px;padding:9px 10px;margin-top:6px">
+            ${(x.name || '').trim() && !exVideo(x) ? `<div class="small" style="margin:4px 2px 0;color:#b4532a">Sin vídeo</div>` : ''}
           </div>`).join('')}
         <textarea class="in" data-path="days.${di}.notes" rows="2" placeholder="Notas del día: cardio, core, avisos (opcional)" style="font-size:14px;margin:8px 0 0">${esc(d.notes || '')}</textarea>
         <div class="day-foot"><button class="btn sm light" data-act="exAdd" data-d="${di}">${icon('plus')} Añadir ejercicio</button></div>
@@ -1745,11 +1762,13 @@ VIEWS.videoLib.mount = () => {
 VIEWS.tplList = async () => {
   await refreshSettings(); const all = tplAll();
   return shell('Plantillas de entreno', `
-    <p class="small" style="margin:0 2px 10px">Entrenamientos ya montados para reutilizar. Al crear o editar el plan de un cliente, elige "Añadir desde tus plantillas" y añade la plantilla entera o solo uno de sus días. Lo que cambies luego en el plan del cliente no toca la plantilla.</p>
+    <p class="small" style="margin:0 2px 10px">Entrenamientos ya montados para reutilizar. Sube el PDF de un entreno y queda guardado como plantilla, con sus vídeos. Después toca "Asignar" para dárselo a un cliente, o en el plan de un cliente elige "Añadir desde tus plantillas" para añadir la plantilla entera o solo uno de sus días. Lo que cambies luego en el plan del cliente no toca la plantilla.</p>
+    <label class="btn light block" style="margin-bottom:12px">${icon('upload')} Crear plantilla desde PDF<input type="file" accept="application/pdf,.pdf" hidden data-tplpdf></label>
     ${all.length ? `<div class="list">${all.map(t => `<div class="card">
       <div class="row between"><div class="grow"><h3>${esc(t.name)}</h3>
-        <div class="small muted">${t.days.length} ${t.days.length === 1 ? 'día' : 'días'}, ${t.days.reduce((a, d) => a + d.exercises.length, 0)} ejercicios: ${esc(t.days.map(d => d.name).join(', '))}</div></div></div>
-      <div class="row wrap" style="margin-top:10px"><button class="btn sm" data-act="tplEdit" data-id="${esc(t.id)}">${icon('edit')} Editar</button>
+        <div class="small muted">${t.days.length} ${t.days.length === 1 ? 'día' : 'días'}, ${t.days.reduce((a, d) => a + d.exercises.length, 0)} ejercicios: ${esc(t.days.map(d => d.name).join(', '))}</div>
+        ${(() => { const xs = t.days.flatMap(d => d.exercises), ok = xs.filter(x => exVideo(x)).length; return xs.length ? `<div class="small ${ok === xs.length ? 'muted' : ''}">${ok} de ${xs.length} con vídeo</div>` : ''; })()}</div></div>
+      <div class="row wrap" style="margin-top:10px"><button class="btn sm gold" data-act="tplAssign" data-id="${esc(t.id)}">${icon('user')} Asignar</button><button class="btn sm" data-act="tplEdit" data-id="${esc(t.id)}">${icon('edit')} Editar</button>
         <button class="mini bad" data-act="tplDel" data-id="${esc(t.id)}" aria-label="Borrar">${icon('trash')}</button></div></div>`).join('')}</div>`
       : empty('Aún no tienes plantillas', 'Crea una aquí o abre cualquier plan de un cliente y toca "Guardar también como plantilla".')}
     <button class="btn gold block" style="margin-top:12px" data-act="tplNew">${icon('plus')} Nueva plantilla</button>`, {backBtn: true, sub: 'Tu biblioteca'});
@@ -2162,6 +2181,18 @@ function docsHTML(docs, urls, kind, asCoach){
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.matches && t.matches('[data-cmp]')){ S.p[t.dataset.cmp] = t.value; render(); }
+  if (t.matches && t.matches('[data-tplpdf]')){
+    const f = t.files[0]; t.value = ''; if (!f) return;
+    if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast('Solo se pueden subir archivos PDF');
+    if (f.size > 15 * 1024 * 1024) return toast('El PDF pesa más de 15 MB');
+    toast('Leyendo el PDF', 15000);
+    try { const imp = await planFromPdf(new Uint8Array(await f.arrayBuffer()), f.name);
+      if (!imp.nEx) return toast('No he encontrado ejercicios con series en este PDF. Puedes crear la plantilla a mano.', 5000);
+      toast(`He leído ${imp.nDays} ${imp.nDays === 1 ? 'día' : 'días'} y ${imp.nEx} ejercicios. Revísalo y guarda la plantilla.`, 4000);
+      go('planEdit', {tpl: true, imported: imp, src: f.name}); }
+    catch(err){ toast('No he podido leer este PDF. ' + (err.message || '')); }
+    return;
+  }
   if (t.matches && t.matches('[data-docup]')){
     const f = t.files[0]; t.value = ''; if (!f) return;
     if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast('Solo se pueden subir archivos PDF');
@@ -2550,6 +2581,17 @@ const ACT = {
   openVidLib: () => go('videoLib'),
   openTpl: () => go('tplList'),
   tplNew: () => go('planEdit', {tpl: true}),
+  async tplAssign(el){
+    const t = tplAll().find(x => x.id === el.dataset.id); if (!t) return;
+    let cl = []; try { cl = await api.clients(); } catch(e){ return toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : e.message); }
+    if (!cl.length) return toast('Todavía no tienes clientes');
+    modal(`<h2>Asignar "${esc(t.name)}"</h2><p class="muted">Se crea un plan nuevo para el cliente con esta plantilla. Podrás revisarlo antes de guardarlo, y al guardar pasa a ser su plan activo.</p>
+      <select class="in" id="asgCl" style="margin-top:10px">${cl.map(c => `<option value="${esc(c.id)}">${esc(c.full_name || c.email || 'Cliente')}</option>`).join('')}</select>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn" data-x="ok">Continuar</button></div>`, (m, close) => {
+      m.querySelector('[data-x=no]').onclick = close;
+      m.querySelector('[data-x=ok]').onclick = () => { const cid = m.querySelector('#asgCl').value; close(); go('planEdit', {clientId: cid, fromTpl: t.id}); };
+    });
+  },
   tplEdit: el => go('planEdit', {tpl: true, tplId: el.dataset.id}),
   async tplDel(el){ const t = tplAll().find(x => x.id === el.dataset.id); if (!t || !(await confirmBox('Borrar plantilla', `Se borrará "${t.name}". Los planes de tus clientes no cambian.`, 'Borrar', true))) return;
     try { await tplSaveAll(tplAll().filter(x => x.id !== t.id)); toast('Plantilla borrada'); render(); } catch(e){ toast(e.message); } },
@@ -2622,13 +2664,15 @@ const ACT = {
     p.name = p.name.trim() || 'Plan de entrenamiento';
     p.days = cleanDays(p.days);
     if (!p.days.some(d => d.exercises.length)) return toast('Añade al menos un ejercicio con nombre');
+    const nv = await learnVideos(p.days).catch(e => { console.warn('No se han guardado los vídeos', e); return 0; });
+    const vMsg = nv ? ` y ${nv} ${nv === 1 ? 'vídeo nuevo' : 'vídeos nuevos'} en tu biblioteca` : '';
     if (S.p.tpl){ el.disabled = true;
       try { const all = tplAll(), t = {id: p.id || uid(), name: p.name.trim() || 'Plantilla', notes: (p.notes || '').trim(), days: p.days};
         const i = all.findIndex(x => x.id === t.id); if (i >= 0) all[i] = t; else all.push(t);
-        await tplSaveAll(all); toast('Plantilla guardada'); back(); } catch(e){ toast(e.message); el.disabled = false; }
+        await tplSaveAll(all); toast('Plantilla guardada' + vMsg, 4000); back(); } catch(e){ toast(e.message); el.disabled = false; }
       return; }
     p.id = p.id || uid(); el.disabled = true;
-    try { await api.savePlan(p); toast('Plan guardado'); S.p.tab = 'train'; back(); } catch(e){ toast(e.message); el.disabled = false; }
+    try { await api.savePlan(p); toast('Plan guardado' + vMsg, 4000); S.p.tab = 'train'; back(); } catch(e){ toast(e.message); el.disabled = false; }
   },
   mealAdd: () => { S.draft.meals.push({name: 'Comida', time: '', notes: '', options: [], _text: ''}); render(); },
   async mealDel(el){ if (!(await confirmBox('Quitar comida', `Se quitará "${S.draft.meals[el.dataset.m].name}" y sus opciones.`, 'Quitar', true))) return; S.draft.meals.splice(el.dataset.m, 1); render(); },
