@@ -793,20 +793,49 @@ function sessT0(cid, plan, day){
   return v;
 }
 const durTxt = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ''}`.trim() : `${m} min`;
+/* Alarma del descanso. En iPhone el sonido solo se puede preparar en un toque del usuario:
+   se desbloquea al marcar la serie y suena al acabar (3 pitidos cortos y uno largo). */
+let audioCtx = null, wakeLock = null;
+function audioUnlock(){
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const b = audioCtx.createBuffer(1, 1, 22050), src = audioCtx.createBufferSource(); src.buffer = b; src.connect(audioCtx.destination); src.start(0);
+  } catch(e){}
+}
+function beep(freq, at, dur, vol = .5){
+  const a = audioCtx, o = a.createOscillator(), g = a.createGain();
+  o.type = 'square'; o.frequency.value = freq; o.connect(g); g.connect(a.destination);
+  g.gain.setValueAtTime(0, a.currentTime + at); g.gain.linearRampToValueAtTime(vol, a.currentTime + at + .01);
+  g.gain.setValueAtTime(vol, a.currentTime + at + dur - .05); g.gain.linearRampToValueAtTime(0, a.currentTime + at + dur);
+  o.start(a.currentTime + at); o.stop(a.currentTime + at + dur + .02);
+}
+function restAlarm(){
+  try { navigator.audioSession && (navigator.audioSession.type = 'transient'); } catch(e){}
+  try { if (audioCtx){ audioCtx.state === 'suspended' && audioCtx.resume(); [0, .35, .7].forEach(t => beep(988, t, .18)); beep(1319, 1.05, .9, .6); } } catch(e){}
+  try { navigator.vibrate && navigator.vibrate([400, 150, 400, 150, 700]); } catch(e){}
+  setTimeout(() => { try { navigator.audioSession && (navigator.audioSession.type = 'auto'); } catch(e){} }, 2500);
+}
+async function keepAwake(on){
+  try {
+    if (on && !wakeLock && navigator.wakeLock){ wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    else if (!on && wakeLock){ await wakeLock.release(); wakeLock = null; }
+  } catch(e){ wakeLock = null; }
+}
 function restTimer(secs, label = ''){
   clearInterval(restT); let bar = document.getElementById('restbar');
-  if (!secs){ bar && bar.remove(); return; }
+  if (!secs){ bar && bar.remove(); keepAwake(false); return; }
+  audioUnlock(); keepAwake(true);
   if (!bar){ bar = document.createElement('div'); bar.id = 'restbar'; document.body.appendChild(bar); }
   const end = Date.now() + secs * 1000; let fired = false;
   const draw = () => {
-    if (S.view !== 'session'){ clearInterval(restT); bar.remove(); return; }
+    if (S.view !== 'session'){ clearInterval(restT); bar.remove(); keepAwake(false); return; }
     const left = Math.max(0, Math.round((end - Date.now()) / 1000));
     bar.className = left ? '' : 'go';
     bar.innerHTML = left ? `<div class="rb-l"><span>Descanso</span>${label ? `<small>${esc(label)}</small>` : ''}</div><b class="rb-n">${mmss(left)}</b><div class="rb-btns"><button data-r="15">+15 s</button><button data-r="x">Saltar</button></div>`
       : `<div class="rb-l"><span>¡Ya!</span><small>Descanso terminado</small></div><b class="rb-n">Siguiente serie</b><div class="rb-btns"><button data-r="x">OK</button></div>`;
-    bar.querySelectorAll('button').forEach(b => b.onclick = () => b.dataset.r === 'x' ? (clearInterval(restT), bar.remove()) : restTimer(left + 15, label));
-    if (!left && !fired){ fired = true; clearInterval(restT); try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch(e){}
-      try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 880; o.connect(g); g.connect(a.destination); g.gain.setValueAtTime(.25, a.currentTime); g.gain.exponentialRampToValueAtTime(.001, a.currentTime + .6); o.start(); o.stop(a.currentTime + .6); } catch(e){} }
+    bar.querySelectorAll('button').forEach(b => b.onclick = () => b.dataset.r === 'x' ? (clearInterval(restT), bar.remove(), keepAwake(false)) : restTimer(left + 15, label));
+    if (!left && !fired){ fired = true; clearInterval(restT); restAlarm(); keepAwake(false); }
   };
   draw(); restT = setInterval(draw, 500);
 }
@@ -3518,7 +3547,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 39;
+const APP_VERSION = 43;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
