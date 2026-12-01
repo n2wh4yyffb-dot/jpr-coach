@@ -197,6 +197,24 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 .opt .k{padding:10px 0 10px 16px;font-style:italic;font-stretch:65%;font-weight:800;color:var(--gold);font-size:20px;line-height:1.1}
 .opt .v{padding:11px 16px 11px 0;font-size:15px}
 .opt.special{background:var(--cream)}
+.calc{border:1px solid var(--rule);border-radius:var(--r);background:#f6f7f8;font-size:13px}
+.calc-row{display:flex;gap:8px;padding:6px 10px;border-bottom:1px solid var(--rule-2)}
+.calc-row .n{min-width:14px;color:var(--gold, #9c7a3c);font-weight:700}
+.calc-row.off{background:#fbf1ea}
+.calc-row .warn,.calc-row .miss{color:#b4532a}
+.calc-row .miss{display:block;margin-top:2px}
+.calc-avg{padding:7px 10px}
+.opts{display:flex;flex-direction:column;gap:8px}
+.obox{border:1px solid var(--rule);border-radius:var(--r);background:#fff}
+.obox-top{display:flex;gap:8px;align-items:flex-start;padding:8px 8px 6px}
+.obox-top .n{min-width:18px;padding-top:11px;text-align:center;color:var(--gold);font-weight:700;font-style:italic}
+.obox textarea[data-grow]{resize:none;overflow:hidden;min-height:46px;font-size:15px;line-height:1.4}
+.ocalc{padding:0 12px 8px 34px;font-size:13px;color:#5b6570}
+.ocalc:empty{display:none}
+.ocalc .warn,.ocalc .miss{color:#b4532a}
+.ocalc .miss{display:block;margin-top:2px}
+.okcal{display:block;margin-top:5px;font-size:12.5px;color:#6b7480;font-variant-numeric:tabular-nums}
+.lnk{background:none;border:0;padding:0 2px;color:var(--navy, #202a34);text-decoration:underline;font:inherit;font-weight:700;cursor:pointer}
 .macros{display:grid;grid-template-columns:repeat(4,1fr);background:var(--navy);border-radius:var(--r);overflow:hidden}
 .macro{padding:11px 10px;text-align:left;border-left:1px solid var(--navy-3);color:#fff}
 .macro:first-child{border-left:0}
