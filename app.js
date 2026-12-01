@@ -991,6 +991,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
   <div class="card stack">
     <button class="btn light block" data-act="openTpl">${icon('copy')} Plantillas de entreno (${tplAll().length})</button>
     <button class="btn light block" data-act="openNutTpl">${icon('food')} Plantillas de alimentación (${nutTplAll().length})</button>
+    <button class="btn light block" data-act="openFoodLib">${icon('scale')} Tabla de alimentos (${FOODS_BASE.length + foodsMine().length})</button>
     <button class="btn light block" data-act="openVidLib">${icon('play', true)} Vídeos de ejercicios (${Object.keys(vidAll()).length})</button>
   </div>
   <div class="sec-title">Cómo te pagan</div>
@@ -1668,12 +1669,288 @@ function bindDraft(){
   });
 }
 
+/* ---------- Tabla de alimentos (valores medios por 100 g de parte comestible; en crudo salvo que diga cocido) ----------
+   [nombre, kcal, proteína, hidratos, grasa, peso de 1 unidad en g (0 si no aplica), otros nombres separados por |, libre (1 = no cuenta si no lleva cantidad)] */
+const FOODS_BASE = [
+  // Cereales, pan y tubérculos
+  ['Copos de avena', 372, 13.5, 59, 7, 0, 'avena|copos avena|harina de avena'],
+  ['Muesli sin azúcar', 360, 10, 62, 6, 0, 'muesli'],
+  ['Cereales corn flakes', 378, 7, 84, 0.9, 0, 'corn flakes|copos de maiz'],
+  ['Arroz', 354, 7, 78, 0.6, 0, 'arroz blanco|arroz basmati|arroz redondo|basmati|arroz vaporizado'],
+  ['Arroz integral', 350, 7.5, 74, 2.7, 0, ''],
+  ['Arroz cocido', 130, 2.7, 28, 0.3, 125, 'vasito de arroz|arroz hecho'],
+  ['Pasta', 355, 12.5, 71, 1.5, 0, 'macarrones|espaguetis|espagueti|tallarines|fideos|pasta blanca'],
+  ['Pasta integral', 340, 13, 64, 2.5, 0, 'macarrones integrales'],
+  ['Pasta cocida', 150, 5.5, 30, 0.9, 0, ''],
+  ['Quinoa', 368, 14, 64, 6, 0, 'quinua'],
+  ['Cuscús', 360, 12.8, 72, 0.6, 0, 'cuscus'],
+  ['Pan integral', 247, 10, 41, 3.4, 30, 'pan integral tostado|pan de molde integral|rebanada de pan integral'],
+  ['Pan', 265, 9, 49, 3.2, 30, 'pan blanco|barra de pan|pan tostado|tostada'],
+  ['Pan de hamburguesa integral', 255, 9.5, 45, 4, 60, 'pan de hamburguesa|pan hamburguesa'],
+  ['Pan de pita integral', 266, 9.8, 52, 1.7, 60, 'pan de pita|pita integral|pita'],
+  ['Tortilla de trigo integral', 300, 8.5, 48, 7.5, 40, 'tortillas de trigo|tortilla de trigo|wrap integral|tortilla mexicana'],
+  ['Pan rallado', 395, 13, 72, 5, 0, ''],
+  ['Tortitas de arroz', 387, 8, 81, 2.8, 8, 'tortita de arroz|tortitas arroz'],
+  ['Tortitas de maíz', 380, 8, 79, 3, 8, 'tortita de maiz|tortitas maiz'],
+  ['Biscotes integrales', 400, 12, 68, 6, 8, 'biscotes|biscote'],
+  ['Base de pizza fina', 280, 8, 52, 4, 160, 'base de pizza|masa de pizza|base fina'],
+  ['Patata', 77, 2, 17, 0.1, 150, 'patatas|patata asada|patata al horno|patata cocida|patata al micro'],
+  ['Boniato', 86, 1.6, 20, 0.1, 200, 'boniato asado|batata'],
+  ['Maíz dulce', 86, 3.2, 17, 1.2, 0, 'maiz'],
+  // Legumbres
+  ['Lentejas', 330, 24, 50, 1.1, 0, 'lentejas pardinas|lentejas en crudo|lentejas crudas'],
+  ['Lentejas cocidas', 116, 9, 20, 0.4, 0, 'lentejas de bote|lentejas en conserva'],
+  ['Garbanzos', 364, 19, 50, 6, 0, 'garbanzos crudos|garbanzos en crudo'],
+  ['Garbanzos cocidos', 130, 7.5, 18, 2.4, 0, 'garbanzos de bote|garbanzos en conserva'],
+  ['Alubias cocidas', 100, 7, 15, 0.5, 0, 'alubias de bote|judias blancas cocidas|alubias'],
+  ['Hummus', 170, 7, 14, 10, 0, 'humus'],
+  ['Edamame', 120, 11, 9, 5, 0, ''],
+  // Carne
+  ['Pechuga de pollo', 110, 23, 0, 1.5, 0, 'pollo|pechuga|pollo a la plancha|filete de pollo|pollo desmenuzado|pollo en tiras'],
+  ['Contramuslo de pollo', 120, 20, 0, 4.5, 0, 'contramuslo|muslo de pollo'],
+  ['Pechuga de pavo', 105, 24, 0, 1, 0, 'pavo|filete de pavo|pavo a la plancha'],
+  ['Fiambre de pavo', 95, 19, 2.5, 1.2, 15, 'fiambre de pechuga de pavo|pavo en lonchas|loncha de pavo'],
+  ['Carne picada de pollo o pavo', 140, 20, 0, 7, 0, 'carne picada de pollo|carne picada de pavo|pavo picado|pollo picado|carne picada|albondigas de pollo'],
+  ['Carne picada de ternera', 150, 20, 0, 8, 0, 'ternera picada'],
+  ['Ternera magra', 120, 21.5, 0, 3.5, 0, 'ternera|filete de ternera|ternera en taquitos|solomillo de ternera'],
+  ['Lomo de cerdo', 140, 21, 0, 6, 0, 'lomo|cinta de lomo|solomillo de cerdo'],
+  ['Jamón serrano', 200, 30, 0, 8.5, 15, 'jamon serrano sin tocino|jamon iberico|jamon curado'],
+  ['Jamón cocido extra', 105, 19, 1.5, 2.5, 15, 'jamon cocido|jamon york|loncha de jamon cocido'],
+  ['Hamburguesa de pollo', 150, 18, 3, 7, 100, 'burger de pollo'],
+  // Pescado y marisco
+  ['Merluza', 78, 17, 0, 1, 0, 'abadejo|bacalao fresco|pescado blanco|lenguado|gallo|rape|pescadilla|panga|lubina'],
+  ['Dorada', 100, 20, 0, 2.5, 0, ''],
+  ['Salmón', 200, 20, 0, 13, 0, 'salmon fresco'],
+  ['Salmón ahumado', 170, 22, 0, 9, 0, ''],
+  ['Atún al natural', 105, 24, 0, 1, 56, 'atun|lata de atun|atun en lata|atun al natural escurrido'],
+  ['Atún en aceite escurrido', 190, 26, 0, 9.5, 56, 'atun en aceite'],
+  ['Caballa', 190, 19, 0, 12, 0, 'caballa en lata'],
+  ['Sardinas', 165, 20, 0, 9, 0, 'sardinas en lata|boquerones'],
+  ['Gambas', 80, 18, 0, 1, 0, 'langostinos|gambas peladas|langostinos pelados|marisco'],
+  ['Mejillones', 85, 12, 3.5, 2, 0, 'mejillones al vapor'],
+  ['Surimi', 95, 8, 14, 0.5, 15, 'palitos de cangrejo'],
+  // Huevos
+  ['Huevo', 143, 12.6, 0.7, 9.5, 55, 'huevos|huevo cocido|huevos cocidos|huevo entero'],
+  ['Claras de huevo', 50, 11, 0.7, 0.2, 33, 'claras|clara|clara de huevo'],
+  // Lácteos
+  ['Leche semidesnatada', 46, 3.2, 4.7, 1.6, 0, 'leche'],
+  ['Leche desnatada', 34, 3.4, 4.8, 0.1, 0, ''],
+  ['Leche entera', 63, 3.1, 4.7, 3.6, 0, ''],
+  ['Bebida de soja', 40, 3.3, 2.5, 1.8, 0, 'leche de soja'],
+  ['Skyr natural', 63, 11, 4, 0.2, 150, 'skyr'],
+  ['Queso fresco batido 0 %', 47, 8, 3.6, 0.2, 0, 'queso batido|queso fresco batido|queso batido 0'],
+  ['Yogur natural', 61, 3.5, 4.7, 3.3, 125, 'yogur|yogures naturales'],
+  ['Yogur griego natural 0 %', 57, 10, 4, 0.2, 125, 'yogur griego 0|yogur griego natural'],
+  ['Yogur griego', 120, 4, 4, 10, 125, ''],
+  ['Yogur alto en proteína', 56, 9, 4, 0.3, 120, 'yogur proteina|yogures de proteinas|yogur proteinas|yogures proteinas|yogur proteico|yogures proteicos'],
+  ['Flan alto en proteína', 75, 8, 8, 1.3, 125, 'flan proteinas|flanes proteinas|flan proteico|flanes proteicos'],
+  ['Natillas altas en proteína', 75, 8, 8, 1.3, 125, 'natillas proteinas'],
+  ['Batido de proteínas listo para beber', 60, 10, 4.5, 0.5, 250, 'batido de proteinas|batido proteinas|batido proteico'],
+  ['Queso fresco', 200, 12.5, 3, 15, 0, 'queso fresco normal|queso de burgos'],
+  ['Queso fresco light', 110, 13, 3.5, 5, 0, 'queso fresco desnatado'],
+  ['Queso fresco Burgos 0 %', 70, 12, 4, 0.3, 0, 'queso burgos 0|queso de burgos 0'],
+  ['Queso cottage', 98, 11, 3.4, 4.3, 0, 'cottage'],
+  ['Requesón', 100, 11, 3.5, 4, 0, ''],
+  ['Mozzarella light', 160, 20, 2, 8, 0, 'mozzarella ligera'],
+  ['Mozzarella', 250, 18, 2, 19, 0, ''],
+  ['Parmesano', 390, 33, 0, 28, 0, 'queso parmesano|queso rallado'],
+  ['Queso curado', 400, 26, 0, 33, 0, 'queso semicurado|queso manchego'],
+  ['Proteína en polvo', 380, 78, 8, 5, 30, 'proteina whey|whey|proteinas en polvo|proteina de suero|scoop de proteina|cacito de proteina'],
+  // Grasas, frutos secos y semillas
+  ['Aceite de oliva', 899, 0, 0, 99.9, 0, 'aove|aceite|aceite de oliva virgen extra|aceite de oliva virgen'],
+  ['Aguacate', 160, 2, 1.8, 15, 150, ''],
+  ['Nueces', 654, 15, 7, 65, 5, 'nuez'],
+  ['Almendras', 600, 21, 7, 52, 1.2, 'almendra'],
+  ['Anacardos', 580, 18, 27, 46, 1.5, 'anacardo'],
+  ['Avellanas', 630, 15, 7, 61, 1.5, 'avellana'],
+  ['Nueces de Brasil', 660, 14, 4, 67, 5, 'nuez de brasil'],
+  ['Cacahuetes', 590, 26, 12, 49, 1, 'cacahuete'],
+  ['Crema de cacahuete', 600, 25, 14, 50, 0, 'mantequilla de cacahuete'],
+  ['Semillas de chía', 490, 17, 8, 31, 0, 'chia'],
+  ['Semillas de calabaza', 560, 30, 10, 46, 0, 'pipas de calabaza'],
+  ['Aceitunas', 145, 1, 1, 15, 4, 'aceituna'],
+  ['Chocolate negro 85 %', 600, 11, 20, 50, 10, 'chocolate negro|chocolate 85|onza de chocolate'],
+  ['Mantequilla', 740, 0.6, 0.6, 82, 0, ''],
+  // Fruta
+  ['Plátano', 94, 1.2, 20, 0.3, 120, 'platano|banana'],
+  ['Manzana', 53, 0.3, 12, 0.2, 150, ''],
+  ['Pera', 55, 0.4, 12, 0.1, 150, ''],
+  ['Naranja', 45, 0.9, 9, 0.2, 150, ''],
+  ['Mandarina', 45, 0.8, 9.5, 0.2, 70, ''],
+  ['Kiwi', 60, 1.1, 12, 0.5, 75, ''],
+  ['Fresas', 33, 0.7, 6, 0.3, 15, 'fresa|fresones'],
+  ['Frutos rojos', 45, 0.8, 9, 0.3, 0, 'arandanos|frambuesas|moras|frutos del bosque'],
+  ['Uvas', 70, 0.7, 16, 0.2, 5, 'uva'],
+  ['Melocotón', 40, 0.9, 9, 0.2, 150, 'melocotones|paraguaya|nectarina'],
+  ['Piña', 50, 0.5, 11, 0.1, 0, ''],
+  ['Sandía', 30, 0.6, 7, 0.2, 0, ''],
+  ['Melón', 34, 0.8, 7.5, 0.2, 0, ''],
+  ['Mango', 60, 0.8, 14, 0.4, 0, ''],
+  ['Cerezas', 63, 1, 14, 0.2, 8, 'cereza'],
+  ['Fruta', 55, 0.7, 12, 0.2, 150, 'pieza de fruta|fruta de temporada|fruta entera'],
+  ['Fruta pequeña', 55, 0.7, 12, 0.2, 100, 'pieza de fruta pequena'],
+  ['Dátiles', 280, 2.5, 70, 0.4, 8, 'datil'],
+  ['Pasas', 300, 3, 70, 0.5, 0, ''],
+  // Dulces, salsas y otros
+  ['Mermelada light', 150, 0.5, 35, 0, 15, 'mermelada sin azucar|mermelada'],
+  ['Miel', 304, 0.3, 82, 0, 15, ''],
+  ['Azúcar', 400, 0, 100, 0, 5, ''],
+  ['Kétchup', 110, 1.2, 25, 0.2, 15, 'ketchup'],
+  ['Mayonesa', 680, 1, 1, 75, 15, ''],
+  ['Salsa de tomate', 60, 1.5, 9, 2, 0, 'tomate frito'],
+  ['Tomate triturado', 30, 1.3, 4, 0.2, 0, 'tomate natural triturado|tomate rallado'],
+  ['Crema de verduras', 45, 1.2, 6, 1.8, 300, 'crema de calabacin|pure de verduras|crema'],
+  ['Barrita de proteínas', 330, 33, 30, 11, 60, 'barrita proteica|barrita de proteina|barritas de proteinas'],
+  ['Gazpacho', 45, 0.8, 4, 2.8, 250, 'salmorejo'],
+  ['Cacao puro en polvo', 350, 22, 15, 20, 0, 'cacao puro|cacao en polvo'],
+  // Verdura (libre si no lleva cantidad)
+  ['Verduras', 30, 1.8, 4, 0.3, 0, 'verdura|verduras salteadas|verduras al vapor|verduras a la plancha|verduras al horno|verdura libre|menestra|parrillada de verduras', 1],
+  ['Ensalada', 18, 1.2, 2.5, 0.2, 0, 'ensalada verde|ensalada mixta|lechuga|canonigos|rucula|brotes', 1],
+  ['Tomate', 20, 0.9, 3.5, 0.2, 120, 'tomates|tomate cherry|tomate en rodajas', 1],
+  ['Espinacas', 23, 2.9, 1.4, 0.4, 0, 'espinaca', 1],
+  ['Champiñones', 22, 3, 0.5, 0.3, 0, 'champinon|setas', 1],
+  ['Pimiento', 25, 1, 4.5, 0.2, 150, 'pimientos|pimiento rojo|pimiento verde', 1],
+  ['Cebolla', 40, 1.1, 8, 0.1, 100, 'cebollas', 1],
+  ['Zanahoria', 40, 0.9, 8, 0.2, 80, 'zanahorias', 1],
+  ['Calabacín', 17, 1.2, 2.5, 0.3, 200, 'calabacin', 1],
+  ['Brócoli', 34, 2.8, 4, 0.4, 0, 'brocoli|coliflor', 1],
+  ['Judías verdes', 31, 1.8, 4.5, 0.2, 0, 'judias verdes', 1],
+  ['Pepino', 12, 0.6, 2, 0.1, 150, '', 1],
+  ['Calabaza', 26, 1, 5.5, 0.1, 0, '', 1],
+  ['Puerro', 30, 1.5, 5, 0.3, 0, 'puerros', 1],
+  ['Espárragos', 20, 2.2, 2, 0.1, 0, 'esparragos trigueros', 1],
+  // Sin kcal que cuenten
+  ['Canela', 0, 0, 0, 0, 0, 'especias|oregano|pimenton|comino|curcuma|pimienta|hierbas', 1],
+  ['Café', 0, 0, 0, 0, 0, 'cafe solo|te|infusion|cafe', 1],
+  ['Edulcorante', 0, 0, 0, 0, 0, 'sacarina|stevia', 1],
+  ['Limón', 0, 0, 0, 0, 0, 'zumo de limon|limon|vinagre|ajo|sal|agua', 1],
+  ['Refresco cero', 0, 0, 0, 0, 330, 'refresco sin azucar|coca cola zero|refresco zero', 1],
+];
+
+/* ---------- Cálculo de kcal y macros de las opciones de una dieta (el coach lo ve en el editor y el cliente en su dieta) ---------- */
+// Tabla en uso: la base + los alimentos del coach (los suyos mandan si se llaman igual)
+const foodsMine = () => { try { return JSON.parse((S.settings || {}).foods_custom || '[]') || []; } catch(e){ return []; } };
+let _foodIdx = null, _foodKey = '';
+function foodIndex(){
+  const mine = foodsMine(), key = JSON.stringify(mine);
+  if (_foodIdx && _foodKey === key) return _foodIdx;
+  const byName = new Map();
+  FOODS_BASE.forEach(([n, k, p, c, f, u, al, free]) => byName.set(normEx(n), {n, k, p, c, f, u: u || 0, al: al || '', free: !!free, base: true}));
+  mine.forEach(x => byName.set(normEx(x.n), {n: x.n, k: +x.k || 0, p: +x.p || 0, c: +x.c || 0, f: +x.f || 0, u: +x.u || 0, al: x.al || '', free: false, base: false, mine: true}));
+  const idx = [];
+  byName.forEach(fd => [fd.n, ...String(fd.al).split('|')].map(s => s.trim()).filter(Boolean).forEach(name => { const w = fWords(name); if (w.length) idx.push({w, key: w.join(' '), fd}); }));
+  _foodIdx = idx; _foodKey = key; return idx;
+}
+const FSTOP = new Set(['de','del','con','en','al','a','la','el','los','las','y','o','u','un','una','unos','unas','sin','para','tu','su','mi','muy','poco','bien','natural','casero','casera','caseros','caseras','hecho','hecha','plancha','horno','crudo','cruda','peso','tipo','marca','extra']);
+const fWords = s => normEx(s).replace(/%/g, ' ').replace(/[^a-z0-9ñ]+/g, ' ').trim().split(' ').filter(w => w && !FSTOP.has(w) && !/^\d+$/.test(w))
+  .map(w => w.length > 4 && /[^aeiou]es$/.test(w) && !/(ces|ses)$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
+// Busca el alimento: el nombre con más palabras que aparecen todas en el texto; a igualdad, el que empieza antes
+function findFood(text){
+  const tw = fWords(text); if (!tw.length) return null;
+  let best = null;
+  for (const e of foodIndex()){
+    if (!e.w.every(w => tw.includes(w))) continue;
+    const pos = Math.min(...e.w.map(w => tw.indexOf(w)));
+    if (!best || e.w.length > best.n || (e.w.length === best.n && pos < best.pos)) best = {n: e.w.length, pos, fd: e.fd};
+  }
+  return best ? best.fd : null;
+}
+const UNIT_G = {g: 1, gr: 1, gramos: 1, gramo: 1, kg: 1000, ml: 1, l: 1000, cl: 10};
+const MEASURE_G = {cucharadita: 5, cucharaditas: 5, cucharada: 10, cucharadas: 10, onza: 10, onzas: 10, loncha: 15, lonchas: 15, rebanada: 30, rebanadas: 30, puñado: 25, puñados: 25, vaso: 200, vasos: 200, taza: 200, tazas: 200, bol: 250, cacito: 30, cacitos: 30, scoop: 30, scoops: 30, plato: 300, platos: 300};
+const NUM_WORD = {un: 1, una: 1, uno: 1, medio: 0.5, media: 0.5, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6};
+// Una parte de una opción ("50 g de copos de avena", "2 huevos", "1 lata de atún", "tomate")
+function calcPart(raw){
+  let t = raw.replace(/\([^)]*\)/g, ' ').replace(/^\s*(la\s+)?mitad\s+de\s+(una?|un)?\s*/i, '½ ').replace(/^\s*[^:]{0,30}:\s*/, m => /\d/.test(m) ? m : ' ').replace(/\s+/g, ' ').trim();
+  if (!t) return null;
+  // Cantidad: el primer número de la parte (con fracciones) y su unidad
+  const re = /(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|½|¼)\s*(kg|gr|gramos?|g|ml|cl|l)?\b\.?\s*/i;
+  let m = t.match(re), qty = null, unit = '', rest = t;
+  if (m){
+    const s = m[1].replace(',', '.');
+    qty = s === '½' ? 0.5 : s === '¼' ? 0.25 : s.includes('/') ? (+s.split('/')[0] / +s.split('/')[1]) : +s;
+    unit = (m[2] || '').toLowerCase(); rest = t.slice(m.index + m[0].length);
+  } else {
+    const w = t.match(/^(un|una|uno|medio|media|dos|tres|cuatro|cinco|seis)\s+(.*)$/i);
+    if (w){ qty = NUM_WORD[w[1].toLowerCase()]; rest = w[2]; }
+  }
+  rest = rest.replace(/^de\s+/i, '').split(/\s+[ou]\s+/i)[0];            // "skyr o queso batido": cuenta el primero
+  // Medida casera delante del alimento ("1 cucharadita de aceite", "2 lonchas de jamón")
+  let measure = 0; const mm = rest.match(/^([a-zñ]+)\s+(?:de\s+)?(.*)$/i);
+  if (!unit && mm && MEASURE_G[mm[1].toLowerCase()]){ measure = MEASURE_G[mm[1].toLowerCase()]; rest = mm[2]; }
+  let lata = false; const lm = rest.match(/^(latas?|botes?|piezas?|unidades?|vasitos?|tarrinas?|envases?)\s+(?:de\s+)?(.*)$/i);
+  if (!unit && !measure && lm){ lata = true; rest = lm[2]; }
+  const fd = findFood(rest || t);
+  const out = {txt: raw.trim(), food: fd ? fd.n : '', g: null, k: 0, p: 0, c: 0, f: 0, miss: '', free: false};
+  if (!fd){ if (qty == null) return null; out.miss = 'no está en la tabla'; return out; }   // sin número ni alimento: no es un ingrediente
+  if (qty == null){ if (fd.free || fd.k <= 60){ out.free = true; out.g = 0; return out; } out.miss = 'sin cantidad'; return out; }
+  let g;
+  if (unit) g = qty * UNIT_G[unit.replace(/s$/, '')] || qty * (UNIT_G[unit] || 1);
+  else if (measure) g = qty * (/^cucharadas?$/i.test(mm[1]) && fd.f < 90 ? 15 : measure);   // cucharada: 10 g de aceite, 15 g de lo demás
+  else if (fd.u) g = qty * fd.u;
+  else if (fd.k === 0){ out.free = true; out.g = 0; return out; }
+  else { out.miss = lata ? 'falta el peso de 1 unidad' : 'falta el peso de 1 unidad'; return out; }
+  out.g = Math.round(g);
+  ['k','p','c','f'].forEach(x => { out[x] = fd[x] * g / 100; });
+  return out;
+}
+// Opción completa: en un menú familiar solo cuenta "Tu plato"; las frases de consejo no cuentan
+function calcOption(o){
+  let t = String(o || '');
+  const tp = t.match(/tu plato:\s*(.+)$/i); if (tp) t = tp[1];
+  t = t.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
+  const sentences = t.split(/\.\s+(?=[A-ZÁÉÍÓÚÑ¿])/).filter(s => !/^\s*(puedes|si |lo puedes|para |te |vale |solo |sin |edulcorante|salm[oó]n \d|como mucho|ensalada al lado|cada uno|ideal|mejor|recuerda|ojo)/i.test(s));
+  const parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
+    .map(s => s.split(/\s+o\s+(?=\d)/i)[0]);               // "200 g de skyr o 250 g de queso batido": cuenta la primera
+  const items = parts.map(calcPart).filter(Boolean);
+  const tot = {k: 0, p: 0, c: 0, f: 0};
+  items.forEach(it => ['k','p','c','f'].forEach(x => { tot[x] += it[x]; }));
+  return {...tot, items, miss: items.filter(i => i.miss)};
+}
+// Comida: cada opción, la media y las que se alejan mucho de la media
+function calcMeal(options){
+  const ops = (options || []).map(calcOption);
+  const ok = ops.filter(o => o.k > 0);
+  const avg = {k: 0, p: 0, c: 0, f: 0};
+  if (ok.length) ['k','p','c','f'].forEach(x => { avg[x] = ok.reduce((a, o) => a + o[x], 0) / ok.length; });
+  ops.forEach(o => { o.off = ok.length > 2 && o.k > 0 && Math.abs(o.k - avg.k) / avg.k > 0.25; });
+  return {ops, avg, n: ok.length};
+}
+// Comidas que no suman al día: opcionales y las alternativas de "días sin…"
+const mealSkips = m => /opcional|d[ií]as sin|si no entrenas/i.test(m.name || '');
+const macroTxt = o => `${Math.round(o.k)} kcal · P ${Math.round(o.p)} · H ${Math.round(o.c)} · G ${Math.round(o.f)}`;
+// Opciones de una comida en el borrador del editor (una casilla por opción)
+const mealOpts = m => Array.isArray(m._opts) ? m._opts : (m.options || []);
+const mealOptsClean = m => mealOpts(m).map(x => String(x || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+// Kcal de una opción y de la media de la comida en el editor del coach
+function optCalcHTML(o){
+  if (!o || !o.items.length) return '';
+  const missTxt = it => esc(it.txt.replace(/\([^)]*\)/g, '').trim());
+  return `${o.k ? `<span class="${o.off ? 'warn' : ''}">${macroTxt(o)}${o.off ? ' · lejos de la media' : ''}</span>` : '<span class="muted">sin calcular</span>'}
+    ${o.miss.map(it => `<span class="miss">No encuentro «${missTxt(it)}»${it.miss === 'no está en la tabla' ? '' : ` (${esc(it.miss)})`} <button class="lnk" data-act="foodAdd" data-name="${esc(it.food || it.txt)}">Añadir</button></span>`).join('')}`;
+}
+const mealCalc = m => calcMeal(mealOpts(m).map(x => String(x || '').trim()));
+const mealAvgHTML = (m, r) => r.n ? `<b>Media de la comida: ${macroTxt(r.avg)}</b>${mealSkips(m) ? ' <span class="muted">(no suma al día)</span>' : ''}` : '';
+// Total del día: la media de cada comida que suma
+function calcDay(meals){
+  const t = {k: 0, p: 0, c: 0, f: 0, miss: 0};
+  meals.forEach(m => { const ops = mealOptsClean(m); if (!ops.length) return;
+    const r = calcMeal(ops); r.ops.forEach(o => { t.miss += o.miss.length; }); if (mealSkips(m)) return; ['k','p','c','f'].forEach(x => { t[x] += r.avg[x]; }); });
+  return t;
+}
+function calcDayHTML(p){
+  const t = calcDay(p.meals);
+  if (!t.k) return '<span class="muted">Escribe las opciones con cantidades ("150 g de pollo + 70 g de arroz") y aquí verás las kcal y los macros.</span>';
+  return `<div class="row between" style="gap:8px;align-items:flex-start"><div><b>Día (media de cada comida): ${macroTxt(t)}</b>
+    <div class="muted" style="margin-top:2px">Calculado con tu tabla de alimentos. No suman las comidas opcionales ni las de "días sin…".${t.miss ? ` ${t.miss === 1 ? 'Falta 1 ingrediente' : `Faltan ${t.miss} ingredientes`} por reconocer.` : ''}</div></div>
+    <button class="btn sm" data-act="nutUseCalc">Usar en el plan</button></div>`;
+}
+
 /* ---------- Editor de plan de alimentación ---------- */
 const MEAL_NAMES = ['Desayuno','Media mañana','Comida','Merienda','Cena'];
 function nutClean(d){
   const p = clone(d);
   p.meals = p.meals.map(m => ({name: (m.name || '').trim() || 'Comida', time: m.time || '', notes: String(m.notes || '').split('\n').map(s => s.trim()).filter(Boolean).join('\n'),
-    options: (m._text ?? (m.options || []).join('\n')).split('\n').map(s => s.trim()).filter(Boolean)}));
+    options: mealOptsClean(m)}));
   ['kcal','protein_g','carbs_g','fat_g'].forEach(k => { const v = num(p[k]); p[k] = v == null ? null : Math.round(v); });
   p.water_l = num(p.water_l); p.name = (p.name || '').trim() || 'Plan de alimentación'; p.guidelines = String(p.guidelines || '').replace(/\n{3,}/g, '\n\n').trim();
   return p;
@@ -1690,7 +1967,7 @@ VIEWS.nutEdit = async () => {
     else if (S.p.planId){ const ns = await api.nutrition(S.p.clientId); S.draft = clone(ns.find(p => p.id === S.p.planId)); }
     else S.draft = {id:null, client_id:S.p.clientId, name:'Plan de alimentación', kcal:'', protein_g:'', carbs_g:'', fat_g:'', water_l:'2,5', guidelines:'', active:true,
       meals: MEAL_NAMES.map((n, i) => ({name:n, time:['08:00','11:30','14:30','18:00','21:30'][i], notes:'', options:[]}))};
-    S.draft.meals.forEach(m => { m._text = (m.options || []).join('\n'); });
+    S.draft.meals.forEach(m => { m._opts = (m.options || []).slice(); if (!m._opts.length) m._opts.push(''); });
   }
   const p = S.draft;
   const isTpl = !!S.p.tpl;
@@ -1702,19 +1979,26 @@ VIEWS.nutEdit = async () => {
       <div class="grid4">
         ${[['kcal','Kcal'],['protein_g','Proteína g'],['carbs_g','Hidratos g'],['fat_g','Grasa g']].map(([k,l]) => `<label class="f">${l}<input class="in" inputmode="numeric" data-path="${k}" value="${esc(p[k])}"></label>`).join('')}
       </div>
+      <div class="card cream small" data-calcday>${calcDayHTML(p)}</div>
       <label class="f">Agua (litros al día)<input class="in" inputmode="decimal" data-path="water_l" value="${esc(p.water_l)}"></label>
       ${isTpl ? '' : `<label class="check"><input type="checkbox" data-path="active" ${p.active ? 'checked' : ''}><span>Plan activo (es el que verá el cliente)</span></label>`}
     </div>
     ${p.meals.map((m, mi) => {
-      const n = (m._text || '').split('\n').filter(s => s.trim()).length;
+      const n = mealOptsClean(m).length, opts = mealOpts(m), r = mealCalc(m);
       return `<div class="sec-title">Comida ${mi + 1}</div>
       <div class="meal">
         <div class="meal-head"><input class="in grow" data-path="meals.${mi}.name" value="${esc(m.name)}" style="background:rgba(255,255,255,.1);border-color:transparent;color:#fff;font-weight:700">
           <input class="in" data-path="meals.${mi}.time" value="${esc(m.time)}" style="width:84px;background:rgba(255,255,255,.1);border-color:transparent;color:#fff;text-align:center">
           <button class="mini" style="background:rgba(255,255,255,.12);color:#fff" data-act="mealDel" data-m="${mi}" aria-label="Quitar comida">${icon('trash')}</button></div>
         <div style="padding:12px" class="stack">
-          <label class="f"><span class="row between">Opciones, una por línea <span class="${n >= 7 ? 'gold' : 'up'}" data-count="${mi}">${n} de 7</span></span>
-            <textarea class="in" rows="${Math.min(22, Math.max(7, Math.ceil((m._text || '').length / 38) + n))}" data-path="meals.${mi}._text" data-counter="${mi}" placeholder="150 g de pechuga de pollo + 70 g de arroz integral + ensalada">${esc(m._text)}</textarea></label>
+          <div class="row between small"><b>Opciones</b><span class="${n >= 7 ? 'gold' : 'up'}" data-count="${mi}">${n} de 7</span></div>
+          <div class="opts">${opts.map((o, i) => `<div class="obox">
+            <div class="obox-top"><span class="n">${i + 1}</span>
+              <textarea class="in grow" rows="2" data-grow data-opt="${mi}" data-oi="${i}" data-path="meals.${mi}._opts.${i}" placeholder="150 g de pechuga de pollo + 70 g de arroz integral + ensalada">${esc(o)}</textarea>
+              <button class="mini bad" data-act="optDel" data-m="${mi}" data-o="${i}" aria-label="Quitar opción">${icon('x')}</button></div>
+            <div class="ocalc" data-ocalc="${mi}.${i}">${optCalcHTML(r.ops[i])}</div></div>`).join('')}</div>
+          <button class="btn ghost sm" data-act="optAdd" data-m="${mi}">${icon('plus')} Añadir opción</button>
+          <div class="small" data-mavg="${mi}">${mealAvgHTML(m, r)}</div>
           <textarea class="in" rows="${Math.max(2, String(m.notes || '').split('\n').length + 1)}" data-path="meals.${mi}.notes" placeholder="Notas de esta comida, una por línea (opcional). Por ejemplo: Ojo: si entrenas en las 2 horas siguientes, añade 1 fruta" style="font-size:14px">${esc(m.notes || '')}</textarea>
         </div>
       </div>`; }).join('')}
@@ -1727,10 +2011,28 @@ VIEWS.nutEdit = async () => {
 };
 VIEWS.nutEdit.mount = () => {
   bindDraft();
-  document.querySelectorAll('[data-counter]').forEach(t => t.addEventListener('input', () => {
-    const n = t.value.split('\n').filter(s => s.trim()).length, el = document.querySelector(`[data-count="${t.dataset.counter}"]`);
-    el.textContent = `${n} de 7`; el.className = n >= 7 ? 'gold' : 'up';
-  }));
+  // Cada casilla crece con su texto, para ver la opción entera
+  const grow = t => { t.style.height = 'auto'; t.style.height = (t.scrollHeight + 2) + 'px'; };
+  document.querySelectorAll('[data-grow]').forEach(grow);
+  let tm = null;
+  const recalc = mi => { const m = S.draft.meals[mi]; if (!m) return; const r = mealCalc(m);
+    r.ops.forEach((o, i) => { const el = document.querySelector(`[data-ocalc="${mi}.${i}"]`); if (el) el.innerHTML = optCalcHTML(o); });
+    const a = document.querySelector(`[data-mavg="${mi}"]`); if (a) a.innerHTML = mealAvgHTML(m, r);
+    const d = document.querySelector('[data-calcday]'); if (d) d.innerHTML = calcDayHTML(S.draft); };
+  document.querySelectorAll('[data-opt]').forEach(t => {
+    const mi = +t.dataset.opt, oi = +t.dataset.oi;
+    t.addEventListener('input', () => { grow(t);
+      const n = mealOptsClean(S.draft.meals[mi]).length, el = document.querySelector(`[data-count="${mi}"]`); if (el){ el.textContent = `${n} de 7`; el.className = n >= 7 ? 'gold' : 'up'; }
+      clearTimeout(tm); tm = setTimeout(() => recalc(mi), 400); });
+    // Intro: opción nueva debajo. Pegar varias líneas: una opción por línea
+    t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault();
+      S.draft.meals[mi]._opts.splice(oi + 1, 0, ''); S.p._focus = `${mi}.${oi + 1}`; render(); } });
+    t.addEventListener('paste', e => { const txt = (e.clipboardData || window.clipboardData)?.getData('text') || '';
+      const lines = txt.split(/\r?\n/).map(x => x.trim()).filter(Boolean); if (lines.length < 2) return; e.preventDefault();
+      const ops = S.draft.meals[mi]._opts, before = t.value.slice(0, t.selectionStart), after = t.value.slice(t.selectionEnd);
+      lines[0] = before + lines[0]; lines[lines.length - 1] += after; ops.splice(oi, 1, ...lines); S.p._focus = `${mi}.${oi + lines.length - 1}`; render(); });
+  });
+  if (S.p._focus){ const [fm, fo] = S.p._focus.split('.'); delete S.p._focus; const f = document.querySelector(`[data-opt="${fm}"][data-oi="${fo}"]`); if (f){ f.focus(); f.setSelectionRange(f.value.length, f.value.length); f.scrollIntoView({block: 'center'}); } }
 };
 
 /* =====================================================================
@@ -1961,6 +2263,51 @@ VIEWS.videoLib.mount = () => {
   bindDraft();
   const f = $('#vlFilter'); if (f) f.addEventListener('input', () => { const q = normEx(f.value.trim()); document.querySelectorAll('#vlist .vrow').forEach(r => r.classList.toggle('hidden', !!q && !r.dataset.n.includes(q))); });
 };
+VIEWS.foodLib = async () => {
+  await refreshSettings();
+  const mine = foodsMine().slice().sort((a, b) => a.n.localeCompare(b.n, 'es'));
+  const mineN = new Set(mine.map(x => normEx(x.n)));
+  const base = FOODS_BASE.filter(f => !mineN.has(normEx(f[0]))).map(([n, k, p, c, f, u, al]) => ({n, k, p, c, f, u, al}));
+  const row = (x, isMine) => `<div class="card frow" data-q="${esc(normEx(x.n + ' ' + (x.al || '').replace(/\|/g, ' ')))}">
+    <div class="row between" style="gap:8px"><div class="grow"><b>${esc(x.n)}</b>${isMine ? ' <span class="badge gold">Tuyo</span>' : ''}
+      <div class="small muted">${Math.round(x.k)} kcal · P ${fmtNum(+x.p)} · H ${fmtNum(+x.c)} · G ${fmtNum(+x.f)} por 100 g${+x.u ? ` · 1 unidad = ${fmtNum(+x.u)} g` : ''}</div></div>
+      <button class="mini" data-act="foodEdit" data-name="${esc(x.n)}" aria-label="Editar">${icon('edit')}</button>
+      ${isMine ? `<button class="mini bad" data-act="foodDel" data-name="${esc(x.n)}" aria-label="Borrar">${icon('trash')}</button>` : ''}</div></div>`;
+  return shell('Tabla de alimentos', `
+    <p class="small" style="margin:0 2px 10px">La app calcula las kcal y los macros de tus dietas con esta tabla (por 100 g, en crudo salvo que diga cocido). Lo ves en el editor de alimentación y tus clientes ven las kcal y los macros de cada opción en su dieta. Añade tus productos de marca copiando la etiqueta, y si cambias un alimento de la tabla base se guarda como tuyo.</p>
+    <button class="btn gold block" data-act="foodAdd" data-name="">${icon('plus')} Añadir alimento</button>
+    <input class="in" id="flFilter" placeholder="Buscar alimento" style="margin:12px 0 10px">
+    ${mine.length ? `<div class="sec-title">Tus alimentos</div><div class="list" id="flMine">${mine.map(x => row(x, true)).join('')}</div>` : ''}
+    <div class="sec-title">Tabla base</div><div class="list" id="flBase">${base.map(x => row(x, false)).join('')}</div>`, {backBtn: true, sub: `${base.length + mine.length} alimentos`});
+};
+VIEWS.foodLib.mount = () => {
+  const f = $('#flFilter'); if (f) f.addEventListener('input', () => { const q = normEx(f.value.trim()); document.querySelectorAll('.frow').forEach(r => r.classList.toggle('hidden', !!q && !r.dataset.q.includes(q))); });
+};
+// Formulario de alimento (nuevo, desde un ingrediente no reconocido o editar uno existente)
+function foodForm(name){
+  const all = foodsMine(), cur = all.find(x => normEx(x.n) === normEx(name)) || (() => { const b = FOODS_BASE.find(f => normEx(f[0]) === normEx(name)); return b ? {n: b[0], k: b[1], p: b[2], c: b[3], f: b[4], u: b[5], al: b[6]} : null; })();
+  const guess = cur ? cur.n : String(name || '').replace(/^\s*\d+(?:[.,]\d+)?\s*(g|gr|ml|kg)?\s*(de\s+)?/i, '').replace(/\([^)]*\)/g, '').trim();
+  const v = cur || {n: capFirst(guess), k: '', p: '', c: '', f: '', u: '', al: ''};
+  return new Promise(res => modal(`<h2>${cur ? 'Editar alimento' : 'Añadir alimento'}</h2>
+    <p class="small muted">Valores por 100 g (o 100 ml), como en la etiqueta.</p>
+    <form id="fdForm" class="stack" style="margin-top:8px">
+      <label class="f">Nombre<input class="in" name="n" value="${esc(v.n)}" required></label>
+      <div class="grid4">${[['k','Kcal'],['p','Proteína'],['c','Hidratos'],['f','Grasa']].map(([k, l]) => `<label class="f">${l}<input class="in" name="${k}" inputmode="decimal" value="${esc(v[k] ?? '')}" ${k === 'k' ? 'required' : ''}></label>`).join('')}</div>
+      <label class="f">Peso de 1 unidad en g (opcional)<input class="in" name="u" inputmode="decimal" value="${esc(+v.u ? v.u : '')}" placeholder="Ej.: 1 yogur = 120"></label>
+      <label class="f">Otros nombres, separados por comas (opcional)<input class="in" name="al" value="${esc(String(v.al || '').split('|').filter(Boolean).join(', '))}" placeholder="Ej.: queso high protein, high protein milbona"></label>
+      <div class="grid2"><button type="button" class="btn light" data-x="no">Cancelar</button><button class="btn">Guardar</button></div>
+    </form>`, (m, close) => {
+    m.querySelector('[data-x=no]').onclick = () => { close(); res(false); };
+    m.querySelector('#fdForm').onsubmit = async e => { e.preventDefault(); const fm = e.target;
+      const x = {n: fm.n.value.trim(), k: num(fm.k.value) ?? 0, p: num(fm.p.value) ?? 0, c: num(fm.c.value) ?? 0, f: num(fm.f.value) ?? 0, u: num(fm.u.value) ?? 0,
+        al: fm.al.value.split(',').map(z => z.trim()).filter(Boolean).join('|')};
+      if (!x.n) return toast('Pon un nombre');
+      const list = foodsMine().filter(y => normEx(y.n) !== normEx(x.n) && (!cur || normEx(y.n) !== normEx(cur.n))); list.push(x);
+      try { await api.saveSetting('foods_custom', JSON.stringify(list)); await refreshSettings(); toast('Alimento guardado'); close(); res(true); } catch(err){ toast(err.message); }
+    };
+  }));
+}
+
 VIEWS.nutTplList = async () => {
   await refreshSettings(); const all = nutTplAll();
   return shell('Plantillas de alimentación', `
@@ -1991,7 +2338,7 @@ VIEWS.tplList = async () => {
 
 /* ---------- Alimentación (cliente) ---------- */
 VIEWS.food = async () => {
-  const [{nut}, docs] = await Promise.all([myData(), api.docs(S.me.id).catch(() => [])]);
+  const [{nut}, docs] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), refreshSettings().catch(() => {})]);
   const durls = await api.fileUrls(docs.map(d => d.path)).catch(() => ({}));
   const docBlock = docsHTML(docs, durls, 'alimentacion', false);
   S.cache.nut = nut;
@@ -2021,16 +2368,21 @@ function nutritionViewHTML(nut, canPick = false){
   const picks = canPick ? picksGet() : {};
   if (!nut) return empty('Todavía no tienes plan de alimentación', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`);
   const g = (nut.guidelines || '').split('\n').filter(s => s.trim());
+  // Kcal calculadas con la tabla de alimentos del coach
+  const calcs = nut.meals.map(m => calcMeal(m.options || []));
+  const day = calcDay(nut.meals), useDay = !(nut.kcal || nut.protein_g) && day.k > 0 && !day.miss;
+  const mac = useDay ? {kcal: Math.round(day.k), protein_g: Math.round(day.p), carbs_g: Math.round(day.c), fat_g: Math.round(day.f)} : nut;
+  const optK = o => o && o.k > 0 && !o.miss.length ? `<span class="okcal">${Math.round(o.k)} kcal · P ${Math.round(o.p)} · H ${Math.round(o.c)} · G ${Math.round(o.f)}</span>` : '';
   return `<h2 style="margin-bottom:10px">${esc(nut.name)}</h2>
-    ${nut.kcal || nut.protein_g ? `<div class="macros">
-      <div class="macro"><b>${esc(nut.kcal || '-')}</b><small>kcal</small></div>
-      <div class="macro"><b>${nut.protein_g ? esc(nut.protein_g) + '<i>g</i>' : '-'}</b><small>proteína</small></div>
-      <div class="macro"><b>${nut.carbs_g ? esc(nut.carbs_g) + '<i>g</i>' : '-'}</b><small>hidratos</small></div>
-      <div class="macro"><b>${nut.fat_g ? esc(nut.fat_g) + '<i>g</i>' : '-'}</b><small>grasa</small></div></div>` : ''}
+    ${mac.kcal || mac.protein_g ? `<div class="macros">
+      <div class="macro"><b>${esc(mac.kcal || '-')}</b><small>kcal${useDay ? ' aprox.' : ''}</small></div>
+      <div class="macro"><b>${mac.protein_g ? esc(mac.protein_g) + '<i>g</i>' : '-'}</b><small>proteína</small></div>
+      <div class="macro"><b>${mac.carbs_g ? esc(mac.carbs_g) + '<i>g</i>' : '-'}</b><small>hidratos</small></div>
+      <div class="macro"><b>${mac.fat_g ? esc(mac.fat_g) + '<i>g</i>' : '-'}</b><small>grasa</small></div></div>` : ''}
     ${nut.water_l ? `<p class="small muted" style="margin:8px 2px 0">Agua: ${fmtNum(num(nut.water_l))} L al día.</p>` : ''}
     <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco.' : ''}</p>
     ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
-      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
+      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(o)}${optK(calcs[mi].ops[i])}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
       ${String(m.notes || '').split('\n').filter(s => s.trim()).map(n => { const lm = n.match(/^([^:]{1,14}):\s*(.+)$/); return `<div class="opt special"><div class="k">!</div><div class="v">${lm ? `<b>${esc(lm[1])}:</b> ${esc(lm[2])}` : `<b>${esc(n)}</b>`}</div></div>`; }).join('')}</div>`).join('')}
     ${guideHTML(nut.guidelines)}`;
 }
@@ -2920,7 +3272,9 @@ const ACT = {
     p.id = p.id || uid(); el.disabled = true;
     try { await api.savePlan(p); toast('Plan guardado' + vMsg, 4000); S.p.tab = 'train'; back(); } catch(e){ toast(e.message); el.disabled = false; }
   },
-  mealAdd: () => { S.draft.meals.push({name: 'Comida', time: '', notes: '', options: [], _text: ''}); render(); },
+  mealAdd: () => { S.draft.meals.push({name: 'Comida', time: '', notes: '', options: [], _opts: ['']}); render(); },
+  optAdd: el => { const mi = +el.dataset.m, ops = S.draft.meals[mi]._opts; ops.push(''); S.p._focus = `${mi}.${ops.length - 1}`; render(); },
+  optDel: el => { const ops = S.draft.meals[+el.dataset.m]._opts; ops.splice(+el.dataset.o, 1); if (!ops.length) ops.push(''); render(); },
   async mealDel(el){ if (!(await confirmBox('Quitar comida', `Se quitará "${S.draft.meals[el.dataset.m].name}" y sus opciones.`, 'Quitar', true))) return; S.draft.meals.splice(el.dataset.m, 1); render(); },
   async nutSave(el){
     const p = nutClean(S.draft);
@@ -2940,6 +3294,12 @@ const ACT = {
     el.disabled = false;
   },
   openNutTpl: () => go('nutTplList'),
+  openFoodLib: () => go('foodLib'),
+  async foodAdd(el){ if (await foodForm(el.dataset.name || '')) render(); },
+  async foodEdit(el){ if (await foodForm(el.dataset.name || '')) render(); },
+  async foodDel(el){ const n = el.dataset.name; if (!(await confirmBox('Borrar alimento', `Se borrará "${n}" de tus alimentos.${FOODS_BASE.some(f => normEx(f[0]) === normEx(n)) ? ' Volverá a usarse el valor de la tabla base.' : ''}`, 'Borrar', true))) return;
+    try { await api.saveSetting('foods_custom', JSON.stringify(foodsMine().filter(x => normEx(x.n) !== normEx(n)))); await refreshSettings(); toast('Alimento borrado'); render(); } catch(e){ toast(e.message); } },
+  nutUseCalc(){ const t = calcDay(S.draft.meals); if (!t.k) return; S.draft.kcal = String(Math.round(t.k)); S.draft.protein_g = String(Math.round(t.p)); S.draft.carbs_g = String(Math.round(t.c)); S.draft.fat_g = String(Math.round(t.f)); render(); toast('Kcal y macros del plan actualizados. Guarda para que se queden.', 3500); },
   nutTplNew: () => go('nutEdit', {tpl: true}),
   nutTplEdit: el => go('nutEdit', {tpl: true, tplId: el.dataset.id}),
   async nutTplDel(el){ const t = nutTplAll().find(x => x.id === el.dataset.id); if (!t || !(await confirmBox('Borrar plantilla', `Se borrará "${t.name}". Los planes de tus clientes no cambian.`, 'Borrar', true))) return;
