@@ -990,6 +990,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
   <div class="sec-title">Tu biblioteca</div>
   <div class="card stack">
     <button class="btn light block" data-act="openTpl">${icon('copy')} Plantillas de entreno (${tplAll().length})</button>
+    <button class="btn light block" data-act="openNutTpl">${icon('food')} Plantillas de alimentación (${nutTplAll().length})</button>
     <button class="btn light block" data-act="openVidLib">${icon('play', true)} Vídeos de ejercicios (${Object.keys(vidAll()).length})</button>
   </div>
   <div class="sec-title">Cómo te pagan</div>
@@ -1407,6 +1408,188 @@ async function offerImport(imp, cid, src){
   if (ok) go('planEdit', {clientId: cid, imported: imp, src});
 }
 
+/* ---------- Importar dieta desde PDF (formato JPR: "◆ COMIDA (ELIGE UNA OPCIÓN)" + tabla Opción | Detalle) ---------- */
+// Filas del PDF con la posición de cada trozo de texto (para saber en qué columna cae)
+async function pdfRows(data){
+  const pdfjs = await loadPdfjs();
+  const doc = await pdfjs.getDocument({data, isEvalSupported: false}).promise;
+  const out = [];
+  for (let pn = 1; pn <= doc.numPages; pn++){
+    const pg = await doc.getPage(pn);
+    const tc = await pg.getTextContent();
+    const items = tc.items.filter(it => it.str && it.str.trim()).map(it => ({s: it.str, x: it.transform[4], y: it.transform[5], w: it.width, h: Math.abs(it.transform[3]) || 10}));
+    items.sort((a, b) => b.y - a.y || a.x - b.x);
+    const rows = [];
+    for (const it of items){
+      const r = rows.find(r => Math.abs(r.y - it.y) < Math.max(2.5, it.h * 0.35));
+      if (r) r.items.push(it); else rows.push({pg: pn, y: it.y, h: it.h, items: [it]});
+    }
+    rows.sort((a, b) => b.y - a.y).forEach(r => { r.items.sort((a, b) => a.x - b.x); out.push(r); });
+  }
+  return out;
+}
+// Une trozos de texto de una misma línea (separa con " | " si hay un hueco grande, como pdfLines)
+function joinItems(items, cols = false){
+  let txt = '', end = null;
+  for (const it of items){
+    if (end != null){ const gap = it.x - end; txt += cols && gap > Math.max(14, it.h * 1.4) ? ' | ' : (gap > 0.5 && !/\s$/.test(txt) && !/^\s/.test(it.s) ? ' ' : ''); }
+    txt += it.s; end = it.x + it.w;
+  }
+  return txt.replace(/\s+/g, ' ').trim();
+}
+const rowText = (r, cols = false) => joinItems(r.items, cols);
+// Agrupa líneas en bloques: dentro de un bloque las líneas van seguidas; un hueco mayor o un cambio de página empieza otro
+function blocksOf(lines){
+  const out = [];
+  for (const l of lines){
+    const last = out.at(-1), prev = last && last.lines.at(-1);
+    if (prev && prev.pg === l.pg && prev.y - l.y <= Math.max(l.h, prev.h) * 1.42) last.lines.push(l);
+    else out.push({lines: [l]});
+  }
+  return out;
+}
+const capFirst = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+const NOTE_LABELS = /^(nota|notas|ojo|clave|opcional|suplem\.?|suplementos?|pre|post|intra|libre|importante|consejo|truco|extra)$/i;
+function dietMealHead(t){
+  let s = t.replace(/^◆\s*/, '').replace(/\(\s*elige una opci[oó]n\s*\)/i, '').trim();
+  const tm = s.match(/(\d{1,2}[:.]\d{2})(\s*[-–a]\s*\d{1,2}[:.]\d{2})?/);
+  const time = tm ? tm[0].replace(/\s+/g, '').replace(/[–a]/, '-') : '';
+  if (tm) s = s.replace(tm[0], ' ');
+  s = s.replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').replace(/[\s,:]+$/, '').trim().toLowerCase();
+  return {name: capFirst(s), time};
+}
+function parseDietRows(rows, fileName = ''){
+  const out = {name: '', meals: [], guide: [], nOpt: 0};
+  // 1) Partir en secciones por los títulos "◆ ..."
+  const secs = []; let cur = {title: '', rows: []};
+  for (const r of rows){
+    const t = rowText(r);
+    if (/^◆/.test(t)){ secs.push(cur); cur = {title: t.replace(/^◆\s*/, '').trim(), raw: t, rows: []}; }
+    else cur.rows.push(r);
+  }
+  secs.push(cur);
+  // 2) Cabecera: "JPR Coach · PLAN ..." + subtítulo (nombre) + introducción
+  const head = secs.shift();
+  const hl = head.rows.filter(r => !/^jpr coach\b/i.test(rowText(r)));
+  if (hl.length){
+    // "Elena Barbosa · Recomposición corporal · Inicio: ..." o "Ángel Rivera. Menú familiar, ...": sin el nombre del cliente ni la fecha de inicio
+    const PERSON = /^[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+){1,3}$/;
+    const segs = rowText(hl[0]).split(/\s+·\s+/).map(x => x.trim()).filter(x => x && !/^inicio\b/i.test(x) && !PERSON.test(x))
+      .map(x => x.replace(/^[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+){1,3}\.\s+/, ''));
+    out.name = capFirst(segs.join(' · ')).slice(0, 90);
+  }
+  const intro = blocksOf(hl.slice(1)).map(b => b.lines.map(l => rowText(l)).join(' ')).filter(Boolean);
+  if (intro.length) out.guide.push(...intro, '');
+  // 3) Cada sección: comida (tabla con cabecera "Opción") o pautas
+  for (const sec of secs){
+    const hi = sec.rows.findIndex(r => /^opci[oó]n$/i.test((r.items[0]?.s || '').trim()));
+    if (hi >= 0){ out.meals.push(dietMeal(sec, hi)); continue; }
+    if (/progresi[oó]n semanal|per[ií]metros secundarios|registro semanal/i.test(sec.title)) continue;
+    const g = dietGuide(sec);
+    if (g.length) out.guide.push(...g, '');
+  }
+  out.meals.forEach(m => { out.nOpt += m.options.length; });
+  while (out.guide.length && !out.guide.at(-1)) out.guide.pop();
+  if (!out.name) out.name = (fileName.replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').trim()) || 'Plan de alimentación';
+  return out;
+}
+function dietMeal(sec, hi){
+  const {name, time} = dietMealHead(sec.title);
+  const m = {name: name || 'Comida', time, notes: [], options: []};
+  const hdr = sec.rows[hi], labX = hdr.items[0].x;
+  const det = hdr.items.find(it => /^detalle/i.test(it.s.trim()));
+  const detX = det ? det.x : labX + 60;
+  const extra = joinItems(hdr.items.filter(it => it.x >= detX - 3)).replace(/^detalle\s*:?\s*/i, '').trim();
+  if (extra) m.notes.push(extra);
+  // Líneas de la columna Detalle y etiquetas de la columna Opción, por separado
+  const lines = [], labels = [];
+  for (const r of sec.rows.slice(hi + 1)){
+    const L = r.items.filter(it => it.x < detX - 3), D = r.items.filter(it => it.x >= detX - 3);
+    if (D.length) lines.push({pg: r.pg, y: r.y, h: r.h, items: D});
+    if (L.length) labels.push({pg: r.pg, y: r.y, h: r.h, s: joinItems(L)});
+  }
+  const blocks = blocksOf(lines);
+  for (const lb of labels){
+    // La etiqueta va al bloque que la contiene (o al más cercano en su página); si no hay ninguno, crea uno vacío
+    let best = null, bd = Infinity;
+    blocks.forEach(b => { if (b.lines[0].pg !== lb.pg) return; const top = b.lines[0].y, bot = b.lines.at(-1).y;
+      const d = lb.y > top ? lb.y - top : lb.y < bot ? bot - lb.y : 0; if (d < bd){ bd = d; best = b; } });
+    if (best && bd <= lb.h * 1.2) best.label = ((best.label || '') + ' ' + lb.s).trim();
+    else blocks.push({lines: [], label: lb.s, y: lb.y});
+  }
+  for (const b of blocks){
+    const txt = b.lines.map(l => joinItems(l.items)).join(' ').replace(/\s+/g, ' ').replace(/\s+([,.;])/g, '$1').trim();
+    const lab = (b.label || '').trim();
+    if (!txt && !lab) continue;
+    if (/^\d{1,2}$/.test(lab) || (!lab && txt)) m.options.push(txt);
+    else if (NOTE_LABELS.test(lab) || lab) m.notes.push(capFirst(lab.replace(/\.$/, '')) + ': ' + txt);
+  }
+  // Una comida sin opciones numeradas (p. ej. "Postre (opcional)") usa sus filas como opciones
+  if (!m.options.length && m.notes.length){ m.options = m.notes.map(n => n.replace(/^[^:]{1,12}:\s*/, '')); m.notes = []; }
+  return m;
+}
+function dietGuide(sec){
+  const out = ['## ' + capFirst(sec.title.toLowerCase().replace(/:\s*$/, ''))];
+  const rows = sec.rows;
+  // ¿Tabla? Una fila con 3 o más columnas cortas hace de cabecera
+  const hi = rows.findIndex(r => { const c = rowText(r, true).split(' | '); return c.length >= 3 && c.every(x => x.length <= 32); });
+  const pre = hi >= 0 ? rows.slice(0, hi) : rows;
+  out.push(...guideText(pre));
+  if (hi >= 0){
+    const hdr = rows[hi];
+    // Columnas: el inicio de cada trozo separado por un hueco grande
+    const cols = []; let end = null;
+    for (const it of hdr.items){ if (end == null || it.x - end > Math.max(14, it.h * 1.4)) cols.push({x: it.x, t: ''}); end = it.x + it.w; }
+    const colOf = x => { let k = 0; cols.forEach((c, i) => { if (x >= c.x - 6) k = i; }); return k; };
+    // Texto de cada columna en un bloque: cada línea por separado y luego unidas con espacio
+    const cellsOf = b => { const c = cols.map(() => []); b.lines.forEach(l => { const per = cols.map(() => []); l.items.forEach(it => per[colOf(it.x)].push(it)); per.forEach((p, i) => { const t = joinItems(p); if (t) c[i].push(t); }); }); return c.map(x => x.join(' ').replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').trim()); };
+    // La cabecera puede ocupar varias líneas ("Post-entreno /" + "merienda")
+    const bl = blocksOf(rows.slice(hi)), tail = [];
+    cellsOf(bl.shift()).forEach((t, i) => { cols[i].t = t; });
+    for (const b of bl){
+      const txt = cellsOf(b);
+      // Una línea larga que solo ocupa la primera columna es un párrafo (leyenda) y no una fila
+      if (txt.slice(1).every(t => !t) && txt[0].length > 40){ tail.push(...b.lines); continue; }
+      if (!txt.some(Boolean) || (txt.slice(1).every(t => !t) && txt[0].length <= 8)) continue;
+      const parts = txt.slice(1).map((t, i) => t ? `${cols[i + 1].t}: ${t}` : '').filter(Boolean);
+      out.push('- ' + (txt[0] ? txt[0] + (parts.length ? ' · ' : '') : '') + parts.join(' · '));
+    }
+    if (tail.length) out.push(...guideText(tail));
+  }
+  return out.length > 1 ? out : [];
+}
+// Texto de pautas: viñetas "●"/"•"/"1." y párrafos; las líneas que siguen a una viñeta se unen a ella
+function guideText(rows){
+  const out = [];
+  for (const b of blocksOf(rows)){
+    let curr = null;
+    for (const l of b.lines){
+      const t = joinItems(l.items);
+      const bm = t.match(/^(?:[●•▪◦\-–]\s*|(\d{1,2})[.)]\s+)(.*)$/);
+      if (bm){ if (curr) out.push(curr); curr = '- ' + bm[2]; }
+      else if (curr) curr += ' ' + t;
+      else curr = t;
+    }
+    if (curr) out.push(curr.replace(/\s+/g, ' ').trim());
+  }
+  return out;
+}
+async function dietFromPdf(data, fileName){
+  const d = parseDietRows(await pdfRows(data), fileName);
+  return {name: d.name, kcal: '', protein_g: '', carbs_g: '', fat_g: '', water_l: '',
+    meals: d.meals.map(m => ({name: m.name, time: m.time, notes: m.notes.join('\n'), options: m.options})),
+    guidelines: d.guide.join('\n'), nMeals: d.meals.length, nOpt: d.nOpt};
+}
+async function offerDietImport(d, cid, src){
+  if (!d.nOpt){ toast('No he encontrado comidas con opciones en este PDF. Puedes crear el plan a mano.', 5000); return; }
+  const ok = await confirmBox('He leído la dieta del PDF', `Tiene ${d.nMeals} ${d.nMeals === 1 ? 'comida' : 'comidas'} y ${d.nOpt} opciones. ¿Quieres revisarla y crear con ella el plan de alimentación de la app?`, 'Revisar dieta');
+  if (ok) go('nutEdit', {clientId: cid, imported: d, src});
+}
+/* Plantillas de alimentación del coach (dietas ya montadas para reutilizar) */
+const nutTplAll = () => { try { return JSON.parse((S.settings || {}).nut_templates || '[]') || []; } catch(e){ return []; } };
+async function nutTplSaveAll(list){ await api.saveSetting('nut_templates', JSON.stringify(list)); await refreshSettings(); }
+const nutFields = p => ({name: p.name, kcal: p.kcal ?? '', protein_g: p.protein_g ?? '', carbs_g: p.carbs_g ?? '', fat_g: p.fat_g ?? '', water_l: p.water_l ?? '', guidelines: p.guidelines || '', meals: clone(p.meals || [])});
+
 /* ---------- Editor de plan de entreno ---------- */
 const blankEx = () => ({name:'', sets:'3', reps:'10', rir:'', rest:'90 s', load:'', notes:''});
 VIEWS.planEdit = async () => {
@@ -1487,22 +1670,40 @@ function bindDraft(){
 
 /* ---------- Editor de plan de alimentación ---------- */
 const MEAL_NAMES = ['Desayuno','Media mañana','Comida','Merienda','Cena'];
+function nutClean(d){
+  const p = clone(d);
+  p.meals = p.meals.map(m => ({name: (m.name || '').trim() || 'Comida', time: m.time || '', notes: String(m.notes || '').split('\n').map(s => s.trim()).filter(Boolean).join('\n'),
+    options: (m._text ?? (m.options || []).join('\n')).split('\n').map(s => s.trim()).filter(Boolean)}));
+  ['kcal','protein_g','carbs_g','fat_g'].forEach(k => { const v = num(p[k]); p[k] = v == null ? null : Math.round(v); });
+  p.water_l = num(p.water_l); p.name = (p.name || '').trim() || 'Plan de alimentación'; p.guidelines = String(p.guidelines || '').replace(/\n{3,}/g, '\n\n').trim();
+  return p;
+}
 VIEWS.nutEdit = async () => {
+  await refreshSettings();
   if (!S.draft){
-    if (S.p.planId){ const ns = await api.nutrition(S.p.clientId); S.draft = clone(ns.find(p => p.id === S.p.planId)); }
+    const im = S.p.imported;
+    if (S.p.tpl && im) S.draft = {id: null, ...nutFields(im)};
+    else if (S.p.tpl){ const t = nutTplAll().find(x => x.id === S.p.tplId); S.draft = t ? clone(t) : {id: null, name: 'Nueva plantilla de alimentación', kcal:'', protein_g:'', carbs_g:'', fat_g:'', water_l:'2,5', guidelines:'',
+      meals: MEAL_NAMES.map((n, i) => ({name:n, time:['08:00','11:30','14:30','18:00','21:30'][i], notes:'', options:[]}))}; }
+    else if (S.p.fromTpl){ const t = nutTplAll().find(x => x.id === S.p.fromTpl); S.draft = {id: null, client_id: S.p.clientId, active: true, ...nutFields(t || {name: 'Plan de alimentación', meals: []})}; }
+    else if (im) S.draft = {id: null, client_id: S.p.clientId, active: true, ...nutFields(im)};
+    else if (S.p.planId){ const ns = await api.nutrition(S.p.clientId); S.draft = clone(ns.find(p => p.id === S.p.planId)); }
     else S.draft = {id:null, client_id:S.p.clientId, name:'Plan de alimentación', kcal:'', protein_g:'', carbs_g:'', fat_g:'', water_l:'2,5', guidelines:'', active:true,
       meals: MEAL_NAMES.map((n, i) => ({name:n, time:['08:00','11:30','14:30','18:00','21:30'][i], notes:'', options:[]}))};
     S.draft.meals.forEach(m => { m._text = (m.options || []).join('\n'); });
   }
   const p = S.draft;
-  return shell(S.p.planId ? 'Editar alimentación' : 'Nueva alimentación', `
+  const isTpl = !!S.p.tpl;
+  return shell(isTpl ? (S.p.tplId ? 'Editar plantilla' : 'Nueva plantilla') : S.p.planId ? 'Editar alimentación' : 'Nueva alimentación', `
+    ${S.p.imported ? `<div class="card cream small" style="margin-bottom:14px"><b>Dieta leída del PDF${S.p.src ? ` «${esc(S.p.src.replace(/\.pdf$/i, ''))}»` : ''}</b><br>Revisa las comidas, las opciones y las notas antes de guardar. Las filas como Nota, Ojo, Clave u Opcional quedan como notas de su comida, y el resto de apartados (pautas, comer fuera, seguimiento…) van a Pautas y notas generales. Las kcal y los macros no vienen en el PDF: ponlos si quieres que el cliente los vea. ${isTpl ? 'Al guardar, queda como plantilla en tu biblioteca y puedes asignarla a los clientes que quieras.' : 'Al guardar, este pasa a ser el plan activo de tu cliente.'}</div>` : ''}
+    ${S.p.fromTpl ? `<div class="card cream small" style="margin-bottom:14px"><b>Plan creado desde una plantilla</b><br>Ajústalo para este cliente si hace falta. Lo que cambies aquí no toca la plantilla.</div>` : ''}
     <div class="stack">
-      <label class="f">Nombre del plan<input class="in" data-path="name" value="${esc(p.name)}"></label>
+      <label class="f">${isTpl ? 'Nombre de la plantilla' : 'Nombre del plan'}<input class="in" data-path="name" value="${esc(p.name)}"></label>
       <div class="grid4">
         ${[['kcal','Kcal'],['protein_g','Proteína g'],['carbs_g','Hidratos g'],['fat_g','Grasa g']].map(([k,l]) => `<label class="f">${l}<input class="in" inputmode="numeric" data-path="${k}" value="${esc(p[k])}"></label>`).join('')}
       </div>
       <label class="f">Agua (litros al día)<input class="in" inputmode="decimal" data-path="water_l" value="${esc(p.water_l)}"></label>
-      <label class="check"><input type="checkbox" data-path="active" ${p.active ? 'checked' : ''}><span>Plan activo (es el que verá el cliente)</span></label>
+      ${isTpl ? '' : `<label class="check"><input type="checkbox" data-path="active" ${p.active ? 'checked' : ''}><span>Plan activo (es el que verá el cliente)</span></label>`}
     </div>
     ${p.meals.map((m, mi) => {
       const n = (m._text || '').split('\n').filter(s => s.trim()).length;
@@ -1513,15 +1714,16 @@ VIEWS.nutEdit = async () => {
           <button class="mini" style="background:rgba(255,255,255,.12);color:#fff" data-act="mealDel" data-m="${mi}" aria-label="Quitar comida">${icon('trash')}</button></div>
         <div style="padding:12px" class="stack">
           <label class="f"><span class="row between">Opciones, una por línea <span class="${n >= 7 ? 'gold' : 'up'}" data-count="${mi}">${n} de 7</span></span>
-            <textarea class="in" rows="7" data-path="meals.${mi}._text" data-counter="${mi}" placeholder="150 g de pechuga de pollo + 70 g de arroz integral + ensalada">${esc(m._text)}</textarea></label>
-          <input class="in" data-path="meals.${mi}.notes" value="${esc(m.notes)}" placeholder="Nota para esta comida (opcional)" style="font-size:14px">
+            <textarea class="in" rows="${Math.min(22, Math.max(7, Math.ceil((m._text || '').length / 38) + n))}" data-path="meals.${mi}._text" data-counter="${mi}" placeholder="150 g de pechuga de pollo + 70 g de arroz integral + ensalada">${esc(m._text)}</textarea></label>
+          <textarea class="in" rows="${Math.max(2, String(m.notes || '').split('\n').length + 1)}" data-path="meals.${mi}.notes" placeholder="Notas de esta comida, una por línea (opcional). Por ejemplo: Ojo: si entrenas en las 2 horas siguientes, añade 1 fruta" style="font-size:14px">${esc(m.notes || '')}</textarea>
         </div>
       </div>`; }).join('')}
     <div class="stack" style="margin-top:14px">
       <button class="btn light block" data-act="mealAdd">${icon('plus')} Añadir comida</button>
-      <label class="f">Pautas y notas generales<textarea class="in" rows="6" data-path="guidelines" placeholder="Una pauta por línea">${esc(p.guidelines)}</textarea></label>
-      <button class="btn gold block" data-act="nutSave">${icon('check')} Guardar plan</button>
-    </div>`, {backBtn: true, sub: 'Plan de alimentación'});
+      <label class="f">Pautas y notas generales<textarea class="in" rows="${Math.min(24, Math.max(6, String(p.guidelines || '').split('\n').length + 1))}" data-path="guidelines" placeholder="Una pauta por línea. Para separar por apartados: ## Título del apartado, y - delante de cada punto">${esc(p.guidelines)}</textarea></label>
+      <button class="btn gold block" data-act="nutSave">${icon('check')} ${isTpl ? 'Guardar plantilla' : 'Guardar plan'}</button>
+      ${isTpl ? '' : `<button class="btn ghost block" data-act="nutTplFromDraft">${icon('copy')} Guardar también como plantilla</button>`}
+    </div>`, {backBtn: true, sub: isTpl ? 'Plantilla de alimentación' : 'Plan de alimentación'});
 };
 VIEWS.nutEdit.mount = () => {
   bindDraft();
@@ -1759,6 +1961,19 @@ VIEWS.videoLib.mount = () => {
   bindDraft();
   const f = $('#vlFilter'); if (f) f.addEventListener('input', () => { const q = normEx(f.value.trim()); document.querySelectorAll('#vlist .vrow').forEach(r => r.classList.toggle('hidden', !!q && !r.dataset.n.includes(q))); });
 };
+VIEWS.nutTplList = async () => {
+  await refreshSettings(); const all = nutTplAll();
+  return shell('Plantillas de alimentación', `
+    <p class="small" style="margin:0 2px 10px">Dietas ya montadas para reutilizar. Sube el PDF de una dieta y queda guardada como plantilla, con sus comidas, opciones, notas y pautas. Después toca "Asignar" para dársela a un cliente y ajustarla. Lo que cambies luego en el plan del cliente no toca la plantilla.</p>
+    <label class="btn light block" style="margin-bottom:12px">${icon('upload')} Crear plantilla desde PDF<input type="file" accept="application/pdf,.pdf" hidden data-nuttplpdf></label>
+    ${all.length ? `<div class="list">${all.map(t => `<div class="card">
+      <div class="row between"><div class="grow"><h3>${esc(t.name)}</h3>
+        <div class="small muted">${t.meals.length} ${t.meals.length === 1 ? 'comida' : 'comidas'}, ${t.meals.reduce((a, m) => a + (m.options || []).length, 0)} opciones${t.kcal ? `, ${esc(t.kcal)} kcal` : ''}: ${esc(t.meals.map(m => m.name).join(', '))}</div></div></div>
+      <div class="row wrap" style="margin-top:10px"><button class="btn sm gold" data-act="nutTplAssign" data-id="${esc(t.id)}">${icon('user')} Asignar</button><button class="btn sm" data-act="nutTplEdit" data-id="${esc(t.id)}">${icon('edit')} Editar</button>
+        <button class="mini bad" data-act="nutTplDel" data-id="${esc(t.id)}" aria-label="Borrar">${icon('trash')}</button></div></div>`).join('')}</div>`
+      : empty('Aún no tienes plantillas de alimentación', 'Sube el PDF de una dieta o abre el plan de un cliente y toca "Guardar también como plantilla".')}
+    <button class="btn gold block" style="margin-top:12px" data-act="nutTplNew">${icon('plus')} Nueva plantilla</button>`, {backBtn: true, sub: 'Tu biblioteca'});
+};
 VIEWS.tplList = async () => {
   await refreshSettings(); const all = tplAll();
   return shell('Plantillas de entreno', `
@@ -1787,6 +2002,21 @@ VIEWS.food = async () => {
 /* Opción elegida en cada comida, por día. Se guarda en el móvil y en el servidor para que la vea el coach. */
 const pickKey = () => `jpr-picks-${S.me?.id}-${today()}`;
 const picksGet = () => { try { return JSON.parse(localStorage.getItem(pickKey()) || '{}'); } catch(e){ return {}; } };
+// Opción de un menú familiar: "Plato de la familia. Tu plato: lo que te sirves tú"
+function optHTML(o){
+  const m = String(o).match(/^(.*?)\s*Tu plato:\s*(.+)$/i);
+  return m && m[1] ? `<span class="small muted" style="display:block;margin-bottom:3px">${esc(m[1])}</span><b class="small">Tu plato:</b> ${esc(m[2])}` : esc(o);
+}
+// Pautas: con "## Apartado" y "- punto" se muestran por apartados; si no, una lista como antes
+function guideHTML(text){
+  const lines = String(text || '').split('\n');
+  if (!lines.some(l => l.trim())) return '';
+  if (!lines.some(l => /^##\s|^-\s/.test(l.trim()))) return `<div class="sec-title">Pautas y notas generales</div><div class="card"><ul style="margin:0;padding-left:18px">${lines.filter(s => s.trim()).map(x => `<li style="margin:4px 0">${esc(x.replace(/^[-•●]\s*/, ''))}</li>`).join('')}</ul></div>`;
+  const secs = [{t: '', items: []}];
+  lines.forEach(l => { const s = l.trim(); if (!s) return; if (/^##\s/.test(s)) secs.push({t: s.replace(/^##\s*/, ''), items: []}); else secs.at(-1).items.push(s); });
+  const body = items => { let h = '', ul = false; items.forEach(s => { if (/^-\s/.test(s)){ if (!ul){ h += '<ul style="margin:6px 0 0;padding-left:18px">'; ul = true; } h += `<li style="margin:4px 0">${esc(s.replace(/^-\s*/, ''))}</li>`; } else { if (ul){ h += '</ul>'; ul = false; } h += `<p style="margin:6px 0 0">${esc(s)}</p>`; } }); return h + (ul ? '</ul>' : ''); };
+  return secs.filter(x => x.items.length).map((x, i) => `<div class="sec-title">${esc(x.t || (i === 0 ? 'Antes de empezar' : 'Pautas'))}</div><div class="card small" style="line-height:1.5">${body(x.items)}</div>`).join('');
+}
 function nutritionViewHTML(nut, canPick = false){
   const picks = canPick ? picksGet() : {};
   if (!nut) return empty('Todavía no tienes plan de alimentación', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`);
@@ -1800,9 +2030,9 @@ function nutritionViewHTML(nut, canPick = false){
     ${nut.water_l ? `<p class="small muted" style="margin:8px 2px 0">Agua: ${fmtNum(num(nut.water_l))} L al día.</p>` : ''}
     <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco.' : ''}</p>
     ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
-      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${esc(o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
-      ${m.notes ? `<div class="opt special"><div class="k">!</div><div class="v"><b>${esc(m.notes)}</b></div></div>` : ''}</div>`).join('')}
-    ${g.length ? `<div class="sec-title">Pautas y notas generales</div><div class="card"><ul style="margin:0;padding-left:18px">${g.map(x => `<li style="margin:4px 0">${esc(x.replace(/^[-•●]\s*/, ''))}</li>`).join('')}</ul></div>` : ''}`;
+      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
+      ${String(m.notes || '').split('\n').filter(s => s.trim()).map(n => { const lm = n.match(/^([^:]{1,14}):\s*(.+)$/); return `<div class="opt special"><div class="k">!</div><div class="v">${lm ? `<b>${esc(lm[1])}:</b> ${esc(lm[2])}` : `<b>${esc(n)}</b>`}</div></div>`; }).join('')}</div>`).join('')}
+    ${guideHTML(nut.guidelines)}`;
 }
 
 /* ---------- Progreso (cliente y coach) ---------- */
@@ -2173,7 +2403,7 @@ function docsHTML(docs, urls, kind, asCoach){
     <div class="list">${list.map(d => `<div class="card item"><span class="mini">${icon('file')}</span>
       <div class="grow"><b>${esc(d.name)}</b><div class="small muted">PDF${d.size_bytes ? `, ${fmtSize(d.size_bytes)}` : ''}, ${relDate((d.created_at || '').slice(0,10))}</div></div>
       ${urls[d.path] ? `<a class="btn sm light" href="${esc(urls[d.path])}" target="_blank" rel="noopener">Abrir</a>` : ''}
-      ${asCoach && kind === 'entreno' && urls[d.path] ? `<button class="btn sm" data-act="planFromDoc" data-id="${esc(d.id)}">Crear plan</button>` : ''}
+      ${asCoach && urls[d.path] ? `<button class="btn sm" data-act="${kind === 'entreno' ? 'planFromDoc' : 'nutFromDoc'}" data-id="${esc(d.id)}">Crear plan</button>` : ''}
       ${asCoach ? `<button class="mini bad" data-act="docDel" data-id="${esc(d.id)}" aria-label="Borrar">${icon('trash')}</button>` : ''}</div>`).join('')
       || '<p class="small muted" style="margin:0 2px">Todavía no has subido ningún PDF. Tu cliente lo verá aquí y en su app.</p>'}</div>
     ${asCoach ? `<label class="btn light block" style="margin-top:8px">${icon('upload')} Subir PDF<input type="file" accept="application/pdf,.pdf" hidden data-docup="${kind}"></label>` : ''}`;
@@ -2181,6 +2411,18 @@ function docsHTML(docs, urls, kind, asCoach){
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.matches && t.matches('[data-cmp]')){ S.p[t.dataset.cmp] = t.value; render(); }
+  if (t.matches && t.matches('[data-nuttplpdf]')){
+    const f = t.files[0]; t.value = ''; if (!f) return;
+    if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast('Solo se pueden subir archivos PDF');
+    if (f.size > 15 * 1024 * 1024) return toast('El PDF pesa más de 15 MB');
+    toast('Leyendo el PDF', 15000);
+    try { const d = await dietFromPdf(new Uint8Array(await f.arrayBuffer()), f.name);
+      if (!d.nOpt) return toast('No he encontrado comidas con opciones en este PDF. Puedes crear la plantilla a mano.', 5000);
+      toast(`He leído ${d.nMeals} ${d.nMeals === 1 ? 'comida' : 'comidas'} y ${d.nOpt} opciones. Revísalo y guarda la plantilla.`, 4000);
+      go('nutEdit', {tpl: true, imported: d, src: f.name}); }
+    catch(err){ toast('No he podido leer este PDF. ' + (err.message || '')); }
+    return;
+  }
   if (t.matches && t.matches('[data-tplpdf]')){
     const f = t.files[0]; t.value = ''; if (!f) return;
     if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) return toast('Solo se pueden subir archivos PDF');
@@ -2204,6 +2446,10 @@ document.addEventListener('change', async e => {
     if (kind === 'entreno'){
       try { const imp = await planFromPdf(new Uint8Array(await f.arrayBuffer()), f.name); if (imp.nEx) await offerImport(imp, cid, f.name); }
       catch(err){ console.warn('No se ha podido leer el PDF', err); }
+    }
+    if (kind === 'alimentacion'){
+      try { const d = await dietFromPdf(new Uint8Array(await f.arrayBuffer()), f.name); if (d.nOpt) await offerDietImport(d, cid, f.name); }
+      catch(err){ console.warn('No se ha podido leer la dieta', err); }
     }
   }
 });
@@ -2677,11 +2923,47 @@ const ACT = {
   mealAdd: () => { S.draft.meals.push({name: 'Comida', time: '', notes: '', options: [], _text: ''}); render(); },
   async mealDel(el){ if (!(await confirmBox('Quitar comida', `Se quitará "${S.draft.meals[el.dataset.m].name}" y sus opciones.`, 'Quitar', true))) return; S.draft.meals.splice(el.dataset.m, 1); render(); },
   async nutSave(el){
-    const p = clone(S.draft);
-    p.meals = p.meals.map(m => ({name: m.name.trim() || 'Comida', time: m.time, notes: m.notes, options: (m._text || '').split('\n').map(s => s.trim()).filter(Boolean)}));
-    ['kcal','protein_g','carbs_g','fat_g'].forEach(k => { const v = num(p[k]); p[k] = v == null ? null : Math.round(v); });
-    p.water_l = num(p.water_l); p.name = p.name.trim() || 'Plan de alimentación'; p.id = p.id || uid(); el.disabled = true;
+    const p = nutClean(S.draft);
+    if (S.p.tpl){ el.disabled = true;
+      try { const all = nutTplAll(), t = {id: p.id || uid(), ...nutFields(p)}; if (!S.p.tplId) t.name = t.name === 'Plan de alimentación' ? 'Plantilla de alimentación' : t.name;
+        const i = all.findIndex(x => x.id === t.id); if (i >= 0) all[i] = t; else all.push(t);
+        await nutTplSaveAll(all); toast('Plantilla guardada'); back(); } catch(e){ toast(e.message); el.disabled = false; }
+      return; }
+    p.id = p.id || uid(); el.disabled = true;
     try { await api.saveNutrition(p); toast('Plan guardado'); S.p.tab = 'food'; back(); } catch(e){ toast(e.message); el.disabled = false; }
+  },
+  async nutTplFromDraft(el){
+    const p = nutClean(S.draft); el.disabled = true;
+    try { const all = nutTplAll(), i = all.findIndex(x => x.name === p.name), t = {id: i >= 0 ? all[i].id : uid(), ...nutFields(p)};
+      if (i >= 0) all[i] = t; else all.push(t); await nutTplSaveAll(all); toast(i >= 0 ? `Plantilla "${p.name}" actualizada` : `Guardada como plantilla "${p.name}"`); }
+    catch(e){ toast(e.message); }
+    el.disabled = false;
+  },
+  openNutTpl: () => go('nutTplList'),
+  nutTplNew: () => go('nutEdit', {tpl: true}),
+  nutTplEdit: el => go('nutEdit', {tpl: true, tplId: el.dataset.id}),
+  async nutTplDel(el){ const t = nutTplAll().find(x => x.id === el.dataset.id); if (!t || !(await confirmBox('Borrar plantilla', `Se borrará "${t.name}". Los planes de tus clientes no cambian.`, 'Borrar', true))) return;
+    try { await nutTplSaveAll(nutTplAll().filter(x => x.id !== t.id)); toast('Plantilla borrada'); render(); } catch(e){ toast(e.message); } },
+  async nutTplAssign(el){
+    const t = nutTplAll().find(x => x.id === el.dataset.id); if (!t) return;
+    let cl = []; try { cl = await api.clients(); } catch(e){ return toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : e.message); }
+    if (!cl.length) return toast('Todavía no tienes clientes');
+    modal(`<h2>Asignar "${esc(t.name)}"</h2><p class="muted">Se crea un plan de alimentación nuevo para el cliente con esta plantilla. Podrás revisarlo antes de guardarlo, y al guardar pasa a ser su plan activo.</p>
+      <select class="in" id="asgNut" style="margin-top:10px">${cl.map(c => `<option value="${esc(c.id)}">${esc(c.full_name || c.email || 'Cliente')}</option>`).join('')}</select>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn" data-x="ok">Continuar</button></div>`, (m, close) => {
+      m.querySelector('[data-x=no]').onclick = close;
+      m.querySelector('[data-x=ok]').onclick = () => { const cid = m.querySelector('#asgNut').value; close(); go('nutEdit', {clientId: cid, fromTpl: t.id}); };
+    });
+  },
+  async nutFromDoc(el){
+    const d = (S.cache.docs || []).find(x => x.id === el.dataset.id); if (!d) return;
+    el.disabled = true; toast('Leyendo el PDF', 15000);
+    try {
+      const urls = await api.fileUrls([d.path]); const res = await fetch(urls[d.path]); if (!res.ok) throw new Error('No se ha podido descargar el PDF');
+      const imp = await dietFromPdf(new Uint8Array(await res.arrayBuffer()), d.name + '.pdf');
+      $('#toast')?.classList.remove('show'); await offerDietImport(imp, S.p.id, d.name);
+    } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : 'No he podido leer este PDF. ' + (e.message || '')); }
+    el.disabled = false;
   },
 
   // Cliente
