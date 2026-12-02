@@ -1744,11 +1744,14 @@ const FOODS_BASE = [
   ['Carne picada de ternera', 150, 20, 0, 8, 0, 'ternera picada'],
   ['Ternera magra', 120, 21.5, 0, 3.5, 0, 'ternera|filete de ternera|ternera en taquitos|solomillo de ternera'],
   ['Lomo de cerdo', 140, 21, 0, 6, 0, 'lomo|cinta de lomo|solomillo de cerdo'],
+  ['Lomo embuchado', 225, 38, 1, 7.5, 0, 'lomo curado|caña de lomo|lomo iberico'],
+  ['Conejo', 133, 23, 0, 4.6, 0, 'carne de conejo'],
   ['Jamón serrano', 200, 30, 0, 8.5, 15, 'jamon serrano sin tocino|jamon iberico|jamon curado'],
   ['Jamón cocido extra', 105, 19, 1.5, 2.5, 15, 'jamon cocido|jamon york|loncha de jamon cocido'],
   ['Hamburguesa de pollo', 150, 18, 3, 7, 100, 'burger de pollo'],
   // Pescado y marisco
   ['Merluza', 78, 17, 0, 1, 0, 'abadejo|bacalao fresco|pescado blanco|lenguado|gallo|rape|pescadilla|panga|lubina'],
+  ['Bacalao desalado', 74, 17.5, 0, 0.5, 0, 'bacalao|migas de bacalao|lomo de bacalao'],
   ['Dorada', 100, 20, 0, 2.5, 0, ''],
   ['Salmón', 200, 20, 0, 13, 0, 'salmon fresco'],
   ['Salmón ahumado', 170, 22, 0, 9, 0, ''],
@@ -1785,6 +1788,7 @@ const FOODS_BASE = [
   ['Mozzarella', 250, 18, 2, 19, 0, ''],
   ['Parmesano', 390, 33, 0, 28, 0, 'queso parmesano|queso rallado'],
   ['Queso curado', 400, 26, 0, 33, 0, 'queso semicurado|queso manchego'],
+  ['Queso tierno', 370, 21, 1, 31, 0, 'queso|queso en lonchas|queso de lonchas|loncha de queso|queso edam|queso gouda'],
   ['Proteína en polvo', 380, 78, 8, 5, 30, 'proteina whey|whey|proteinas en polvo|proteina de suero|scoop de proteina|cacito de proteina'],
   // Grasas, frutos secos y semillas
   ['Aceite de oliva', 899, 0, 0, 99.9, 0, 'aove|aceite|aceite de oliva virgen extra|aceite de oliva virgen'],
@@ -1929,7 +1933,9 @@ function calcOption(o){
   const tp = t.match(/tu plato:\s*(.+)$/i); if (tp) t = tp[1];
   t = t.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
   const sentences = t.split(/\.\s+(?=[A-ZÁÉÍÓÚÑ¿])/).filter(s => !/^\s*(puedes|si |lo puedes|para |te |vale |solo |sin |edulcorante|salm[oó]n \d|como mucho|ensalada al lado|cada uno|ideal|mejor|recuerda|ojo)/i.test(s));
-  const parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
+  // "45 g de whey con 250 ml de leche": lo que va tras "con" + cantidad es otro ingrediente;
+  // en "Pizza de pita con 1 pan…" o "Wrap con 2 tortillas…" lo de delante es el nombre del plato y no cuenta
+  const parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).flatMap(p => { const q = p.split(/\s+con\s+(?=\d)/i); if (q.length > 1 && !/\d/.test(q[0])) q.shift(); return q; }).map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
     .map(s => s.split(/\s+o\s+(?=\d)/i)[0]);               // "200 g de skyr o 250 g de queso batido": cuenta la primera
   const items = parts.map(calcPart).filter(Boolean);
   const tot = {k: 0, p: 0, c: 0, f: 0};
@@ -1989,8 +1995,8 @@ const FOOD_CAT_BASE = {
   hc: ['Copos de avena','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
     'Pan de hamburguesa integral','Pan de pita integral','Tortilla de trigo integral','Tortitas de arroz','Tortitas de maíz','Biscotes integrales','Base de pizza fina','Patata','Boniato','Maíz dulce',
     'Lentejas','Lentejas cocidas','Garbanzos','Garbanzos cocidos','Alubias cocidas'],
-  prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Jamón serrano',
-    'Jamón cocido extra','Hamburguesa de pollo','Merluza','Dorada','Salmón','Salmón ahumado','Atún al natural','Atún en aceite escurrido','Caballa','Sardinas','Gambas','Mejillones','Surimi',
+  prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Lomo embuchado','Conejo','Jamón serrano',
+    'Jamón cocido extra','Hamburguesa de pollo','Merluza','Bacalao desalado','Dorada','Salmón','Salmón ahumado','Atún al natural','Atún en aceite escurrido','Caballa','Sardinas','Gambas','Mejillones','Surimi',
     'Huevo','Claras de huevo','Skyr natural','Queso fresco batido 0 %','Yogur griego natural 0 %','Yogur alto en proteína','Flan alto en proteína','Natillas altas en proteína',
     'Batido de proteínas listo para beber','Queso fresco light','Queso fresco Burgos 0 %','Queso cottage','Requesón','Mozzarella light','Proteína en polvo','Barrita de proteínas','Edamame'],
   gras: ['Aceite de oliva','Aguacate','Nueces','Almendras','Anacardos','Avellanas','Nueces de Brasil','Cacahuetes','Crema de cacahuete','Semillas de chía','Semillas de calabaza','Aceitunas',
@@ -3798,7 +3804,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 43;
+const APP_VERSION = 45;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
