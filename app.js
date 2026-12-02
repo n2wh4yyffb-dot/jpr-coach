@@ -42,6 +42,50 @@ const svcAll = () => { try { return JSON.parse((S.settings || {}).client_service
 const svcOf = cid => svcAll()[cid] || (ruleOf(cid)?.training === false ? 'nutri' : 'full');
 const trainingFor = cid => svcOf(cid) !== 'nutri';
 const trainingOn = () => trainingFor(S.me?.id);
+/* ---------- Competición y tapering ----------
+   El coach pone en la Ficha la próxima competición: {clientId: {name, date: 'AAAA-MM-DD', taper: 7 | 10 | 14}}.
+   Los días previos la app baja sola las series del plan (menos volumen, mismo peso e intensidad, mismos días de entreno)
+   y le muestra al cliente qué entrenar y qué comer cada día. Bosquet 2007: 2 semanas bajando el volumen un 41-60 %. */
+const compAll = () => { try { return JSON.parse((S.settings || {}).competitions || '{}') || {}; } catch(e){ return {}; } };
+const compOf = cid => { const c = compAll()[cid]; return c && c.date ? c : null; };
+function taperPhase(cid){
+  const c = compOf(cid); if (!c) return null;
+  const d = -daysAgo(c.date), len = +c.taper || 10;            // d = días que faltan
+  if (d > len || d < -2) return null;
+  const k = d < 0 ? 'post' : d === 0 ? 'race' : d <= 3 ? 'final' : d <= 6 ? 'mid' : 'early';
+  return {...c, d, len, k, f: {early: 0.7, mid: 0.55, final: 0.4}[k] || 0};
+}
+const taperSets = (n, ph) => ph && ph.f ? Math.max(1, Math.round(n * ph.f)) : n;
+const compName = ph => ph.name ? esc(ph.name) : 'tu competición';
+const taperLeft = ph => ph.d === 1 ? 'mañana' : `en ${ph.d} días`;
+function taperTrainTxt(ph){
+  const pct = Math.round((1 - ph.f) * 100);
+  if (ph.k === 'race') return 'Hoy compites: no hagas el entreno del plan. Calienta 15-20 minutos antes de tu salida, con unos cambios de ritmo.';
+  if (ph.k === 'post') return 'Recuperación: 1 o 2 días suaves (paseo, bici o movilidad). Vuelve al plan cuando te encuentres bien.';
+  const base = `Tapering: haces un ${pct} % menos de series, con el mismo peso y la misma intensidad, y entrenas los mismos días. Carreras, remo, SkiErg y bici: más cortos, pero a tu ritmo de competición.`;
+  if (ph.k === 'final') return `${base} ${ph.d === 1 ? 'Si mañana compites temprano, hoy mejor descanso o una activación suave de 20-30 minutos.' : 'Termina cada sesión con la sensación de que podrías hacer más.'}`;
+  return `${base} Termina cada sesión con la sensación de que podrías hacer más.`;
+}
+// Hidratos en gramos al día según el peso (rango por kg)
+const gkg = (kg, a, b) => kg ? ` (unos ${Math.round(kg * a / 10) * 10}-${Math.round(kg * b / 10) * 10} g para tus ${fmtNum(kg)} kg)` : '';
+function taperFoodTxt(ph, kg){
+  if (ph.k === 'race') return `<b>Comida previa, 2-3 h antes:</b> rica en hidrato, con poca grasa y poca fibra, y que ya hayas probado: 1-2 g de hidrato por kg${gkg(kg, 1, 2)}. Por ejemplo, pan blanco con miel o mermelada y un plátano, o arroz con un poco de pollo.
+    <br><b>30-60 min antes:</b> un plátano o un gel si te apetece, y unos sorbos de agua.
+    <br><b>Durante:</b> si vas a tardar más de una hora, toma 30-60 g de hidrato por hora (gel o bebida isotónica) y agua con electrolitos.
+    <br><b>Después:</b> proteína e hidrato en la primera hora (un batido y un plátano, o una comida normal).`;
+  if (ph.k === 'post') return 'Hidrato y proteína en todas las comidas para recargar, y bebe bien. Luego vuelves a tu dieta de siempre.';
+  if (ph.k === 'final' && ph.d <= 2) return `<b>Carga de hidratos:</b> sube el hidrato a 6-8 g por kg al día${gkg(kg, 6, 8)}, repartido en todas las comidas: arroz, pasta, patata, pan, avena, fruta y zumo. Si vas a tardar más de 90 minutos, puedes llegar a 8-10 g por kg.
+    <br>Menos fibra y menos grasa para que siente bien: pan blanco mejor que integral, poca legumbre y poca verdura cruda. Mantén la proteína. Bebe agua a lo largo del día con algo de sal en las comidas.
+    <br>Nada nuevo: solo alimentos que ya tomas.`;
+  return `Come como siempre y <b>no recortes calorías</b> aunque entrenes menos: el hidrato que no gastas se guarda en el músculo para el día de la prueba. No pruebes alimentos ni suplementos nuevos. Ensaya el desayuno que vas a tomar el día de la competición.${ph.d === 3 ? ' A partir de mañana toca cargar hidratos.' : ''}`;
+}
+function taperCardHTML(ph, kg, {train = true, food = true} = {}){
+  if (!ph) return '';
+  const title = ph.k === 'race' ? `Hoy compites: ${compName(ph)}` : ph.k === 'post' ? `Después de ${compName(ph)}` : `${cap(compName(ph))} ${taperLeft(ph)}`;
+  return `<div class="card cream taper" style="margin-bottom:12px"><b style="font-size:16px">🏁 ${title}</b>
+    ${train && trainingOn() ? `<div class="small" style="margin-top:6px"><b>Entreno.</b> ${taperTrainTxt(ph)}</div>` : ''}
+    ${food ? `<div class="small" style="margin-top:6px"><b>Alimentación.</b> ${taperFoodTxt(ph, kg)}</div>` : ''}</div>`;
+}
 /* Frecuencia: lo que el coach elija en la Ficha manda; si no eligió nada, la del plan; si tampoco, cada semana.
    Ficha guarda {clientId: {every: 1}} o {clientId: {every: 2 o 4, from: 'AAAA-MM-DD'}}. */
 const ckFreqAll = () => { try { return JSON.parse((S.settings || {}).checkin_freq || '{}') || {}; } catch(e){ return {}; } };
@@ -1255,6 +1299,10 @@ function clientInfoHTML(c, wmode = 'always'){
     <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in.</p>
     <label class="f">Check-in<select class="in" name="ck_every">${(() => { const f = ckFreqAll()[c.id], cur = f ? String(+f.every > 1 ? +f.every : 1) : 'auto', r = ruleOf(c.id);
       return [['auto', `Según su plan (${r?.every > 1 ? `cada ${r.every} semanas` : 'cada semana'}${r?.photos ? `, fotos cada ${r.photos} semanas` : ''})`], ['1', `Cada semana (los ${DOW[checkinDow()]})`], ['2', `Cada 2 semanas (los ${DOW[checkinDow()]})`], ['4', `Cada 4 semanas (los ${DOW[checkinDow()]})`]].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    ${(() => { const cp = compAll()[c.id] || {}; return `<div class="grid2"><label class="f">Próxima competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
+    <label class="f">Fecha<input class="in" name="comp_date" type="date" value="${esc(cp.date || '')}"></label></div>
+    <label class="f">Tapering antes de la competición<select class="in" name="comp_taper">${[7, 10, 14].map(n => `<option value="${n}" ${(+cp.taper || 10) === n ? 'selected' : ''}>${n} días${n === 10 ? ' (recomendado)' : ''}</option>`).join('')}</select></label>
+    <p class="tiny muted" style="margin:-4px 0 0">Esos días la app le baja sola las series del plan (un 30 % menos al principio y hasta un 60 % menos los 3 últimos días, con el mismo peso y la misma intensidad) y le dice qué comer: carga de hidratos los 2 días previos y la comida del día de la prueba. Borra la fecha para quitarlo.</p>`; })()}
     <label class="f">Notas privadas (el cliente no las ve)<textarea class="in" name="notes">${esc(c.notes)}</textarea></label>
     <div class="small muted">Email: ${esc(c.email || '-')}. ${c.consent_at ? `Consentimiento aceptado el ${fmtDate(c.consent_at.slice(0,10), {day:'numeric', month:'long', year:'numeric'})}.` : 'Sin consentimiento registrado.'}</div>
     <button class="btn block" type="submit">Guardar ficha</button></form>
@@ -1267,6 +1315,7 @@ VIEWS.client.mount = () => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
     const ck = fd.ck_every, svc = fd.svc; delete fd.ck_every; delete fd.svc;
+    const comp = {name: (fd.comp_name || '').trim(), date: fd.comp_date || '', taper: +fd.comp_taper || 10}; delete fd.comp_name; delete fd.comp_date; delete fd.comp_taper;
     try {
       await api.updateProfile(S.p.id, fd, true);
       if (svc !== (svcAll()[S.p.id] || 'auto')){
@@ -1279,6 +1328,12 @@ VIEWS.client.mount = () => {
         await refreshSettings(); const all = ckFreqAll();
         if (ck === 'auto') delete all[S.p.id]; else if (ck === '2' || ck === '4') all[S.p.id] = {every: +ck, from: checkinWindow().start}; else all[S.p.id] = {every: 1};
         await api.saveSetting('checkin_freq', JSON.stringify(all)); await refreshSettings();
+      }
+      const c0 = compAll()[S.p.id];
+      if (JSON.stringify(comp.date ? comp : null) !== JSON.stringify(c0 ? {name: c0.name || '', date: c0.date || '', taper: +c0.taper || 10} : null)){
+        await refreshSettings(); const all = compAll();
+        if (comp.date) all[S.p.id] = comp; else delete all[S.p.id];
+        await api.saveSetting('competitions', JSON.stringify(all)); await refreshSettings();
       }
       toast('Ficha guardada'); render();
     } catch(err){ toast(err.message); }
@@ -2360,6 +2415,7 @@ VIEWS.today = async () => {
     <div style="margin-bottom:10px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>
     ${payBanner(bill)}
+    ${taperCardHTML(taperPhase(S.me.id), cur ? num(cur.weight_kg) : null)}
     <div class="stats" ${tr ? '' : 'style="grid-template-columns:1fr 1fr"'}>
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(num(cur.weight_kg)) : '-'}</b>${cur ? '<i>kg</i>' : ''}</div>
       <div class="stat"><small>Desde el inicio</small><b class="${diff ? (diff > 0 ? 'up' : 'down') : ''}" style="font-size:30px">${diff == null ? '-' : diff === 0 ? '±0' : sign(diff)}</b>${diff == null ? '' : '<i>kg</i>'}</div>
@@ -2428,24 +2484,25 @@ VIEWS.session = async () => {
   if (!S.draft){
     await refreshSettings();
     const {plan, logs} = await myData();
-    const day = plan.days[S.p.dayIdx];
-    S.draft = {id: uid(), client_id: S.me.id, plan_id: plan.id, day_name: day.name, _dayNotes: day.notes || '', _t0: sessT0(S.me.id, plan.id, day.name), date: today(), rpe: null, notes: '',
+    const day = plan.days[S.p.dayIdx], ph = taperPhase(S.me.id);
+    S.draft = {_taper: ph, id: uid(), client_id: S.me.id, plan_id: plan.id, day_name: day.name, _dayNotes: day.notes || '', _t0: sessT0(S.me.id, plan.id, day.name), date: today(), rpe: null, notes: '',
       entries: day.exercises.map(x => {
         const last = lastFor(logs, x.name);
-        const n = Math.max(1, x.detail?.length || parseInt(x.sets) || (last ? last.sets.length : 3));
+        const n = taperSets(Math.max(1, x.detail?.length || parseInt(x.sets) || (last ? last.sets.length : 3)), ph);
         return {exercise: x.name, _target: x, _last: last, sets: Array.from({length: n}, (_, i) => ({reps: '', kg: '', rir: '', _ph: last?.sets[i] || last?.sets.at(-1) || {}, _prev: last?.sets[i] || null, _i: i, _done: false}))};
       })};
   }
   const s = S.draft;
   const dayNotes = s._dayNotes || '';
   return shell(s.day_name, `
+    ${s._taper ? taperCardHTML(s._taper, null, {food: false}) : ''}
     ${dayNotes ? `<div class="card cream small" style="margin-bottom:10px">${esc(dayNotes).replace(/\n/g, '<br>')}</div>` : ''}
     <label class="f" style="margin-bottom:10px">Fecha<input class="in" type="date" data-path="date" value="${esc(s.date)}"></label>
     <div class="stack">${s.entries.map((e, ei) => {
       const t = e._target || {};
       return `<div class="exs">
         <div class="exs-head"><b>${esc(e.exercise)}</b>
-          <div class="target">${t.sets ? `<span class="chip">${esc(t.sets)} series</span>` : ''}${t.reps && !t.detail?.length ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : ''}${hasType(t, 'super') ? `<span class="chip ty-super">Superserie${s.entries[ei + 1] ? ` + ${esc(s.entries[ei + 1].exercise)}` : ''}</span>` : ''}${hasType(t, 'backoff') ? '<span class="chip ty-bo">Back off</span>' : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${restOf(t, s.day_name) ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(restOf(t, s.day_name))}</span>` : t.rest ? `<span class="chip">${esc(t.rest)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
+          <div class="target">${t.sets ? `<span class="chip">${esc(t.sets)} series${s._taper?.f && e.sets.length < (parseInt(t.sets) || 0) ? ` · hoy ${e.sets.length} por el tapering` : ''}</span>` : ''}${t.reps && !t.detail?.length ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : ''}${hasType(t, 'super') ? `<span class="chip ty-super">Superserie${s.entries[ei + 1] ? ` + ${esc(s.entries[ei + 1].exercise)}` : ''}</span>` : ''}${hasType(t, 'backoff') ? '<span class="chip ty-bo">Back off</span>' : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${restOf(t, s.day_name) ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(restOf(t, s.day_name))}</span>` : t.rest ? `<span class="chip">${esc(t.rest)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
           ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
           ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
           ${exVideo({...t, name: e.exercise}) ? `<div class="vids">${videoLinks(exVideo({...t, name: e.exercise}), e.exercise)}</div>` : ''}
@@ -2590,13 +2647,14 @@ VIEWS.tplList = async () => {
 
 /* ---------- Alimentación (cliente) ---------- */
 VIEWS.food = async () => {
-  const [{nut}, docs] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), refreshSettings().catch(() => {})]);
+  const [{nut, mets: fmets}, docs] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), refreshSettings().catch(() => {})]);
   const durls = await api.fileUrls(docs.map(d => d.path)).catch(() => ({}));
   const docBlock = docsHTML(docs, durls, 'alimentacion', false);
   S.cache.nut = nut;
   if (nut){ const r = (await api.mealPicks(S.me.id, 0).catch(() => [])).find(x => x.day === today());
     if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw); } }
-  return shell('Alimentación', (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
+  const tph = taperPhase(S.me.id), tkg = tph ? (fmets || []).filter(m => m.weight_kg != null).map(m => num(m.weight_kg)).at(-1) || null : null;
+  return shell('Alimentación', taperCardHTML(tph, tkg, {train: false}) + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
 };
 /* Opción elegida en cada comida, por día. Se guarda en el móvil y en el servidor para que la vea el coach. */
 const pickKey = () => `jpr-picks-${S.me?.id}-${today()}`;
@@ -3804,7 +3862,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 45;
+const APP_VERSION = 46;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
