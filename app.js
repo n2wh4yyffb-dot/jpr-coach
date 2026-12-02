@@ -2124,8 +2124,52 @@ function optRisks(optText, rs){
     rs.forEach(r => { const lvl = foodRisk(fd, r); if (lvl) out.push({r, food: fd.n, lvl}); }); });
   return out;
 }
+// Sustituto directo de cada alimento que no pueden tomar (pasta -> pasta sin gluten, cuscús -> quinoa…)
+const SUB_DIRECT = {
+  gluten: {'Copos de avena': 'Copos de avena sin gluten', 'Muesli sin azúcar': 'Copos de avena sin gluten', 'Cereales corn flakes': 'Copos de avena sin gluten',
+    'Pasta': 'Pasta sin gluten', 'Pasta integral': 'Pasta sin gluten', 'Pasta cocida': 'Pasta sin gluten', 'Cuscús': 'Quinoa',
+    'Pan': 'Pan sin gluten', 'Pan integral': 'Pan sin gluten', 'Pan de hamburguesa integral': 'Pan sin gluten', 'Pan de pita integral': 'Pan sin gluten',
+    'Tortilla de trigo integral': 'Pan sin gluten', 'Base de pizza fina': 'Pan sin gluten', 'Biscotes integrales': 'Tortitas de arroz'},
+  lactosa: {'Leche semidesnatada': 'Leche sin lactosa', 'Leche desnatada': 'Leche sin lactosa', 'Leche entera': 'Leche sin lactosa',
+    'Yogur natural': 'Yogur natural sin lactosa', 'Yogur griego': 'Yogur natural sin lactosa',
+    'Skyr natural': 'Queso fresco batido sin lactosa', 'Queso fresco batido 0 %': 'Queso fresco batido sin lactosa', 'Yogur griego natural 0 %': 'Queso fresco batido sin lactosa',
+    'Yogur alto en proteína': 'Queso fresco batido sin lactosa'},
+};
+const subDirect = (name, r) => { const t = (SUB_DIRECT[r] || {})[name]; return t ? findFood(t) : null; };
+// Etiqueta de cada alternativa apta en "Cambiar alimento": Certificado SG / Sin gluten / Sin lactosa / Mirar etiqueta
+function restrTags(fd, rs){
+  const out = new Set();
+  rs.forEach(r => { const l = foodRisk(fd, r), cert = normEx(fd.n).includes(normEx(RESTR[r].s));
+    out.add(l === 1 ? '<span class="rtag w">⚠ Mirar etiqueta</span>' : cert ? `<span class="rtag c">${r === 'gluten' ? 'Certificado SG' : 'Sin lactosa'}</span>` : `<span class="rtag">${r === 'gluten' ? 'Sin gluten' : 'Sin lactosa'}</span>`); });
+  return [...out].join('');
+}
+// Aviso al elegir un alimento que necesita etiqueta (certificado sin gluten o que depende de la marca)
+function restrLabelWarn(fd, rs){
+  const out = [];
+  if (rs.includes('gluten') && (foodRisk(fd, 'gluten') === 1 || normEx(fd.n).includes('sin gluten')))
+    out.push('Verifica que la etiqueta diga "sin gluten" (o lleve la espiga barrada): puede tener trazas por contaminación cruzada.');
+  if (rs.includes('lactosa') && foodRisk(fd, 'lactosa') === 1) out.push('Verifica que la etiqueta diga "sin lactosa".');
+  return out;
+}
+// Adapta una opción: cada alimento que no puede tomar pasa a su sustituto directo con las MISMAS kcal.
+// Devuelve {txt, changes: [{from, to, k0, k1, p0, p1}], left: [alimentos que siguen sin sustituto]}
+function adaptOption(optText, rs){
+  let txt = String(optText || ''); const changes = [], left = [];
+  for (let guard = 0; guard < 8; guard++){
+    const it = swapItems(txt).find(x => rs.some(r => foodRisk(x.fd, r) === 2 && subDirect(x.fd.n, r)));
+    if (!it) break;
+    const r = rs.find(r => foodRisk(it.fd, r) === 2 && subDirect(it.fd.n, r));
+    let to = subDirect(it.fd.n, r);
+    if (rs.some(x => foodRisk(to, x) === 2)){ const r2 = rs.find(x => x !== r && foodRisk(to, x) === 2); to = (r2 && subDirect(to.n, r2)) || null; }
+    const eq = to && swapEquiv(it, to, 'k'); if (!eq) break;
+    const nt = swapApply(txt, it, eq.txt); if (nt === txt) break;
+    changes.push({from: it.txt, to: eq.txt, k0: it.k, k1: eq.k, p0: it.p, p1: eq.p}); txt = nt;
+  }
+  optRisks(txt, rs).filter(x => x.lvl === 2).forEach(x => { if (!left.includes(x.food)) left.push(x.food); });
+  return {txt, changes, left};
+}
 const risksHTML = (risks, forClient) => risks.length ? `<div class="risk">${risks.map(x => {
-  const R = RESTR[x.r], alt = [`${x.food} ${R.s}`, `${x.food.split(' ')[0]} ${R.s}`].map(findFood).find(f => f && normEx(f.n).includes(normEx(R.s)));
+  const R = RESTR[x.r], alt = subDirect(x.food, x.r) || [`${x.food} ${R.s}`, `${x.food.split(' ')[0]} ${R.s}`].map(findFood).find(f => f && normEx(f.n).includes(normEx(R.s)));
   return x.lvl === 2
     ? `<span class="rk2">Lleva ${R.w}: ${esc(x.food.toLowerCase())}${alt ? `. ${forClient ? 'Tómalo' : 'Usa'} ${esc(alt.n.toLowerCase())}` : forClient ? `. Cámbialo con "Cambiar alimento"` : ''}</span>`
     : `<span class="rk1">${esc(x.food)}: mira que la etiqueta diga "${R.s}"</span>`; }).join('')}</div>` : '';
@@ -2255,10 +2299,10 @@ function swapModal(optText, opts = {}){
           <div class="card cream small" style="margin:6px 0 10px"><b>En el plan:</b> ${esc(it.txt)}<br>${Math.round(it.k)} kcal · P ${Math.round(it.p)} · H ${Math.round(it.c)} · G ${Math.round(it.f)}
             ${cur ? `<div style="margin-top:6px"><b>Hoy:</b> ${esc(cur.txt)} <button class="lnk" data-sworig>Volver al del plan</button></div>` : ''}</div>
           ${cat.m ? `<div class="seg" style="margin-bottom:8px"><button class="${st.by === 'k' ? 'on' : ''}" data-swby="k">Mismas kcal</button><button class="${st.by === cat.m ? 'on' : ''}" data-swby="${cat.m}">Misma ${esc(cat.ml.toLowerCase())}</button></div>` : ''}
-          ${rs.length ? `<p class="tiny" style="margin:0 0 8px"><b>${rs.map(r => RESTR[r].s).join(' y ')}:</b> solo salen alimentos ${rs.map(r => RESTR[r].s).join(' y ')}. Los marcados con ⚠ dependen de la marca: mira la etiqueta.</p>` : ''}
+          ${rs.length ? `<p class="tiny" style="margin:0 0 8px"><b>${rs.map(r => RESTR[r].s).join(' y ')}:</b> solo salen alimentos ${rs.map(r => RESTR[r].s).join(' y ')}. Los de "Mirar etiqueta" dependen de la marca.</p>` : ''}
           <input class="in" id="swQ" placeholder="Buscar en ${esc(cat.l.toLowerCase())}" value="${esc(st.q)}" style="margin-bottom:8px">
           <div class="list" id="swList">${rows.map(r => `<button class="card swrow" data-swpick="${esc(r.fd.n)}"><div class="row between" style="gap:8px">
-            <b>${esc(r.fd.n)}${rs.some(x => foodRisk(r.fd, x) === 1) ? ' ⚠' : ''}</b><b class="swg">${esc(r.pieces ? r.unitsTxt : r.label)}</b></div>
+            <span><b>${esc(r.fd.n)}</b>${rs.length ? ` ${restrTags(r.fd, rs)}` : ''}</span><b class="swg">${esc(r.pieces ? r.unitsTxt : r.label)}</b></div>
             <div class="small muted">${r.pieces ? `${r.g} g · ` : r.units ? `≈ ${r.unitsTxt} · ` : ''}${Math.round(r.k)} kcal${dif(r.k, it.k)} · P ${Math.round(r.p)}${cat.m === 'p' ? dif(r.p, it.p) : ''} · H ${Math.round(r.c)}${cat.m === 'c' ? dif(r.c, it.c) : ''} · G ${Math.round(r.f)}${cat.m === 'f' ? dif(r.f, it.f) : ''}${swapWarns(it, r, st.by).length ? ' · <span class="swd">ver aviso</span>' : ''}</div></button>`).join('') || '<p class="muted small center">No hay alimentos con ese nombre.</p>'}</div>
           <div class="grid2" style="margin-top:12px">${items.length > 1 ? '<button class="btn light" data-swback>Otro alimento</button>' : '<span></span>'}<button class="btn light" data-swx>Cerrar</button></div>`;
         const q = box.querySelector('#swQ');
@@ -2266,7 +2310,7 @@ function swapModal(optText, opts = {}){
       } else {
         const it = items[st.it], r = st.pick, ch2 = {...ch, [st.it]: {n: r.fd.n, by: st.by}};
         const before = opts.coach ? optText : swapBuild(optText, ch), txt = opts.coach ? swapApply(optText, it, r.txt) : swapBuild(optText, ch2);
-        const a = calcOption(before), b = calcOption(txt), warns = swapWarns(it, r, st.by);
+        const a = calcOption(before), b = calcOption(txt), warns = [...restrLabelWarn(r.fd, rs), ...swapWarns(it, r, st.by)];
         box.innerHTML = `<h2>Así queda la opción</h2>
           <div class="card small" style="margin:8px 0"><div class="muted" style="text-decoration:line-through">${esc(it.txt)}</div><b>${esc(r.txt)}</b>${r.pieces ? ` <span class="muted">(${r.g} g)</span>` : ''}</div>
           ${warns.length ? `<div class="card small swwarn" style="margin-bottom:8px">${warns.map(w => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
@@ -2327,7 +2371,7 @@ VIEWS.nutEdit = async () => {
   const p = S.draft;
   const isTpl = !!S.p.tpl;
   return shell(isTpl ? (S.p.tplId ? 'Editar plantilla' : 'Nueva plantilla') : S.p.planId ? 'Editar alimentación' : 'Nueva alimentación', `
-    ${restrOf(S.draft.client_id).length ? `<div class="card cream small" style="margin-bottom:14px"><b>Este cliente: ${restrOf(S.draft.client_id).map(r => RESTR[r].l.toLowerCase()).join(' e ')}.</b> En cada opción te aviso de lo que lleva ${restrOf(S.draft.client_id).map(r => RESTR[r].w).join(' o ')}, y al cambiar alimentos solo te propongo los que puede tomar.</div>` : ''}
+    ${restrOf(S.draft.client_id).length ? `<div class="card cream small" style="margin-bottom:14px"><b>Este cliente: ${restrOf(S.draft.client_id).map(r => RESTR[r].l.toLowerCase()).join(' e ')}.</b> En cada opción te aviso de lo que lleva ${restrOf(S.draft.client_id).map(r => RESTR[r].w).join(' o ')}, y al cambiar alimentos solo te propongo los que puede tomar.${S.draft.meals.some(m => mealOpts(m).some(o => adaptOption(o, restrOf(S.draft.client_id)).changes.length)) ? `<button class="btn sm gold" style="margin-top:8px" data-act="nutAdapt">Adaptar la dieta ${restrOf(S.draft.client_id).map(r => RESTR[r].s).join(' y ')}</button>` : ''}</div>` : ''}
     ${S.p.imported ? `<div class="card cream small" style="margin-bottom:14px"><b>Dieta leída del PDF${S.p.src ? ` «${esc(S.p.src.replace(/\.pdf$/i, ''))}»` : ''}</b><br>Revisa las comidas, las opciones y las notas antes de guardar. Las filas como Nota, Ojo, Clave u Opcional quedan como notas de su comida, y el resto de apartados (pautas, comer fuera, seguimiento…) van a Pautas y notas generales. Las kcal y los macros no vienen en el PDF: ponlos si quieres que el cliente los vea. ${isTpl ? 'Al guardar, queda como plantilla en tu biblioteca y puedes asignarla a los clientes que quieras.' : 'Al guardar, este pasa a ser el plan activo de tu cliente.'}</div>` : ''}
     ${S.p.fromTpl ? `<div class="card cream small" style="margin-bottom:14px"><b>Plan creado desde una plantilla</b><br>Ajústalo para este cliente si hace falta. Lo que cambies aquí no toca la plantilla.</div>` : ''}
     <div class="stack">
@@ -3768,6 +3812,23 @@ const ACT = {
     const mi = el.dataset.m; if (!(await confirmBox('Deshacer el cambio', 'La opción vuelve a quedar como la puso tu coach.', 'Deshacer'))) return;
     const s = swapsGet(); delete s[mi]; swapsSet(s); picksSend(0); render();
   },
+  nutAdapt(){
+    const d = S.draft, rs = restrOf(d.client_id); if (!d || !rs.length) return;
+    const rows = [], left = new Set();
+    d.meals.forEach(m => { if (!Array.isArray(m._opts)) m._opts = [...(m.options || [])];
+      m._opts = m._opts.map((o, oi) => { const a = adaptOption(o, rs); a.left.forEach(x => left.add(x));
+        if (a.changes.length) rows.push({meal: m.name, oi, ch: a.changes, k0: calcOption(o).k, k1: calcOption(a.txt).k, p0: calcOption(o).p, p1: calcOption(a.txt).p});
+        return a.txt; }); });
+    render();
+    if (!rows.length) return toast('No había nada que cambiar.');
+    modal(`<h2>Dieta adaptada ${esc(rs.map(r => RESTR[r].s).join(' y '))}</h2>
+      <p class="small muted">Cada alimento se ha cambiado por su sustituto con las mismas kcal. Revisa y guarda el plan para que se quede.</p>
+      <div class="list" style="margin-top:10px;max-height:55vh;overflow:auto">${rows.map(x => `<div class="card small"><b>${esc(x.meal)} · opción ${x.oi + 1}</b>
+        ${x.ch.map(c => `<div style="margin-top:4px"><span class="muted" style="text-decoration:line-through">${esc(c.from)}</span><br>${esc(c.to)}${Math.round(c.p1 - c.p0) ? ` <span class="${Math.abs(c.p1 - c.p0) >= 5 ? 'swd' : 'muted'}">(proteína ${Math.round(c.p0)} → ${Math.round(c.p1)} g)</span>` : ''}</div>`).join('')}
+        <div class="muted" style="margin-top:4px">Opción: ${Math.round(x.k0)} → ${Math.round(x.k1)} kcal · P ${Math.round(x.p0)} → ${Math.round(x.p1)}</div></div>`).join('')}</div>
+      ${left.size ? `<div class="card small swwarn" style="margin-top:8px">Sin sustituto automático, cámbialos tú: ${esc([...left].join(', ').toLowerCase())}.</div>` : ''}
+      <button class="btn gold block" style="margin-top:12px" data-close>Entendido</button>`, (m, close) => { m.querySelector('[data-close]').onclick = close; });
+  },
   optSwap(el){
     const mi = +el.dataset.m, oi = +el.dataset.o, m = S.draft?.meals?.[mi]; if (!m) return;
     if (!Array.isArray(m._opts)) m._opts = [...(m.options || [])];
@@ -3917,7 +3978,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 47;
+const APP_VERSION = 48;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
