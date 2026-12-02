@@ -123,6 +123,7 @@ const I = {
   card:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',
   ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>',
   bell:'<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  swap:'<path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
   heart:'<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z"/>',
 };
 /* ---------- Salud del iPhone: datos que se pueden compartir ---------- */
@@ -1169,7 +1170,7 @@ function mealPicksCoachHTML(c, rows){
   return `<div class="sec-title">Lo que ha comido<span class="r muted">${last7} de 7 días marcados</span></div>
     <div class="card stack" style="margin-bottom:14px">${days.slice(0, 7).map(r => `<div>
       <b class="small">${esc(cap(fmtDate(r.day, {weekday:'long', day:'numeric', month:'short'})))}</b>
-      ${Object.entries(r.picks).sort((a, b) => +a[0] - +b[0]).map(([mi, v]) => `<div class="small"><span class="muted">${esc(v.meal || 'Comida ' + (+mi + 1))}:</span> ${esc(v.opt || 'Opción ' + ((v.o ?? v) + 1))}</div>`).join('')}
+      ${Object.entries(r.picks).sort((a, b) => +a[0] - +b[0]).map(([mi, v]) => `<div class="small"><span class="muted">${esc(v.meal || 'Comida ' + (+mi + 1))}:</span> ${esc(v.opt || 'Opción ' + ((v.o ?? v) + 1))}${v.sw ? ' <span class="badge gold">cambió un alimento</span>' : ''}</div>`).join('')}
     </div>`).join('')}</div>`;
 }
 function programHTML(c, bill){
@@ -1770,7 +1771,7 @@ const FOODS_BASE = [
   ['Queso fresco batido 0 %', 47, 8, 3.6, 0.2, 0, 'queso batido|queso fresco batido|queso batido 0'],
   ['Yogur natural', 61, 3.5, 4.7, 3.3, 125, 'yogur|yogures naturales'],
   ['Yogur griego natural 0 %', 57, 10, 4, 0.2, 125, 'yogur griego 0|yogur griego natural'],
-  ['Yogur griego', 120, 4, 4, 10, 125, ''],
+  ['Yogur griego', 120, 4, 4, 10, 125, 'yogur griego entero'],
   ['Yogur alto en proteína', 56, 9, 4, 0.3, 120, 'yogur proteina|yogures de proteinas|yogur proteinas|yogures proteinas|yogur proteico|yogures proteicos'],
   ['Flan alto en proteína', 75, 8, 8, 1.3, 125, 'flan proteinas|flanes proteinas|flan proteico|flanes proteicos'],
   ['Natillas altas en proteína', 75, 8, 8, 1.3, 125, 'natillas proteinas'],
@@ -1865,7 +1866,7 @@ function foodIndex(){
   if (_foodIdx && _foodKey === key) return _foodIdx;
   const byName = new Map();
   FOODS_BASE.forEach(([n, k, p, c, f, u, al, free]) => byName.set(normEx(n), {n, k, p, c, f, u: u || 0, al: al || '', free: !!free, base: true}));
-  mine.forEach(x => byName.set(normEx(x.n), {n: x.n, k: +x.k || 0, p: +x.p || 0, c: +x.c || 0, f: +x.f || 0, u: +x.u || 0, al: x.al || '', free: false, base: false, mine: true}));
+  mine.forEach(x => byName.set(normEx(x.n), {n: x.n, k: +x.k || 0, p: +x.p || 0, c: +x.c || 0, f: +x.f || 0, u: +x.u || 0, al: x.al || '', cat: x.cat || '', free: false, base: false, mine: true}));
   const idx = [];
   byName.forEach(fd => [fd.n, ...String(fd.al).split('|')].map(s => s.trim()).filter(Boolean).forEach(name => { const w = fWords(name); if (w.length) idx.push({w, key: w.join(' '), fd}); }));
   _foodIdx = idx; _foodKey = key; return idx;
@@ -1974,6 +1975,216 @@ function calcDayHTML(p){
     <button class="btn sm" data-act="nutUseCalc">Usar en el plan</button></div>`;
 }
 
+/* ---------- Cambiar un alimento por otro de su misma categoría con las mismas kcal ---------- */
+const FCATS = [
+  {k: 'prot', l: 'Proteínas', m: 'p', ml: 'Proteína'},
+  {k: 'hc', l: 'Hidratos', m: 'c', ml: 'Hidratos'},
+  {k: 'gras', l: 'Grasas', m: 'f', ml: 'Grasa'},
+  {k: 'fruta', l: 'Fruta', m: '', ml: ''},
+  {k: 'lact', l: 'Lácteos', m: '', ml: ''},
+];
+const fcatOf = k => FCATS.find(c => c.k === k);
+// Categoría de cada alimento de la tabla base (los que no salen aquí no se cambian: verduras, salsas, dulces, especias…)
+const FOOD_CAT_BASE = {
+  hc: ['Copos de avena','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
+    'Pan de hamburguesa integral','Pan de pita integral','Tortilla de trigo integral','Tortitas de arroz','Tortitas de maíz','Biscotes integrales','Base de pizza fina','Patata','Boniato','Maíz dulce',
+    'Lentejas','Lentejas cocidas','Garbanzos','Garbanzos cocidos','Alubias cocidas'],
+  prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Jamón serrano',
+    'Jamón cocido extra','Hamburguesa de pollo','Merluza','Dorada','Salmón','Salmón ahumado','Atún al natural','Atún en aceite escurrido','Caballa','Sardinas','Gambas','Mejillones','Surimi',
+    'Huevo','Claras de huevo','Skyr natural','Queso fresco batido 0 %','Yogur griego natural 0 %','Yogur alto en proteína','Flan alto en proteína','Natillas altas en proteína',
+    'Batido de proteínas listo para beber','Queso fresco light','Queso fresco Burgos 0 %','Queso cottage','Requesón','Mozzarella light','Proteína en polvo','Barrita de proteínas','Edamame'],
+  gras: ['Aceite de oliva','Aguacate','Nueces','Almendras','Anacardos','Avellanas','Nueces de Brasil','Cacahuetes','Crema de cacahuete','Semillas de chía','Semillas de calabaza','Aceitunas',
+    'Chocolate negro 85 %','Mantequilla','Hummus','Queso fresco','Mozzarella','Parmesano','Queso curado'],
+  fruta: ['Plátano','Manzana','Pera','Naranja','Mandarina','Kiwi','Fresas','Frutos rojos','Uvas','Melocotón','Piña','Sandía','Melón','Mango','Cerezas','Fruta','Fruta pequeña','Dátiles','Pasas'],
+  lact: ['Leche semidesnatada','Leche desnatada','Leche entera','Bebida de soja','Yogur natural','Yogur griego'],
+};
+const _catBase = new Map(); Object.entries(FOOD_CAT_BASE).forEach(([k, ns]) => ns.forEach(n => _catBase.set(normEx(n), k)));
+// Categoría automática por el macro que más kcal aporta (para tus productos sin categoría puesta)
+function foodCatAuto(fd){
+  const k = +fd.k || 0; if (k < 25) return '';
+  const p = 4 * (+fd.p || 0) / k, c = 4 * (+fd.c || 0) / k, f = 9 * (+fd.f || 0) / k;
+  if (p >= 0.4) return 'prot';
+  if (f >= 0.55) return 'gras';
+  if (c >= 0.6) return 'hc';
+  return '';
+}
+// Categoría de un alimento: la que le pusiste tú, la de la tabla base o la automática
+function foodCat(fd){
+  if (!fd) return '';
+  if (fd.cat === 'none') return '';
+  if (fd.cat && fcatOf(fd.cat)) return fd.cat;
+  return _catBase.get(normEx(fd.n)) ?? (fd.mine ? foodCatAuto(fd) : '');
+}
+// Lista de alimentos (sin repetir) de una categoría
+function foodsInCat(cat){
+  const seen = new Map();
+  foodIndex().forEach(e => { if (!seen.has(e.fd.n) && foodCat(e.fd) === cat) seen.set(e.fd.n, e.fd); });
+  return [...seen.values()].sort((a, b) => a.n.localeCompare(b.n, 'es'));
+}
+// Gramos redondeados: de 5 en 5 a partir de 30 g, de 1 en 1 por debajo (aceite, frutos secos…); si redondear desvía las kcal más de un 5 %, de 1 en 1
+const roundG = g => { const r = g >= 30 ? Math.max(5, Math.round(g / 5) * 5) : Math.max(1, Math.round(g)); return Math.abs(r - g) / g > 0.05 ? Math.max(1, Math.round(g)) : r; };
+// Nombre que escribe la app para el alimento nuevo, comprobando que luego se reconoce como ese mismo alimento
+function swapName(fd){
+  const cands = [fd.n, ...String(fd.al || '').split('|')].map(s => s.trim()).filter(Boolean);
+  for (const c of cands){ const back = findFood(c); if (back && back.n === fd.n) return c.toLowerCase().replace(/\s+%/g, '%'); }
+  return fd.n.toLowerCase();
+}
+// Alimentos que se cuentan por piezas: [singular, plural]. Se usan unidades enteras solo si no desvían las kcal más de un 5 %
+const SWAP_UNITS = {
+  'huevo': ['huevo', 'huevos'], 'claras de huevo': ['clara de huevo', 'claras de huevo'],
+  'atun al natural': ['lata de atún al natural', 'latas de atún al natural'], 'atun en aceite escurrido': ['lata de atún en aceite', 'latas de atún en aceite'],
+  'yogur alto en proteina': ['yogur alto en proteína', 'unidades de yogur alto en proteína'], 'yogur griego natural 0 %': ['yogur griego 0%', 'unidades de yogur griego 0%'],
+  'skyr natural': ['tarrina de skyr', 'tarrinas de skyr'], 'flan alto en proteina': ['flan proteico', 'flanes proteicos'],
+  'natillas altas en proteina': ['natillas altas en proteína', 'unidades de natillas altas en proteína'],
+  'tortitas de arroz': ['tortita de arroz', 'tortitas de arroz'], 'tortitas de maiz': ['tortita de maíz', 'tortitas de maíz'],
+  'barrita de proteinas': ['barrita de proteínas', 'barritas de proteínas'], 'hamburguesa de pollo': ['hamburguesa de pollo', 'hamburguesas de pollo'],
+};
+// Crudo o cocido, para avisar si se cambia uno por otro (arroz en crudo por arroz cocido)
+const swapState = fd => { const n = normEx(fd.n); return /cocid|de bote|conserva/.test(n) ? 'cocido' : /^(arroz|pasta|quinoa|cuscus|copos|lentejas$|garbanzos$)/.test(n) ? 'crudo' : ''; };
+// Parecido de macros (reparto de kcal entre P, H y G): cuanto menor, más se parecen
+const macroShape = fd => { const k = 4 * fd.p + 4 * fd.c + 9 * fd.f || 1; return [4 * fd.p / k, 4 * fd.c / k, 9 * fd.f / k]; };
+const shapeDist = (a, b) => { const x = macroShape(a), y = macroShape(b); return x.reduce((s, v, i) => s + Math.abs(v - y[i]), 0); };
+// Cantidad equivalente de "fd" para un ingrediente (por kcal o por el macro principal de la categoría)
+function swapEquiv(item, fd, by = 'k'){
+  const ref = by === 'k' ? item.k : item[by];
+  const per = +fd[by] || 0;
+  if (!(ref > 0) || !(per > 0)) return null;
+  const exact = ref / per * 100;
+  const mk = g => ({fd, g, k: fd.k * g / 100, p: fd.p * g / 100, c: fd.c * g / 100, f: fd.f * g / 100});
+  const nm = SWAP_UNITS[normEx(fd.n)];
+  if (nm && fd.u){                              // piezas enteras si cuadran las kcal
+    const n = Math.max(1, Math.round(exact / fd.u)), r = mk(n * fd.u);
+    if (Math.abs(r.k - fd.k * exact / 100) / (fd.k * exact / 100) <= 0.05){
+      r.pieces = n; r.unitsTxt = `${n} ${n === 1 ? nm[0] : nm[1]}`; r.txt = r.unitsTxt; r.label = `${n} ${n === 1 ? 'unidad' : 'unidades'}`; return r;
+    }
+  }
+  const r = mk(roundG(exact));
+  const units = fd.u ? Math.round(r.g / fd.u * 2) / 2 : 0;
+  r.units = units >= 0.5 && units <= 12 && fd.u >= 8 && !/arroz/.test(normEx(fd.n)) && Math.abs(units * fd.u - r.g) / r.g <= 0.15 ? units : 0;
+  r.unitsTxt = !r.units ? '' : r.units === 0.5 ? 'media unidad' : r.units === 1 ? '1 unidad' : `unas ${fmtNum(r.units)} unidades`;
+  r.txt = `${r.g} g de ${swapName(fd)}${r.units ? ` (${r.unitsTxt})` : swapState(fd) === 'crudo' ? ' (en crudo)' : ''}`;
+  r.label = `${r.g} g`;
+  return r;
+}
+// Avisos al cambiar: macro principal que baja, otro macro que cambia mucho, crudo/cocido, ración muy distinta, etiqueta rara
+function swapWarns(it, r, by = 'k'){
+  const out = [], cat = fcatOf(it.cat), M = {p: 'proteína', c: 'hidratos', f: 'grasa'};
+  const frase = (m, up) => m === 'c' ? `${up ? 'Suben' : 'Bajan'} los hidratos` : `${up ? 'Sube' : 'Baja'} la ${M[m]}`;
+  ['p', 'c', 'f'].forEach(m => {
+    const a = it[m], d = r[m], dl = d - a;
+    if (m === cat.m){ if (by === 'k' && a > 0 && -dl / a > 0.15) out.push(`${frase(m, false)}: de ${Math.round(a)} a ${Math.round(d)} g.`); }
+    else if (Math.abs(dl) >= 5 && Math.abs(dl) / Math.max(a, 1) >= 0.5) out.push(`${frase(m, dl > 0)}: de ${Math.round(a)} a ${Math.round(d)} g.`);
+  });
+  if (by !== 'k' && Math.abs(r.k - it.k) / it.k > 0.15) out.push(`Al igualar ${cat.m === 'c' ? 'los hidratos' : 'la ' + M[cat.m]}, cambian las kcal: ${Math.round(r.k - it.k) > 0 ? '+' : ''}${Math.round(r.k - it.k)} kcal.`);
+  const s1 = swapState(it.fd), s2 = swapState(r.fd);
+  if (s1 && s2 && s1 !== s2) out.push(`El original se pesa en ${s1} y este en ${s2}: pésalo así.`);
+  const ratio = it.g ? r.g / it.g : 1;
+  if (ratio >= 2) out.push(`La ración es ${fmtNum(Math.round(ratio * 10) / 10)} veces más grande: abulta más con las mismas kcal.`);
+  if (ratio <= 0.5) out.push('La ración es mucho más pequeña: sacia menos.');
+  const kk = 4 * r.fd.p + 4 * r.fd.c + 9 * r.fd.f;
+  if (r.fd.k >= 30 && Math.abs(kk - r.fd.k) / r.fd.k > 0.2) out.push(`Las kcal de «${r.fd.n}» no cuadran con sus macros: revisa la etiqueta.`);
+  return out;
+}
+// Ingredientes de una opción que se pueden cambiar (con cantidad, reconocidos y con categoría)
+function swapItems(optText){
+  const o = calcOption(optText);
+  return o.items.map(it => { const fd = it.food ? findFood(it.food) : null; return {...it, fd, cat: foodCat(fd)}; })
+    .filter(it => it.fd && it.cat && !it.miss && !it.free && it.k > 0);
+}
+// Cambia en el texto de la opción el ingrediente por el nuevo
+function swapApply(optText, item, newTxt){
+  const s = String(optText || '');
+  // Lo que va delante de la cantidad se queda ("Ensalada con 1/2 aguacate" -> "Ensalada con 75 g de …")
+  const pre = (item.txt.match(/^([^\d½¼]*?\b(?:con|de|y|:)\s+)(?=\d|½|¼)/i) || [])[1];
+  if (pre && !/^\s*$/.test(pre)) newTxt = pre + newTxt;
+  // El paréntesis que iba justo detrás del alimento viejo ("(en crudo)", "(35 g)") era suyo: se quita
+  const tail = r => r.replace(/^\s*\([^)]*\)/, '');
+  const i = s.indexOf(item.txt);
+  if (i >= 0) return s.slice(0, i) + newTxt + tail(s.slice(i + item.txt.length));
+  const plain = s.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
+  const j = plain.indexOf(item.txt);
+  return j >= 0 ? plain.slice(0, j) + newTxt + plain.slice(j + item.txt.length) : s;
+}
+// Texto de la opción con los cambios aplicados, calculados SIEMPRE desde el ingrediente original del coach
+// ch = {índice del ingrediente: {n: nombre del alimento nuevo, by: 'k' | 'p' | 'c' | 'f'}}
+function swapBuild(orig, ch){
+  const items = swapItems(orig); let t = orig;
+  Object.entries(ch || {}).forEach(([i, x]) => { const it = items[+i], fd = it && foodsInCat(it.cat).find(f => f.n === x.n);
+    const r = fd && fd.n !== it.fd.n && swapEquiv(it, fd, x.by || 'k'); if (r) t = swapApply(t, it, r.txt); });
+  return t;
+}
+// Ventana de cambio.
+//  - Cliente: opts.ch con los cambios de hoy; cada cambio se calcula desde la opción original. onDone(texto, 'use', ch)
+//  - Coach: parte del texto actual de la casilla. onDone(texto, 'replace' | 'add')
+function swapModal(optText, opts = {}){
+  const items = swapItems(optText);
+  if (!items.length) return toast('En esta opción no hay alimentos que se puedan cambiar (necesitan cantidad y estar en la tabla).', 3500);
+  const ch = {...(opts.ch || {})};
+  const curOf = i => { const x = ch[i], it = items[i]; if (!x) return null; const fd = foodsInCat(it.cat).find(f => f.n === x.n); return fd ? swapEquiv(it, fd, x.by || 'k') : null; };
+  let st = {it: items.length === 1 ? 0 : -1, by: 'k', q: '', pick: null};
+  modal('<div id="swBox"></div>', (m, close) => {
+    const box = m.querySelector('#swBox');
+    const draw = () => {
+      if (st.it < 0){
+        box.innerHTML = `<h2>Cambiar un alimento</h2><p class="small muted">Elige el alimento que quieres cambiar. Te calculo la cantidad de otro de su mismo grupo con las mismas kcal.</p>
+          <div class="list" style="margin-top:10px">${items.map((it, i) => { const cur = curOf(i); return `<button class="card swrow" data-swit="${i}"><b>${esc(cur ? cur.txt : it.txt)}</b>
+            <div class="small muted">${cur ? `En el plan: ${esc(it.txt)} · ` : ''}${esc(fcatOf(it.cat).l)} · ${Math.round(it.k)} kcal · P ${Math.round(it.p)} · H ${Math.round(it.c)} · G ${Math.round(it.f)}</div></button>`; }).join('')}</div>
+          <button class="btn light block" style="margin-top:12px" data-swx>Cerrar</button>`;
+      } else if (!st.pick){
+        const it = items[st.it], cat = fcatOf(it.cat), cur = curOf(st.it);
+        // Ordenadas por parecido de macros con el original (para el pollo, primero pavo, merluza…)
+        const rows = foodsInCat(it.cat).filter(fd => fd.n !== it.fd.n).sort((a, b) => shapeDist(a, it.fd) - shapeDist(b, it.fd))
+          .map(fd => swapEquiv(it, fd, st.by)).filter(Boolean)
+          .filter(r => !st.q || normEx(r.fd.n + ' ' + r.fd.al).includes(normEx(st.q)));
+        const dif = (a, b) => { const d = Math.round(a - b); return d ? ` <span class="${Math.abs(d) >= 5 ? 'swd' : 'muted'}">(${d > 0 ? '+' : ''}${d})</span>` : ''; };
+        box.innerHTML = `<h2>Cambiar ${esc(it.fd.n.toLowerCase())}</h2>
+          <div class="card cream small" style="margin:6px 0 10px"><b>En el plan:</b> ${esc(it.txt)}<br>${Math.round(it.k)} kcal · P ${Math.round(it.p)} · H ${Math.round(it.c)} · G ${Math.round(it.f)}
+            ${cur ? `<div style="margin-top:6px"><b>Hoy:</b> ${esc(cur.txt)} <button class="lnk" data-sworig>Volver al del plan</button></div>` : ''}</div>
+          ${cat.m ? `<div class="seg" style="margin-bottom:8px"><button class="${st.by === 'k' ? 'on' : ''}" data-swby="k">Mismas kcal</button><button class="${st.by === cat.m ? 'on' : ''}" data-swby="${cat.m}">Misma ${esc(cat.ml.toLowerCase())}</button></div>` : ''}
+          <input class="in" id="swQ" placeholder="Buscar en ${esc(cat.l.toLowerCase())}" value="${esc(st.q)}" style="margin-bottom:8px">
+          <div class="list" id="swList">${rows.map(r => `<button class="card swrow" data-swpick="${esc(r.fd.n)}"><div class="row between" style="gap:8px">
+            <b>${esc(r.fd.n)}</b><b class="swg">${esc(r.pieces ? r.unitsTxt : r.label)}</b></div>
+            <div class="small muted">${r.pieces ? `${r.g} g · ` : r.units ? `≈ ${r.unitsTxt} · ` : ''}${Math.round(r.k)} kcal${dif(r.k, it.k)} · P ${Math.round(r.p)}${cat.m === 'p' ? dif(r.p, it.p) : ''} · H ${Math.round(r.c)}${cat.m === 'c' ? dif(r.c, it.c) : ''} · G ${Math.round(r.f)}${cat.m === 'f' ? dif(r.f, it.f) : ''}${swapWarns(it, r, st.by).length ? ' · <span class="swd">ver aviso</span>' : ''}</div></button>`).join('') || '<p class="muted small center">No hay alimentos con ese nombre.</p>'}</div>
+          <div class="grid2" style="margin-top:12px">${items.length > 1 ? '<button class="btn light" data-swback>Otro alimento</button>' : '<span></span>'}<button class="btn light" data-swx>Cerrar</button></div>`;
+        const q = box.querySelector('#swQ');
+        q.oninput = () => { st.q = q.value; const pos = q.selectionStart; draw(); const q2 = box.querySelector('#swQ'); q2.focus(); q2.setSelectionRange(pos, pos); };
+      } else {
+        const it = items[st.it], r = st.pick, ch2 = {...ch, [st.it]: {n: r.fd.n, by: st.by}};
+        const before = opts.coach ? optText : swapBuild(optText, ch), txt = opts.coach ? swapApply(optText, it, r.txt) : swapBuild(optText, ch2);
+        const a = calcOption(before), b = calcOption(txt), warns = swapWarns(it, r, st.by);
+        box.innerHTML = `<h2>Así queda la opción</h2>
+          <div class="card small" style="margin:8px 0"><div class="muted" style="text-decoration:line-through">${esc(it.txt)}</div><b>${esc(r.txt)}</b>${r.pieces ? ` <span class="muted">(${r.g} g)</span>` : ''}</div>
+          ${warns.length ? `<div class="card small swwarn" style="margin-bottom:8px">${warns.map(w => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
+          <div class="card cream small" style="margin-bottom:8px">${esc(txt)}</div>
+          <div class="small"><span class="muted">Antes:</span> ${macroTxt(a)}<br><b>Ahora: ${macroTxt(b)}</b></div>
+          <div class="stack" style="margin-top:14px">
+            ${opts.coach ? `<button class="btn gold block" data-swdo="replace">${icon('check')} Cambiar en esta opción</button><button class="btn block" data-swdo="add">${icon('plus')} Añadir como opción nueva</button>`
+              : `<button class="btn gold block" data-swdo="use">${icon('check')} Comer esto hoy</button>`}
+            <div class="grid2"><button class="btn light" data-swredo>Elegir otro</button><button class="btn light" data-swx>Cerrar</button></div></div>`;
+      }
+    };
+    box.addEventListener('click', e => {
+      const t = e.target.closest('button'); if (!t) return;
+      if (t.dataset.swx !== undefined) return close();
+      if (t.dataset.swit !== undefined){ st.it = +t.dataset.swit; st.q = ''; st.by = (ch[st.it] && ch[st.it].by) || 'k'; return draw(); }
+      if (t.dataset.swback !== undefined){ st.it = -1; return draw(); }
+      if (t.dataset.swby){ st.by = t.dataset.swby; return draw(); }
+      if (t.dataset.swpick){ const it = items[st.it], fd = foodsInCat(it.cat).find(x => x.n === t.dataset.swpick); st.pick = fd && swapEquiv(it, fd, st.by); return draw(); }
+      if (t.dataset.swredo !== undefined){ st.pick = null; return draw(); }
+      if (t.dataset.sworig !== undefined){ delete ch[st.it]; close(); opts.onDone && opts.onDone(swapBuild(optText, ch), 'use', {...ch}); return; }
+      if (t.dataset.swdo){
+        if (opts.coach){ close(); opts.onDone && opts.onDone(swapApply(optText, items[st.it], st.pick.txt), t.dataset.swdo); return; }
+        ch[st.it] = {n: st.pick.fd.n, by: st.by}; close(); opts.onDone && opts.onDone(swapBuild(optText, ch), 'use', {...ch});
+      }
+    });
+    draw();
+  });
+}
+// Cambios del cliente: por día, en el móvil y dentro de lo que marca (meal_picks) para que lo vea el coach
+const swapKey = () => `jpr-swaps-${S.me?.id}-${today()}`;
+const swapsGet = () => { try { return JSON.parse(localStorage.getItem(swapKey()) || '{}'); } catch(e){ return {}; } };
+const swapsSet = s => { try { localStorage.setItem(swapKey(), JSON.stringify(s)); } catch(e){} };
+
 /* ---------- Editor de plan de alimentación ---------- */
 const MEAL_NAMES = ['Desayuno','Media mañana','Comida','Merienda','Cena'];
 function nutClean(d){
@@ -2024,6 +2235,7 @@ VIEWS.nutEdit = async () => {
           <div class="opts">${opts.map((o, i) => `<div class="obox">
             <div class="obox-top"><span class="n">${i + 1}</span>
               <textarea class="in grow" rows="2" data-grow data-opt="${mi}" data-oi="${i}" data-path="meals.${mi}._opts.${i}" placeholder="150 g de pechuga de pollo + 70 g de arroz integral + ensalada">${esc(o)}</textarea>
+              <button class="mini" data-act="optSwap" data-m="${mi}" data-o="${i}" aria-label="Cambiar un alimento por otro equivalente" title="Cambiar un alimento por otro equivalente">${icon('swap')}</button>
               <button class="mini bad" data-act="optDel" data-m="${mi}" data-o="${i}" aria-label="Quitar opción">${icon('x')}</button></div>
             <div class="ocalc" data-ocalc="${mi}.${i}">${optCalcHTML(r.ops[i])}</div></div>`).join('')}</div>
           <button class="btn ghost sm" data-act="optAdd" data-m="${mi}">${icon('plus')} Añadir opción</button>
@@ -2297,8 +2509,9 @@ VIEWS.foodLib = async () => {
   const mine = foodsMine().slice().sort((a, b) => a.n.localeCompare(b.n, 'es'));
   const mineN = new Set(mine.map(x => normEx(x.n)));
   const base = FOODS_BASE.filter(f => !mineN.has(normEx(f[0]))).map(([n, k, p, c, f, u, al]) => ({n, k, p, c, f, u, al}));
+  const catL = (x, isMine) => { const c = fcatOf(foodCat({...x, mine: isMine})); return c ? ` <span class="badge">${esc(c.l)}</span>` : ''; };
   const row = (x, isMine) => `<div class="card frow" data-q="${esc(normEx(x.n + ' ' + (x.al || '').replace(/\|/g, ' ')))}">
-    <div class="row between" style="gap:8px"><div class="grow"><b>${esc(x.n)}</b>${isMine ? ' <span class="badge gold">Tuyo</span>' : ''}
+    <div class="row between" style="gap:8px"><div class="grow"><b>${esc(x.n)}</b>${catL(x, isMine)}${isMine ? ' <span class="badge gold">Tuyo</span>' : ''}
       <div class="small muted">${Math.round(x.k)} kcal · P ${fmtNum(+x.p)} · H ${fmtNum(+x.c)} · G ${fmtNum(+x.f)} por 100 g${+x.u ? ` · 1 unidad = ${fmtNum(+x.u)} g` : ''}</div></div>
       <button class="mini" data-act="foodEdit" data-name="${esc(x.n)}" aria-label="Editar">${icon('edit')}</button>
       ${isMine ? `<button class="mini bad" data-act="foodDel" data-name="${esc(x.n)}" aria-label="Borrar">${icon('trash')}</button>` : ''}</div></div>`;
@@ -2317,12 +2530,15 @@ function foodForm(name){
   const all = foodsMine(), cur = all.find(x => normEx(x.n) === normEx(name)) || (() => { const b = FOODS_BASE.find(f => normEx(f[0]) === normEx(name)); return b ? {n: b[0], k: b[1], p: b[2], c: b[3], f: b[4], u: b[5], al: b[6]} : null; })();
   const guess = cur ? cur.n : String(name || '').replace(/^\s*\d+(?:[.,]\d+)?\s*(g|gr|ml|kg)?\s*(de\s+)?/i, '').replace(/\([^)]*\)/g, '').trim();
   const v = cur || {n: capFirst(guess), k: '', p: '', c: '', f: '', u: '', al: ''};
+  const catNow = cur ? (cur.cat || (_catBase.has(normEx(cur.n)) ? _catBase.get(normEx(cur.n)) : '')) : '';
   return new Promise(res => modal(`<h2>${cur ? 'Editar alimento' : 'Añadir alimento'}</h2>
     <p class="small muted">Valores por 100 g (o 100 ml), como en la etiqueta.</p>
     <form id="fdForm" class="stack" style="margin-top:8px">
       <label class="f">Nombre<input class="in" name="n" value="${esc(v.n)}" required></label>
       <div class="grid4">${[['k','Kcal'],['p','Proteína'],['c','Hidratos'],['f','Grasa']].map(([k, l]) => `<label class="f">${l}<input class="in" name="${k}" inputmode="decimal" value="${esc(v[k] ?? '')}" ${k === 'k' ? 'required' : ''}></label>`).join('')}</div>
       <label class="f">Peso de 1 unidad en g (opcional)<input class="in" name="u" inputmode="decimal" value="${esc(+v.u ? v.u : '')}" placeholder="Ej.: 1 yogur = 120"></label>
+      <label class="f">Grupo para cambiar alimentos<select class="in" name="cat">
+        <option value="" ${!catNow ? 'selected' : ''}>Automático (según sus macros)</option>${FCATS.map(c => `<option value="${c.k}" ${catNow === c.k ? 'selected' : ''}>${esc(c.l)}</option>`).join('')}<option value="none" ${catNow === 'none' ? 'selected' : ''}>No se cambia</option></select></label>
       <label class="f">Otros nombres, separados por comas (opcional)<input class="in" name="al" value="${esc(String(v.al || '').split('|').filter(Boolean).join(', '))}" placeholder="Ej.: queso high protein, high protein milbona"></label>
       <div class="grid2"><button type="button" class="btn light" data-x="no">Cancelar</button><button class="btn">Guardar</button></div>
     </form>`, (m, close) => {
@@ -2330,6 +2546,7 @@ function foodForm(name){
     m.querySelector('#fdForm').onsubmit = async e => { e.preventDefault(); const fm = e.target;
       const x = {n: fm.n.value.trim(), k: num(fm.k.value) ?? 0, p: num(fm.p.value) ?? 0, c: num(fm.c.value) ?? 0, f: num(fm.f.value) ?? 0, u: num(fm.u.value) ?? 0,
         al: fm.al.value.split(',').map(z => z.trim()).filter(Boolean).join('|')};
+      if (fm.cat.value) x.cat = fm.cat.value;
       if (!x.n) return toast('Pon un nombre');
       const list = foodsMine().filter(y => normEx(y.n) !== normEx(x.n) && (!cur || normEx(y.n) !== normEx(cur.n))); list.push(x);
       try { await api.saveSetting('foods_custom', JSON.stringify(list)); await refreshSettings(); toast('Alimento guardado'); close(); res(true); } catch(err){ toast(err.message); }
@@ -2372,12 +2589,22 @@ VIEWS.food = async () => {
   const docBlock = docsHTML(docs, durls, 'alimentacion', false);
   S.cache.nut = nut;
   if (nut){ const r = (await api.mealPicks(S.me.id, 0).catch(() => [])).find(x => x.day === today());
-    if (r?.picks){ const p = {}; Object.entries(r.picks).forEach(([m, v]) => { p[m] = typeof v === 'object' ? v.o : v; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} } }
+    if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw); } }
   return shell('Alimentación', (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
 };
 /* Opción elegida en cada comida, por día. Se guarda en el móvil y en el servidor para que la vea el coach. */
 const pickKey = () => `jpr-picks-${S.me?.id}-${today()}`;
 const picksGet = () => { try { return JSON.parse(localStorage.getItem(pickKey()) || '{}'); } catch(e){ return {}; } };
+// Manda al servidor lo marcado hoy; si la opción marcada lleva un cambio de alimento, va con su texto nuevo
+function picksSend(delay = 600){
+  clearTimeout(S.pickT);
+  S.pickT = setTimeout(() => {
+    const nut = S.cache.nut, out = {}, p = picksGet(), sw = swapsGet();
+    Object.entries(p).forEach(([mi, oi]) => { const meal = nut?.meals?.[mi], s = sw[mi] && sw[mi].o === oi && sw[mi].t ? sw[mi].t : '';
+      out[mi] = {o: oi, meal: meal?.name || '', opt: s || meal?.options?.[oi] || ''}; if (s){ out[mi].sw = 1; out[mi].ch = sw[mi].ch || {}; } });
+    api.mealPickSave(S.me.id, today(), out, nut?.id).catch(e => { console.warn(e); toast('Marcado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); });
+  }, delay);
+}
 // Opción de un menú familiar: "Plato de la familia. Tu plato: lo que te sirves tú"
 function optHTML(o){
   const m = String(o).match(/^(.*?)\s*Tu plato:\s*(.+)$/i);
@@ -2402,6 +2629,13 @@ function nutritionViewHTML(nut, canPick = false){
   const day = calcDay(nut.meals), useDay = !(nut.kcal || nut.protein_g) && day.k > 0 && !day.miss;
   const mac = useDay ? {kcal: Math.round(day.k), protein_g: Math.round(day.p), carbs_g: Math.round(day.c), fat_g: Math.round(day.f)} : nut;
   const optK = o => o && o.k > 0 && !o.miss.length ? `<span class="okcal">${Math.round(o.k)} kcal · P ${Math.round(o.p)} · H ${Math.round(o.c)} · G ${Math.round(o.f)}</span>` : '';
+  // Cambios de alimento de hoy (solo el cliente): la opción cambiada se ve con su texto nuevo
+  const swaps = canPick ? swapsGet() : {};
+  const optTxt = (mi, i, o) => swaps[mi] && swaps[mi].o === i && swaps[mi].t ? swaps[mi].t : o;
+  nut.meals.forEach((m, mi) => { const s = swaps[mi]; if (s && s.t && calcs[mi].ops[s.o]){ const c = calcOption(s.t); c.off = false; calcs[mi].ops[s.o] = c; } });
+  const swapBtns = (mi, i, o) => { if (!canPick) return ''; const on = swaps[mi] && swaps[mi].o === i && swaps[mi].t;
+    const can = swapItems(optTxt(mi, i, o)).length;
+    return can || on ? `<span class="swbar">${on ? '<span class="badge gold">Cambiada hoy</span>' : ''}${can ? `<button class="lnk swbtn" data-act="swapOpen" data-m="${mi}" data-o="${i}">${icon('swap')} Cambiar alimento</button>` : ''}${on ? `<button class="lnk swbtn" data-act="swapUndo" data-m="${mi}">Deshacer</button>` : ''}</span>` : ''; };
   return `<h2 style="margin-bottom:10px">${esc(nut.name)}</h2>
     ${mac.kcal || mac.protein_g ? `<div class="macros">
       <div class="macro"><b>${esc(mac.kcal || '-')}</b><small>kcal${useDay ? ' aprox.' : ''}</small></div>
@@ -2409,9 +2643,9 @@ function nutritionViewHTML(nut, canPick = false){
       <div class="macro"><b>${mac.carbs_g ? esc(mac.carbs_g) + '<i>g</i>' : '-'}</b><small>hidratos</small></div>
       <div class="macro"><b>${mac.fat_g ? esc(mac.fat_g) + '<i>g</i>' : '-'}</b><small>grasa</small></div></div>` : ''}
     ${nut.water_l ? `<p class="small muted" style="margin:8px 2px 0">Agua: ${fmtNum(num(nut.water_l))} L al día.</p>` : ''}
-    <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco.' : ''}</p>
+    <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco. Con "Cambiar alimento" puedes poner otro alimento del mismo grupo (por ejemplo, pescado en vez de pollo) y te calculo la cantidad para que tenga las mismas kcal.' : ''}</p>
     ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
-      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(o)}${optK(calcs[mi].ops[i])}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
+      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(optTxt(mi, i, o))}${optK(calcs[mi].ops[i])}${swapBtns(mi, i, o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
       ${String(m.notes || '').split('\n').filter(s => s.trim()).map(n => { const lm = n.match(/^([^:]{1,14}):\s*(.+)$/); return `<div class="opt special"><div class="k">!</div><div class="v">${lm ? `<b>${esc(lm[1])}:</b> ${esc(lm[2])}` : `<b>${esc(n)}</b>`}</div></div>`; }).join('')}</div>`).join('')}
     ${guideHTML(nut.guidelines)}`;
 }
@@ -3399,12 +3633,29 @@ const ACT = {
     if (p[m] === o) delete p[m]; else p[m] = o;
     try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){}
     el.parentElement.querySelectorAll('.opt.pick').forEach(x => { const on = x === el && p[m] === o; x.classList.toggle('on', on); x.querySelector('.k').innerHTML = on ? icon('check') : (+x.dataset.o + 1); });
-    clearTimeout(S.pickT);
-    S.pickT = setTimeout(() => {
-      const nut = S.cache.nut, out = {};
-      Object.entries(p).forEach(([mi, oi]) => { const meal = nut?.meals?.[mi]; out[mi] = {o: oi, meal: meal?.name || '', opt: meal?.options?.[oi] || ''}; });
-      api.mealPickSave(S.me.id, today(), out, nut?.id).catch(e => { console.warn(e); toast('Marcado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); });
-    }, 600);
+    picksSend();
+  },
+  swapOpen(el){
+    const mi = +el.dataset.m, oi = +el.dataset.o, meal = S.cache.nut?.meals?.[mi]; if (!meal) return;
+    // Siempre se parte de la opción del coach; los cambios de hoy van en ch y se recalculan desde el original
+    const sw = swapsGet(), ch = sw[mi] && sw[mi].o === oi && sw[mi].ch ? sw[mi].ch : {};
+    swapModal(meal.options[oi], {ch, onDone: (txt, how, ch2) => {
+      const s = swapsGet(); if (Object.keys(ch2 || {}).length) s[mi] = {o: oi, t: txt, ch: ch2}; else delete s[mi]; swapsSet(s);
+      const p = picksGet(); p[mi] = oi; try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){}
+      picksSend(0); render(); toast(Object.keys(ch2 || {}).length ? 'Cambio guardado para hoy' : 'La opción vuelve a ser la del plan');
+    }});
+  },
+  async swapUndo(el){
+    const mi = el.dataset.m; if (!(await confirmBox('Deshacer el cambio', 'La opción vuelve a quedar como la puso tu coach.', 'Deshacer'))) return;
+    const s = swapsGet(); delete s[mi]; swapsSet(s); picksSend(0); render();
+  },
+  optSwap(el){
+    const mi = +el.dataset.m, oi = +el.dataset.o, m = S.draft?.meals?.[mi]; if (!m) return;
+    if (!Array.isArray(m._opts)) m._opts = [...(m.options || [])];
+    swapModal(m._opts[oi], {coach: true, onDone: (txt, how) => {
+      if (how === 'add') m._opts.splice(oi + 1, 0, txt); else m._opts[oi] = txt;
+      render(); toast(how === 'add' ? 'Opción nueva añadida. Guarda el plan para que se quede.' : 'Opción cambiada. Guarda el plan para que se quede.', 3500);
+    }});
   },
   async progSave(){
     const box = $('#progBox'), v = box.querySelector('input[name=prog]:checked')?.value;
