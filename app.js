@@ -1299,6 +1299,8 @@ function clientInfoHTML(c, wmode = 'always'){
     <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in.</p>
     <label class="f">Check-in<select class="in" name="ck_every">${(() => { const f = ckFreqAll()[c.id], cur = f ? String(+f.every > 1 ? +f.every : 1) : 'auto', r = ruleOf(c.id);
       return [['auto', `Según su plan (${r?.every > 1 ? `cada ${r.every} semanas` : 'cada semana'}${r?.photos ? `, fotos cada ${r.photos} semanas` : ''})`], ['1', `Cada semana (los ${DOW[checkinDow()]})`], ['2', `Cada 2 semanas (los ${DOW[checkinDow()]})`], ['4', `Cada 4 semanas (los ${DOW[checkinDow()]})`]].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
+      <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${(() => { const cp = compAll()[c.id] || {}; return `<div class="grid2"><label class="f">Próxima competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
     <label class="f">Fecha<input class="in" name="comp_date" type="date" value="${esc(cp.date || '')}"></label></div>
     <label class="f">Tapering antes de la competición<select class="in" name="comp_taper">${[7, 10, 14].map(n => `<option value="${n}" ${(+cp.taper || 10) === n ? 'selected' : ''}>${n} días${n === 10 ? ' (recomendado)' : ''}</option>`).join('')}</select></label>
@@ -1315,6 +1317,7 @@ VIEWS.client.mount = () => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
     const ck = fd.ck_every, svc = fd.svc; delete fd.ck_every; delete fd.svc;
+    const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
     const comp = {name: (fd.comp_name || '').trim(), date: fd.comp_date || '', taper: +fd.comp_taper || 10}; delete fd.comp_name; delete fd.comp_date; delete fd.comp_taper;
     try {
       await api.updateProfile(S.p.id, fd, true);
@@ -1328,6 +1331,11 @@ VIEWS.client.mount = () => {
         await refreshSettings(); const all = ckFreqAll();
         if (ck === 'auto') delete all[S.p.id]; else if (ck === '2' || ck === '4') all[S.p.id] = {every: +ck, from: checkinWindow().start}; else all[S.p.id] = {every: 1};
         await api.saveSetting('checkin_freq', JSON.stringify(all)); await refreshSettings();
+      }
+      if (JSON.stringify(rsNew) !== JSON.stringify(restrAll()[S.p.id] || {})){
+        await refreshSettings(); const all = restrAll();
+        if (Object.keys(rsNew).length) all[S.p.id] = rsNew; else delete all[S.p.id];
+        await api.saveSetting('diet_restrict', JSON.stringify(all)); await refreshSettings();
       }
       const c0 = compAll()[S.p.id];
       if (JSON.stringify(comp.date ? comp : null) !== JSON.stringify(c0 ? {name: c0.name || '', date: c0.date || '', taper: +c0.taper || 10} : null)){
@@ -1759,18 +1767,21 @@ function bindDraft(){
 const FOODS_BASE = [
   // Cereales, pan y tubérculos
   ['Copos de avena', 372, 13.5, 59, 7, 0, 'avena|copos avena|harina de avena'],
+  ['Copos de avena sin gluten', 372, 13.5, 59, 7, 0, 'avena sin gluten|harina de avena sin gluten'],
   ['Muesli sin azúcar', 360, 10, 62, 6, 0, 'muesli'],
   ['Cereales corn flakes', 378, 7, 84, 0.9, 0, 'corn flakes|copos de maiz'],
   ['Arroz', 354, 7, 78, 0.6, 0, 'arroz blanco|arroz basmati|arroz redondo|basmati|arroz vaporizado'],
   ['Arroz integral', 350, 7.5, 74, 2.7, 0, ''],
   ['Arroz cocido', 130, 2.7, 28, 0.3, 125, 'vasito de arroz|arroz hecho'],
   ['Pasta', 355, 12.5, 71, 1.5, 0, 'macarrones|espaguetis|espagueti|tallarines|fideos|pasta blanca'],
+  ['Pasta sin gluten', 350, 6, 76, 1.5, 0, 'macarrones sin gluten|espaguetis sin gluten|pasta de maiz|pasta de arroz'],
   ['Pasta integral', 340, 13, 64, 2.5, 0, 'macarrones integrales'],
   ['Pasta cocida', 150, 5.5, 30, 0.9, 0, ''],
   ['Quinoa', 368, 14, 64, 6, 0, 'quinua'],
   ['Cuscús', 360, 12.8, 72, 0.6, 0, 'cuscus'],
   ['Pan integral', 247, 10, 41, 3.4, 30, 'pan integral tostado|pan de molde integral|rebanada de pan integral'],
   ['Pan', 265, 9, 49, 3.2, 30, 'pan blanco|barra de pan|pan tostado|tostada'],
+  ['Pan sin gluten', 260, 4, 45, 6, 30, 'pan de molde sin gluten|panecillo sin gluten|tostada sin gluten'],
   ['Pan de hamburguesa integral', 255, 9.5, 45, 4, 60, 'pan de hamburguesa|pan hamburguesa'],
   ['Pan de pita integral', 266, 9.8, 52, 1.7, 60, 'pan de pita|pita integral|pita'],
   ['Tortilla de trigo integral', 300, 8.5, 48, 7.5, 40, 'tortillas de trigo|tortilla de trigo|wrap integral|tortilla mexicana'],
@@ -1827,7 +1838,10 @@ const FOODS_BASE = [
   ['Bebida de soja', 40, 3.3, 2.5, 1.8, 0, 'leche de soja'],
   ['Skyr natural', 63, 11, 4, 0.2, 150, 'skyr'],
   ['Queso fresco batido 0 %', 47, 8, 3.6, 0.2, 0, 'queso batido|queso fresco batido|queso batido 0'],
+  ['Queso fresco batido sin lactosa', 47, 8, 3.6, 0.2, 0, 'queso batido sin lactosa'],
   ['Yogur natural', 61, 3.5, 4.7, 3.3, 125, 'yogur|yogures naturales'],
+  ['Yogur natural sin lactosa', 61, 3.5, 4.7, 3.3, 125, 'yogur sin lactosa'],
+  ['Leche sin lactosa', 45, 3.2, 4.7, 1.5, 0, 'leche semidesnatada sin lactosa|leche desnatada sin lactosa'],
   ['Yogur griego natural 0 %', 57, 10, 4, 0.2, 125, 'yogur griego 0|yogur griego natural'],
   ['Yogur griego', 120, 4, 4, 10, 125, 'yogur griego entero'],
   ['Yogur alto en proteína', 56, 9, 4, 0.3, 120, 'yogur proteina|yogures de proteinas|yogur proteinas|yogures proteinas|yogur proteico|yogures proteicos'],
@@ -1845,6 +1859,7 @@ const FOODS_BASE = [
   ['Queso curado', 400, 26, 0, 33, 0, 'queso semicurado|queso manchego'],
   ['Queso tierno', 370, 21, 1, 31, 0, 'queso|queso en lonchas|queso de lonchas|loncha de queso|queso edam|queso gouda'],
   ['Proteína en polvo', 380, 78, 8, 5, 30, 'proteina whey|whey|proteinas en polvo|proteina de suero|scoop de proteina|cacito de proteina'],
+  ['Proteína whey isolate', 370, 88, 2, 1, 30, 'isolate|whey isolate|proteina aislada|whey sin lactosa|proteina sin lactosa'],
   // Grasas, frutos secos y semillas
   ['Aceite de oliva', 899, 0, 0, 99.9, 0, 'aove|aceite|aceite de oliva virgen extra|aceite de oliva virgen'],
   ['Aguacate', 160, 2, 1.8, 15, 150, ''],
@@ -2047,17 +2062,17 @@ const FCATS = [
 const fcatOf = k => FCATS.find(c => c.k === k);
 // Categoría de cada alimento de la tabla base (los que no salen aquí no se cambian: verduras, salsas, dulces, especias…)
 const FOOD_CAT_BASE = {
-  hc: ['Copos de avena','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
+  hc: ['Copos de avena','Copos de avena sin gluten','Pasta sin gluten','Pan sin gluten','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
     'Pan de hamburguesa integral','Pan de pita integral','Tortilla de trigo integral','Tortitas de arroz','Tortitas de maíz','Biscotes integrales','Base de pizza fina','Patata','Boniato','Maíz dulce',
     'Lentejas','Lentejas cocidas','Garbanzos','Garbanzos cocidos','Alubias cocidas'],
   prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Lomo embuchado','Conejo','Jamón serrano',
     'Jamón cocido extra','Hamburguesa de pollo','Merluza','Bacalao desalado','Dorada','Salmón','Salmón ahumado','Atún al natural','Atún en aceite escurrido','Caballa','Sardinas','Gambas','Mejillones','Surimi',
-    'Huevo','Claras de huevo','Skyr natural','Queso fresco batido 0 %','Yogur griego natural 0 %','Yogur alto en proteína','Flan alto en proteína','Natillas altas en proteína',
+    'Huevo','Claras de huevo','Skyr natural','Queso fresco batido 0 %','Queso fresco batido sin lactosa','Proteína whey isolate','Yogur griego natural 0 %','Yogur alto en proteína','Flan alto en proteína','Natillas altas en proteína',
     'Batido de proteínas listo para beber','Queso fresco light','Queso fresco Burgos 0 %','Queso cottage','Requesón','Mozzarella light','Proteína en polvo','Barrita de proteínas','Edamame'],
   gras: ['Aceite de oliva','Aguacate','Nueces','Almendras','Anacardos','Avellanas','Nueces de Brasil','Cacahuetes','Crema de cacahuete','Semillas de chía','Semillas de calabaza','Aceitunas',
     'Chocolate negro 85 %','Mantequilla','Hummus','Queso fresco','Mozzarella','Parmesano','Queso curado'],
   fruta: ['Plátano','Manzana','Pera','Naranja','Mandarina','Kiwi','Fresas','Frutos rojos','Uvas','Melocotón','Piña','Sandía','Melón','Mango','Cerezas','Fruta','Fruta pequeña','Dátiles','Pasas'],
-  lact: ['Leche semidesnatada','Leche desnatada','Leche entera','Bebida de soja','Yogur natural','Yogur griego'],
+  lact: ['Leche sin lactosa','Yogur natural sin lactosa','Leche semidesnatada','Leche desnatada','Leche entera','Bebida de soja','Yogur natural','Yogur griego'],
 };
 const _catBase = new Map(); Object.entries(FOOD_CAT_BASE).forEach(([k, ns]) => ns.forEach(n => _catBase.set(normEx(n), k)));
 // Categoría automática por el macro que más kcal aporta (para tus productos sin categoría puesta)
@@ -2076,6 +2091,44 @@ function foodCat(fd){
   if (fd.cat && fcatOf(fd.cat)) return fd.cat;
   return _catBase.get(normEx(fd.n)) ?? (fd.mine ? foodCatAuto(fd) : '');
 }
+/* ---------- Celiaquía e intolerancia a la lactosa ----------
+   El coach lo marca en la Ficha del cliente: {clientId: {gluten: true, lactosa: true}}.
+   Nivel de cada alimento: 2 = lo lleva (no se propone en los cambios), 1 = depende de la marca (se avisa de mirar la etiqueta), 0 = apto. */
+const RESTR = {
+  gluten: {l: 'Celiaquía (sin gluten)', s: 'sin gluten', w: 'gluten',
+    y: ['Copos de avena','Muesli sin azúcar','Cereales corn flakes','Pasta','Pasta integral','Pasta cocida','Cuscús','Pan integral','Pan','Pan de hamburguesa integral','Pan de pita integral',
+      'Tortilla de trigo integral','Pan rallado','Biscotes integrales','Base de pizza fina','Barrita de proteínas'],
+    m: ['Fiambre de pavo','Jamón cocido extra','Hamburguesa de pollo','Lomo embuchado','Surimi','Proteína en polvo','Batido de proteínas listo para beber','Flan alto en proteína',
+      'Natillas altas en proteína','Yogur alto en proteína','Chocolate negro 85 %','Kétchup','Mayonesa','Salsa de tomate','Crema de verduras','Gazpacho','Edamame','Hummus'],
+    rx: /\b(pan|pasta|macarr|espagu|tallarin|fideo|trigo|cuscus|seitan|cebada|centeno|espelta|avena|muesli|cereal|biscote|pizza|galleta|bollo|croissant|harina|rebozad|empanad|pita|wrap)/},
+  lactosa: {l: 'Intolerancia a la lactosa', s: 'sin lactosa', w: 'lactosa',
+    y: ['Leche semidesnatada','Leche desnatada','Leche entera','Skyr natural','Queso fresco batido 0 %','Yogur natural','Yogur griego natural 0 %','Yogur griego','Yogur alto en proteína',
+      'Flan alto en proteína','Natillas altas en proteína','Queso fresco','Queso fresco light','Queso fresco Burgos 0 %','Queso cottage','Requesón','Mozzarella light','Mozzarella','Queso tierno'],
+    m: ['Proteína en polvo','Batido de proteínas listo para beber','Barrita de proteínas','Mantequilla','Crema de verduras','Fiambre de pavo','Jamón cocido extra'],
+    rx: /\b(leche|yogur|skyr|queso|mozzarella|requeson|cottage|natilla|flan|nata|mantequilla|kefir|helado|batido|whey|proteina en polvo)/},
+};
+const restrAll = () => { try { return JSON.parse((S.settings || {}).diet_restrict || '{}') || {}; } catch(e){ return {}; } };
+const restrOf = cid => Object.keys(RESTR).filter(k => (restrAll()[cid] || {})[k]);
+function foodRisk(fd, r){
+  const R = RESTR[r], n = normEx(fd.n);
+  if (n.includes(normEx(R.s)) || (r === 'lactosa' && /bebida de|parmesano|queso curado|isolate/.test(n))) return 0;
+  if (fd.mine) return R.rx.test(n) ? 1 : 0;                      // tus productos: por el nombre, y que lo confirmes en la etiqueta
+  if (R.y.some(x => normEx(x) === n)) return 2;
+  return R.m.some(x => normEx(x) === n) ? 1 : 0;
+}
+// Ingredientes de una opción que no van con sus restricciones: [{r, food, lvl}]
+function optRisks(optText, rs){
+  if (!rs || !rs.length) return [];
+  const out = [];
+  calcOption(optText).items.forEach(it => { const fd = it.food ? findFood(it.food) : null; if (!fd) return;
+    rs.forEach(r => { const lvl = foodRisk(fd, r); if (lvl) out.push({r, food: fd.n, lvl}); }); });
+  return out;
+}
+const risksHTML = (risks, forClient) => risks.length ? `<div class="risk">${risks.map(x => {
+  const R = RESTR[x.r], alt = [`${x.food} ${R.s}`, `${x.food.split(' ')[0]} ${R.s}`].map(findFood).find(f => f && normEx(f.n).includes(normEx(R.s)));
+  return x.lvl === 2
+    ? `<span class="rk2">Lleva ${R.w}: ${esc(x.food.toLowerCase())}${alt ? `. ${forClient ? 'Tómalo' : 'Usa'} ${esc(alt.n.toLowerCase())}` : forClient ? `. Cámbialo con "Cambiar alimento"` : ''}</span>`
+    : `<span class="rk1">${esc(x.food)}: mira que la etiqueta diga "${R.s}"</span>`; }).join('')}</div>` : '';
 // Lista de alimentos (sin repetir) de una categoría
 function foodsInCat(cat){
   const seen = new Map();
@@ -2180,7 +2233,7 @@ function swapBuild(orig, ch){
 function swapModal(optText, opts = {}){
   const items = swapItems(optText);
   if (!items.length) return toast('En esta opción no hay alimentos que se puedan cambiar (necesitan cantidad y estar en la tabla).', 3500);
-  const ch = {...(opts.ch || {})};
+  const ch = {...(opts.ch || {})}, rs = restrOf(opts.cid);
   const curOf = i => { const x = ch[i], it = items[i]; if (!x) return null; const fd = foodsInCat(it.cat).find(f => f.n === x.n); return fd ? swapEquiv(it, fd, x.by || 'k') : null; };
   let st = {it: items.length === 1 ? 0 : -1, by: 'k', q: '', pick: null};
   modal('<div id="swBox"></div>', (m, close) => {
@@ -2194,7 +2247,7 @@ function swapModal(optText, opts = {}){
       } else if (!st.pick){
         const it = items[st.it], cat = fcatOf(it.cat), cur = curOf(st.it);
         // Ordenadas por parecido de macros con el original (para el pollo, primero pavo, merluza…)
-        const rows = foodsInCat(it.cat).filter(fd => fd.n !== it.fd.n).sort((a, b) => shapeDist(a, it.fd) - shapeDist(b, it.fd))
+        const rows = foodsInCat(it.cat).filter(fd => fd.n !== it.fd.n && !rs.some(r => foodRisk(fd, r) === 2)).sort((a, b) => shapeDist(a, it.fd) - shapeDist(b, it.fd))
           .map(fd => swapEquiv(it, fd, st.by)).filter(Boolean)
           .filter(r => !st.q || normEx(r.fd.n + ' ' + r.fd.al).includes(normEx(st.q)));
         const dif = (a, b) => { const d = Math.round(a - b); return d ? ` <span class="${Math.abs(d) >= 5 ? 'swd' : 'muted'}">(${d > 0 ? '+' : ''}${d})</span>` : ''; };
@@ -2202,9 +2255,10 @@ function swapModal(optText, opts = {}){
           <div class="card cream small" style="margin:6px 0 10px"><b>En el plan:</b> ${esc(it.txt)}<br>${Math.round(it.k)} kcal · P ${Math.round(it.p)} · H ${Math.round(it.c)} · G ${Math.round(it.f)}
             ${cur ? `<div style="margin-top:6px"><b>Hoy:</b> ${esc(cur.txt)} <button class="lnk" data-sworig>Volver al del plan</button></div>` : ''}</div>
           ${cat.m ? `<div class="seg" style="margin-bottom:8px"><button class="${st.by === 'k' ? 'on' : ''}" data-swby="k">Mismas kcal</button><button class="${st.by === cat.m ? 'on' : ''}" data-swby="${cat.m}">Misma ${esc(cat.ml.toLowerCase())}</button></div>` : ''}
+          ${rs.length ? `<p class="tiny" style="margin:0 0 8px"><b>${rs.map(r => RESTR[r].s).join(' y ')}:</b> solo salen alimentos ${rs.map(r => RESTR[r].s).join(' y ')}. Los marcados con ⚠ dependen de la marca: mira la etiqueta.</p>` : ''}
           <input class="in" id="swQ" placeholder="Buscar en ${esc(cat.l.toLowerCase())}" value="${esc(st.q)}" style="margin-bottom:8px">
           <div class="list" id="swList">${rows.map(r => `<button class="card swrow" data-swpick="${esc(r.fd.n)}"><div class="row between" style="gap:8px">
-            <b>${esc(r.fd.n)}</b><b class="swg">${esc(r.pieces ? r.unitsTxt : r.label)}</b></div>
+            <b>${esc(r.fd.n)}${rs.some(x => foodRisk(r.fd, x) === 1) ? ' ⚠' : ''}</b><b class="swg">${esc(r.pieces ? r.unitsTxt : r.label)}</b></div>
             <div class="small muted">${r.pieces ? `${r.g} g · ` : r.units ? `≈ ${r.unitsTxt} · ` : ''}${Math.round(r.k)} kcal${dif(r.k, it.k)} · P ${Math.round(r.p)}${cat.m === 'p' ? dif(r.p, it.p) : ''} · H ${Math.round(r.c)}${cat.m === 'c' ? dif(r.c, it.c) : ''} · G ${Math.round(r.f)}${cat.m === 'f' ? dif(r.f, it.f) : ''}${swapWarns(it, r, st.by).length ? ' · <span class="swd">ver aviso</span>' : ''}</div></button>`).join('') || '<p class="muted small center">No hay alimentos con ese nombre.</p>'}</div>
           <div class="grid2" style="margin-top:12px">${items.length > 1 ? '<button class="btn light" data-swback>Otro alimento</button>' : '<span></span>'}<button class="btn light" data-swx>Cerrar</button></div>`;
         const q = box.querySelector('#swQ');
@@ -2273,6 +2327,7 @@ VIEWS.nutEdit = async () => {
   const p = S.draft;
   const isTpl = !!S.p.tpl;
   return shell(isTpl ? (S.p.tplId ? 'Editar plantilla' : 'Nueva plantilla') : S.p.planId ? 'Editar alimentación' : 'Nueva alimentación', `
+    ${restrOf(S.draft.client_id).length ? `<div class="card cream small" style="margin-bottom:14px"><b>Este cliente: ${restrOf(S.draft.client_id).map(r => RESTR[r].l.toLowerCase()).join(' e ')}.</b> En cada opción te aviso de lo que lleva ${restrOf(S.draft.client_id).map(r => RESTR[r].w).join(' o ')}, y al cambiar alimentos solo te propongo los que puede tomar.</div>` : ''}
     ${S.p.imported ? `<div class="card cream small" style="margin-bottom:14px"><b>Dieta leída del PDF${S.p.src ? ` «${esc(S.p.src.replace(/\.pdf$/i, ''))}»` : ''}</b><br>Revisa las comidas, las opciones y las notas antes de guardar. Las filas como Nota, Ojo, Clave u Opcional quedan como notas de su comida, y el resto de apartados (pautas, comer fuera, seguimiento…) van a Pautas y notas generales. Las kcal y los macros no vienen en el PDF: ponlos si quieres que el cliente los vea. ${isTpl ? 'Al guardar, queda como plantilla en tu biblioteca y puedes asignarla a los clientes que quieras.' : 'Al guardar, este pasa a ser el plan activo de tu cliente.'}</div>` : ''}
     ${S.p.fromTpl ? `<div class="card cream small" style="margin-bottom:14px"><b>Plan creado desde una plantilla</b><br>Ajústalo para este cliente si hace falta. Lo que cambies aquí no toca la plantilla.</div>` : ''}
     <div class="stack">
@@ -2298,7 +2353,7 @@ VIEWS.nutEdit = async () => {
               <textarea class="in grow" rows="2" data-grow data-opt="${mi}" data-oi="${i}" data-path="meals.${mi}._opts.${i}" placeholder="150 g de pechuga de pollo + 70 g de arroz integral + ensalada">${esc(o)}</textarea>
               <button class="mini" data-act="optSwap" data-m="${mi}" data-o="${i}" aria-label="Cambiar un alimento por otro equivalente" title="Cambiar un alimento por otro equivalente">${icon('swap')}</button>
               <button class="mini bad" data-act="optDel" data-m="${mi}" data-o="${i}" aria-label="Quitar opción">${icon('x')}</button></div>
-            <div class="ocalc" data-ocalc="${mi}.${i}">${optCalcHTML(r.ops[i])}</div></div>`).join('')}</div>
+            <div class="ocalc" data-ocalc="${mi}.${i}">${optCalcHTML(r.ops[i])}${risksHTML(optRisks(o, restrOf(S.draft.client_id)), false)}</div></div>`).join('')}</div>
           <button class="btn ghost sm" data-act="optAdd" data-m="${mi}">${icon('plus')} Añadir opción</button>
           <div class="small" data-mavg="${mi}">${mealAvgHTML(m, r)}</div>
           <textarea class="in" rows="${Math.max(2, String(m.notes || '').split('\n').length + 1)}" data-path="meals.${mi}.notes" placeholder="Notas de esta comida, una por línea (opcional). Por ejemplo: Ojo: si entrenas en las 2 horas siguientes, añade 1 fruta" style="font-size:14px">${esc(m.notes || '')}</textarea>
@@ -2318,7 +2373,7 @@ VIEWS.nutEdit.mount = () => {
   document.querySelectorAll('[data-grow]').forEach(grow);
   let tm = null;
   const recalc = mi => { const m = S.draft.meals[mi]; if (!m) return; const r = mealCalc(m);
-    r.ops.forEach((o, i) => { const el = document.querySelector(`[data-ocalc="${mi}.${i}"]`); if (el) el.innerHTML = optCalcHTML(o); });
+    r.ops.forEach((o, i) => { const el = document.querySelector(`[data-ocalc="${mi}.${i}"]`); if (el) el.innerHTML = optCalcHTML(o) + risksHTML(optRisks(mealOpts(m)[i] || '', restrOf(S.draft.client_id)), false); });
     const a = document.querySelector(`[data-mavg="${mi}"]`); if (a) a.innerHTML = mealAvgHTML(m, r);
     const d = document.querySelector('[data-calcday]'); if (d) d.innerHTML = calcDayHTML(S.draft); };
   document.querySelectorAll('[data-opt]').forEach(t => {
@@ -2694,7 +2749,7 @@ function nutritionViewHTML(nut, canPick = false){
   const mac = useDay ? {kcal: Math.round(day.k), protein_g: Math.round(day.p), carbs_g: Math.round(day.c), fat_g: Math.round(day.f)} : nut;
   const optK = o => o && o.k > 0 && !o.miss.length ? `<span class="okcal">${Math.round(o.k)} kcal · P ${Math.round(o.p)} · H ${Math.round(o.c)} · G ${Math.round(o.f)}</span>` : '';
   // Cambios de alimento de hoy (solo el cliente): la opción cambiada se ve con su texto nuevo
-  const swaps = canPick ? swapsGet() : {};
+  const swaps = canPick ? swapsGet() : {}, rs = canPick ? restrOf(S.me.id) : [];
   const optTxt = (mi, i, o) => swaps[mi] && swaps[mi].o === i && swaps[mi].t ? swaps[mi].t : o;
   nut.meals.forEach((m, mi) => { const s = swaps[mi]; if (s && s.t && calcs[mi].ops[s.o]){ const c = calcOption(s.t); c.off = false; calcs[mi].ops[s.o] = c; } });
   const swapBtns = (mi, i, o) => { if (!canPick) return ''; const on = swaps[mi] && swaps[mi].o === i && swaps[mi].t;
@@ -2709,7 +2764,7 @@ function nutritionViewHTML(nut, canPick = false){
     ${nut.water_l ? `<p class="small muted" style="margin:8px 2px 0">Agua: ${fmtNum(num(nut.water_l))} L al día.</p>` : ''}
     <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco. Con "Cambiar alimento" puedes poner otro alimento del mismo grupo (por ejemplo, pescado en vez de pollo) y te calculo la cantidad para que tenga las mismas kcal.' : ''}</p>
     ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
-      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(optTxt(mi, i, o))}${optK(calcs[mi].ops[i])}${swapBtns(mi, i, o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
+      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(optTxt(mi, i, o))}${optK(calcs[mi].ops[i])}${risksHTML(optRisks(optTxt(mi, i, o), rs), true)}${swapBtns(mi, i, o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
       ${String(m.notes || '').split('\n').filter(s => s.trim()).map(n => { const lm = n.match(/^([^:]{1,14}):\s*(.+)$/); return `<div class="opt special"><div class="k">!</div><div class="v">${lm ? `<b>${esc(lm[1])}:</b> ${esc(lm[2])}` : `<b>${esc(n)}</b>`}</div></div>`; }).join('')}</div>`).join('')}
     ${guideHTML(nut.guidelines)}`;
 }
@@ -3703,7 +3758,7 @@ const ACT = {
     const mi = +el.dataset.m, oi = +el.dataset.o, meal = S.cache.nut?.meals?.[mi]; if (!meal) return;
     // Siempre se parte de la opción del coach; los cambios de hoy van en ch y se recalculan desde el original
     const sw = swapsGet(), ch = sw[mi] && sw[mi].o === oi && sw[mi].ch ? sw[mi].ch : {};
-    swapModal(meal.options[oi], {ch, onDone: (txt, how, ch2) => {
+    swapModal(meal.options[oi], {ch, cid: S.me.id, onDone: (txt, how, ch2) => {
       const s = swapsGet(); if (Object.keys(ch2 || {}).length) s[mi] = {o: oi, t: txt, ch: ch2}; else delete s[mi]; swapsSet(s);
       const p = picksGet(); p[mi] = oi; try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){}
       picksSend(0); render(); toast(Object.keys(ch2 || {}).length ? 'Cambio guardado para hoy' : 'La opción vuelve a ser la del plan');
@@ -3716,7 +3771,7 @@ const ACT = {
   optSwap(el){
     const mi = +el.dataset.m, oi = +el.dataset.o, m = S.draft?.meals?.[mi]; if (!m) return;
     if (!Array.isArray(m._opts)) m._opts = [...(m.options || [])];
-    swapModal(m._opts[oi], {coach: true, onDone: (txt, how) => {
+    swapModal(m._opts[oi], {coach: true, cid: S.draft.client_id, onDone: (txt, how) => {
       if (how === 'add') m._opts.splice(oi + 1, 0, txt); else m._opts[oi] = txt;
       render(); toast(how === 'add' ? 'Opción nueva añadida. Guarda el plan para que se quede.' : 'Opción cambiada. Guarda el plan para que se quede.', 3500);
     }});
@@ -3862,7 +3917,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 46;
+const APP_VERSION = 47;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
