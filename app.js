@@ -3239,7 +3239,30 @@ const PERIODS = [['month','Mensual','al mes',1],['quarter','Trimestral','cada 3 
 const periodOf = k => PERIODS.find(p => p[0] === k) || PERIODS[0];
 const eur = c => c == null ? '-' : (c / 100).toLocaleString('es-ES', {style:'currency', currency:'EUR', minimumFractionDigits: c % 100 ? 2 : 0, maximumFractionDigits: 2});
 const euInput = c => c % 100 ? (c / 100).toFixed(2).replace('.', ',') : String(c / 100);
-const priceTxt = b => `${eur(b.amount_cents)}${b.period === 'once' ? '' : ' ' + periodOf(b.period)[2]}`;
+const priceBase = b => `${eur(b.amount_cents)}${b.period === 'once' ? '' : ' ' + periodOf(b.period)[2]}`;
+/* ---------- Pago fraccionado en 2 o 3 plazos ----------
+   Ajustes: pay_split = {clientId: {n: 2 | 3, start: 'AAAA-MM-DD'}}. El precio del plan es el total; cada plazo vence un mes después del anterior.
+   Los plazos pagados son los pagos apuntados desde la fecha del primer plazo. */
+const splitAll = () => { try { return JSON.parse((S.settings || {}).pay_split || '{}') || {}; } catch(e){ return {}; } };
+const splitOf = cid => { const x = splitAll()[cid]; return x && [2, 3].includes(+x.n) && x.start ? {n: +x.n, start: x.start} : null; };
+const addMonths = (d, m) => { const x = new Date(d + 'T12:00:00'); const day = x.getDate(); x.setDate(1); x.setMonth(x.getMonth() + m); x.setDate(Math.min(day, new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate())); return x.toLocaleDateString('sv-SE'); };
+function planSplit(b, pays){
+  const sp = b && splitOf(b.client_id); if (!sp || !b.amount_cents) return null;
+  const base = Math.floor(b.amount_cents / sp.n / 100) * 100 || Math.floor(b.amount_cents / sp.n);
+  const amounts = Array.from({length: sp.n}, (_, i) => i === sp.n - 1 ? b.amount_cents - base * (sp.n - 1) : base);
+  const dues = amounts.map((_, i) => addMonths(sp.start, i));
+  const paid = pays ? Math.min(sp.n, pays.filter(p => p.status === 'paid' && (p.paid_at || '').slice(0, 10) >= sp.start).length) : null;
+  const months = Math.max(periodOf(b.period)[3] || 0, sp.n);
+  return {n: sp.n, start: sp.start, amounts, dues, paid, next: paid == null || paid >= sp.n ? null : paid, end: addMonths(sp.start, months)};
+}
+const splitTxt = b => { const sp = planSplit(b); if (!sp) return ''; const eq = sp.amounts.every(a => a === sp.amounts[0]);
+  return eq ? `en ${sp.n} plazos de ${eur(sp.amounts[0])}` : `en ${sp.n} plazos (${sp.amounts.map(eur).join(' + ')})`; };
+const priceTxt = b => planSplit(b) ? `${priceBase(b)}, ${splitTxt(b)}` : priceBase(b);
+// Lista de plazos con su estado
+function splitListHTML(sp){
+  return `<div class="plz">${sp.amounts.map((a, i) => { const ok = sp.paid != null && i < sp.paid, late = !ok && sp.dues[i] < today();
+    return `<div class="row between plz-r"><span>Plazo ${i + 1} de ${sp.n} · ${esc(fmtDate(sp.dues[i], {day: 'numeric', month: 'short'}))}</span><span><b>${eur(a)}</b> <span class="badge ${ok ? 'ok' : late ? 'bad' : ''}">${ok ? 'Pagado' : late ? 'Pendiente' : sp.paid === i ? 'Siguiente' : 'Más adelante'}</span></span></div>`; }).join('')}</div>`;
+}
 /* ---------- Pago por transferencia ---------- */
 const ibanClean = v => String(v || '').replace(/\s+/g, '').toUpperCase();
 const ibanFmt = v => ibanClean(v).replace(/(.{4})/g, '$1 ').trim();
@@ -3250,13 +3273,13 @@ function ibanOk(v){
 }
 const payCfg = () => { const st = S.settings || {}; return {mode: st.pay_mode === 'transfer' ? 'transfer' : 'card', holder: st.pay_holder || '', iban: st.pay_iban || '', concept: st.pay_concept || '{nombre} - cuota'}; };
 async function refreshSettings(){ S.settings = await api.settings().catch(() => S.settings || {}); return S.settings; }
-function transferHTML(b, name){
+function transferHTML(b, name, sp){
   const pc = payCfg();
   if (!pc.iban) return `<p class="small" style="margin:0">Escribe a ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} por Mensajes y te dirá cómo pagar.</p>`;
   return `<div class="xfer">
     <div><small>Titular</small><b>${esc(pc.holder || CFG.COACH_NAME)}</b></div>
     <div class="row between" style="gap:10px"><div class="grow"><small>IBAN</small><b class="iban">${esc(ibanFmt(pc.iban))}</b></div><button class="btn sm" data-act="copyIban">${icon('copy')} Copiar</button></div>
-    <div class="grid2"><div><small>Importe</small><b>${esc(eur(b.amount_cents))}</b></div><div><small>Concepto</small><b>${esc(String(pc.concept).replace(/\{nombre\}/gi, name || ''))}</b></div></div>
+    <div class="grid2"><div><small>Importe${sp && sp.next != null ? ` (plazo ${sp.next + 1} de ${sp.n})` : ''}</small><b>${esc(eur(sp && sp.next != null ? sp.amounts[sp.next] : b.amount_cents))}</b></div><div><small>Concepto</small><b>${esc(String(pc.concept).replace(/\{nombre\}/gi, name || '') + (sp && sp.next != null ? ` - plazo ${sp.next + 1}/${sp.n}` : ''))}</b></div></div>
   </div>
   <p class="tiny muted" style="margin:8px 0 0">Cuando ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} reciba la transferencia, la marcará como pagada y aquí saldrá al día.</p>`;
 }
@@ -3268,7 +3291,7 @@ function payState(b){
   if (b.status === 'paid_once') return {k:'ok', short:'Pagado', cls:'ok', label:'Pagado'};
   if (['past_due','unpaid','incomplete'].includes(b.status)) return {k:'late', short:'Pago fallido', cls:'bad', label:'El último cobro ha fallado'};
   if (b.status === 'canceled') return {k:'canceled', short:'Cancelado', cls:'warn', label:'Suscripción cancelada'};
-  if (b.manual_until) return {k:'pending', short:'Toca pagar', cls:'gold', label:`Pagado hasta el ${fmtDate(b.manual_until, {day:'numeric', month:'long'})}. Toca renovar`};
+  if (b.manual_until) return {k:'pending', short:'Toca pagar', cls:'gold', label:`Pagado hasta el ${fmtDate(b.manual_until, {day:'numeric', month:'long'})}. ${splitOf(b.client_id) ? 'Toca el siguiente plazo' : 'Toca renovar'}`};
   return {k:'pending', short:'Sin pagar', cls:'gold', label:'Pendiente del primer pago'};
 }
 function payBanner(b){
@@ -3292,12 +3315,13 @@ function paymentsTable(pays, asCoach){
 }
 function clientPayHTML(b, pays){
   if (!b || !b.amount_cents) return '';
-  const ps = payState(b);
+  const ps = payState(b), sp = planSplit(b, pays);
   return `<div class="sec-title">Mi plan</div>
     <div class="card paycard ${ps.k === 'late' ? 'bad' : ''}">
       <div class="row between"><div><b style="font-size:17px">${esc(b.plan_name)}</b><div class="small">${esc(priceTxt(b))}</div></div><span class="badge ${ps.cls}">${esc(ps.short)}</span></div>
       <p class="small muted" style="margin:8px 0 12px">${esc(ps.label)}.</p>
-      ${payCfg().mode === 'transfer' ? (['pending','canceled'].includes(ps.k) ? `<div class="small" style="font-weight:700;margin:0 0 8px">Paga por transferencia con estos datos:</div>${transferHTML(b, S.me.full_name)}` : `<button class="btn light block" data-act="payTransfer">Ver datos para la transferencia</button>`) : ''}
+      ${sp ? splitListHTML(sp) : ''}
+      ${payCfg().mode === 'transfer' ? (['pending','canceled'].includes(ps.k) ? `<div class="small" style="font-weight:700;margin:0 0 8px">Paga por transferencia con estos datos:</div>${transferHTML(b, S.me.full_name, sp)}` : `<button class="btn light block" data-act="payTransfer">Ver datos para la transferencia</button>`) : ''}
       <div class="stack">
         ${['pending','canceled'].includes(ps.k) && payCfg().mode !== 'transfer' ? `<button class="btn gold block" data-act="payNow">${icon('card')} Pagar ahora</button>` : ''}
         ${b.stripe_customer_id ? `<button class="btn light block" data-act="payPortal">${icon('card')} ${ps.k === 'late' ? 'Actualizar tarjeta' : 'Gestionar pago y recibos'}</button>` : ''}
@@ -3309,11 +3333,15 @@ function coachPayHTML(c, b, pays){
   const ps = payState(b), bb = b || {plan_name:'', amount_cents:null, period:'month'};
   const hasSub = !!(b && b.period !== 'once' && (b.stripe_subscription_id || b.stripe_customer_id) && ['active','trialing','past_due','unpaid'].includes(b.status));
   const stripeUrl = b && b.stripe_customer_id && !String(b.stripe_customer_id).startsWith('cus_demo') ? `https://dashboard.stripe.com/${CFG.STRIPE_MODE === 'live' ? '' : 'test/'}customers/${encodeURIComponent(b.stripe_customer_id)}` : '';
-  const def = new Date(); def.setMonth(def.getMonth() + (periodOf(bb.period)[3] || 1)); const defUntil = def.toLocaleDateString('sv-SE');
+  const sp = planSplit(b, pays), spc = b && splitOf(c.id);
+  const def = new Date(); def.setMonth(def.getMonth() + (periodOf(bb.period)[3] || 1)); let defUntil = def.toLocaleDateString('sv-SE');
+  let defAmt = bb.amount_cents, defDesc = payCfg().mode === 'transfer' ? 'Transferencia' : 'Pago a mano';
+  if (sp && sp.next != null){ defAmt = sp.amounts[sp.next]; defDesc = `Plazo ${sp.next + 1} de ${sp.n}`; defUntil = sp.next + 1 < sp.n ? sp.dues[sp.next + 1] : sp.end; }
   return `
     <div class="card paycard ${ps.k === 'late' ? 'bad' : ''}">
       <div class="row between"><div><div class="small muted">Estado del pago</div><b style="font-size:18px">${esc(ps.label)}</b></div><span class="badge ${ps.cls}">${esc(ps.short)}</span></div>
       ${b && b.last_payment_at ? `<div class="small muted" style="margin-top:6px">Último pago: ${relDate(b.last_payment_at.slice(0,10))}</div>` : ''}
+      ${sp ? `<div style="margin-top:10px"><div class="small" style="font-weight:700;margin-bottom:4px">${sp.paid >= sp.n ? `Plazos pagados (${sp.n} de ${sp.n})` : `Pagados ${sp.paid} de ${sp.n} plazos`}</div>${splitListHTML(sp)}</div>` : ''}
       ${stripeUrl ? `<a class="btn sm light" style="margin-top:10px" href="${esc(stripeUrl)}" target="_blank" rel="noopener">${icon('ext')} Ver en Stripe</a>` : ''}
     </div>
     <div class="sec-title">Plan de pago</div>
@@ -3323,6 +3351,11 @@ function coachPayHTML(c, b, pays){
         <label class="f">Precio (€, IVA incluido)<input class="in" name="amount" inputmode="decimal" value="${bb.amount_cents != null ? esc(euInput(bb.amount_cents)) : ''}" placeholder="60" required></label>
         <label class="f">Cada cuánto<select class="in" name="period">${PERIODS.map(p => `<option value="${p[0]}" ${bb.period === p[0] ? 'selected' : ''}>${p[1]}</option>`).join('')}</select></label>
       </div>
+      <div class="grid2">
+        <label class="f">Cómo lo paga<select class="in" name="split">${[[1, 'Pago único'], [2, 'En 2 plazos'], [3, 'En 3 plazos']].map(([n, l]) => `<option value="${n}" ${(spc ? spc.n : 1) === n ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="f">Primer plazo<input class="in" name="split_start" type="date" value="${esc(spc ? spc.start : today())}"></label>
+      </div>
+      <p class="tiny muted" style="margin:-4px 0 0">El precio es el total del plan. En plazos, se divide en partes iguales y cada plazo vence un mes después del anterior.${payCfg().mode === 'card' ? ' Los plazos se pagan por transferencia o a mano: el botón de tarjeta cobra el total.' : ''}</p>
       ${hasSub ? '<p class="small info" style="margin:0">Este cliente ya tiene una suscripción en marcha. Si cambias el precio, se aplicará cuando vuelva a suscribirse. Para cambiarlo ya, cancélala desde Stripe y pídele que pague de nuevo.</p>' : ''}
       <button class="btn block" type="submit">${icon('check')} Guardar plan de pago</button>
       ${b && b.amount_cents ? `<button class="btn danger block" type="button" data-act="removePlan" data-sub="${hasSub ? 1 : 0}">${icon('trash')} Quitar plan</button>` : ''}
@@ -3332,10 +3365,11 @@ function coachPayHTML(c, b, pays){
     <form class="card stack" id="fManual">
       <p class="small muted" style="margin:0">${payCfg().mode === 'transfer' ? 'Cuando te llegue la transferencia, apúntala aquí y el cliente saldrá al día hasta la fecha que pongas.' : 'Para quien te paga en efectivo, por Bizum o por transferencia.'}</p>
       <div class="grid2">
-        <label class="f">Importe (€)<input class="in" name="amount" inputmode="decimal" value="${bb.amount_cents != null ? esc(euInput(bb.amount_cents)) : ''}" required></label>
+        <label class="f">Importe (€)<input class="in" name="amount" inputmode="decimal" value="${defAmt != null ? esc(euInput(defAmt)) : ''}" required></label>
         <label class="f">Al día hasta<input class="in" name="until" type="date" value="${defUntil}" required></label>
       </div>
-      <label class="f">Concepto<input class="in" name="desc" value="${payCfg().mode === 'transfer' ? 'Transferencia' : 'Pago a mano'}" maxlength="80"></label>
+      <label class="f">Concepto<input class="in" name="desc" value="${esc(defDesc)}" maxlength="80"></label>
+      ${sp && sp.next != null ? `<p class="tiny muted" style="margin:-4px 0 0">Ya está puesto el plazo ${sp.next + 1} de ${sp.n}. "Al día hasta" es la fecha del siguiente plazo.</p>` : ''}
       <button class="btn light block" type="submit">${icon('plus')} Apuntar pago</button>
     </form>
     <div class="sec-title">Historial de pagos</div>${paymentsTable(pays, true)}`;
@@ -3346,7 +3380,13 @@ function mountCoachPay(cid){
     e.preventDefault();
     const amount = num(fb.amount.value);
     if (amount == null || amount <= 0) return toast('Pon un precio válido');
-    try { await api.saveBilling({client_id: cid, plan_name: fb.plan_name.value.trim(), amount_cents: Math.round(amount * 100), currency: 'eur', period: fb.period.value}); toast('Plan de pago guardado'); render(); }
+    const n = +fb.split.value, start = fb.split_start.value || today();
+    try {
+      await api.saveBilling({client_id: cid, plan_name: fb.plan_name.value.trim(), amount_cents: Math.round(amount * 100), currency: 'eur', period: fb.period.value});
+      await refreshSettings(); const all = splitAll(), was = all[cid];
+      if (n > 1) all[cid] = {n, start}; else delete all[cid];
+      if (JSON.stringify(was || null) !== JSON.stringify(all[cid] || null)){ await api.saveSetting('pay_split', JSON.stringify(all)); await refreshSettings(); }
+      toast(n > 1 ? `Plan guardado: ${n} plazos de ${eur(Math.round(amount * 100 / n))} aprox.` : 'Plan de pago guardado'); render(); }
     catch(err){ toast(err.message); }
   };
   const fm = $('#fManual');
@@ -3875,7 +3915,8 @@ const ACT = {
   },
   async payTransfer(){
     const b = await api.billing(S.me.id).catch(() => null); if (!b) return;
-    modal(`<h2>Pago por transferencia</h2><p class="small muted" style="margin:4px 0 12px">${esc(b.plan_name)}, ${esc(priceTxt(b))}.</p>${transferHTML(b, S.me.full_name)}
+    const sp = planSplit(b, await api.payments(S.me.id).catch(() => null));
+    modal(`<h2>Pago por transferencia</h2><p class="small muted" style="margin:4px 0 12px">${esc(b.plan_name)}, ${esc(priceTxt(b))}.</p>${sp ? splitListHTML(sp) : ''}${transferHTML(b, S.me.full_name, sp)}
       <button class="btn light block" data-x="ok" style="margin-top:14px">Cerrar</button>`, (m, close) => m.querySelector('[data-x=ok]').onclick = close);
   },
   async copyIban(){ const v = ibanClean(payCfg().iban); try { await navigator.clipboard.writeText(v); toast('IBAN copiado'); } catch(e){ toast('Mantén pulsado el IBAN para copiarlo'); } },
@@ -3978,7 +4019,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 48;
+const APP_VERSION = 49;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
