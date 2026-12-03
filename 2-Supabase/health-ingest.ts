@@ -23,8 +23,9 @@ export function toNum(v: unknown): number | null {
     s = lastC > lastD ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
   } else if (lastC >= 0) {
     s = /^-?[1-9]\d{0,2}(,\d{3})+$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
-  } else if (lastD >= 0 && /^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) { // "0.035" es decimal
-    s = s.replace(/\./g, ''); // "8.432" en español = ocho mil
+  } else if (lastD >= 0 && /[a-záéíóúñ]/i.test(String(v)) && /^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) {
+    // "8.432 pasos" (texto con formato español) = ocho mil. Un número suelto como "1.708" que manda Atajos es decimal.
+    s = s.replace(/\./g, '');
   }
   const n = parseFloat(s);
   return Number.isFinite(n) ? n : null;
@@ -72,13 +73,49 @@ function sleepTotal(v: unknown): number | null {
   return any ? min / 60 : null;
 }
 
+/* Sueño a partir de las horas de inicio y fin de cada tramo. Si el reloj, la pulsera y el iPhone
+   apuntan la misma noche, los tramos se solapan; al unirlos cada minuto cuenta una sola vez. */
+const MESES: Record<string, number> = { ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, sept: 9, oct: 10, nov: 11, dic: 12,
+  jan: 1, apr: 4, aug: 8, dec: 12 };
+export function toTime(v: unknown): number | null {
+  const s = String(v ?? '').trim(); if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) { const t = Date.parse(s.replace(/([+-]\d{2})(\d{2})$/, '$1:$2')); return Number.isFinite(t) ? t : null; }
+  const hm = s.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/); if (!hm) return null;
+  let d: number, mo: number, y: number, m: RegExpMatchArray | null;
+  if ((m = s.match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+  else if ((m = s.match(/(\d{1,2})\s*(?:de\s+)?([a-záéíóú]{3,})\.?\s*(?:de\s+)?(\d{4})/i))) { d = +m[1]; mo = MESES[m[2].toLowerCase().slice(0, m[2].toLowerCase().startsWith('sept') ? 4 : 3)] ?? 0; y = +m[3]; }
+  else return null;
+  if (y < 100) y += 2000; if (!mo) return null;
+  let h = +hm[1]; if (/p\.?\s?m/i.test(s) && h < 12) h += 12; if (/a\.?\s?m/i.test(s) && h === 12) h = 0;
+  return Date.UTC(y, mo - 1, d, h, +hm[2], +(hm[3] || 0));
+}
+// Medianoche de hoy en Madrid, en milisegundos
+function madridMidnight(now = Date.now()): number {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(now)).map(x => [x.type, x.value]));
+  return now - ((+p.hour) * 60 + (+p.minute)) * 60e3 - (now % 60e3);
+}
+// El sueño de hoy es el de la noche que termina hoy: tramos que acaban después de las 18:00 de ayer
+export function sleepFromIntervals(ini: unknown, fin: unknown, now = Date.now()): number | null {
+  const a = listOf(ini).map(toTime), b = listOf(fin).map(toTime);
+  const iso = listOf(fin).some(x => /T\d{2}:\d{2}.*([+-]\d{2}:?\d{2}|Z)$/.test(String(x).trim()));
+  const desde = madridMidnight(now) - 6 * 3600e3;
+  const iv: [number, number][] = [];
+  for (let i = 0; i < Math.min(a.length, b.length); i++) { const x = a[i], y = b[i]; if (x != null && y != null && y > x && y - x < 16 * 3600e3 && (!iso || y > desde)) iv.push([x, y]); }
+  if (!iv.length) return null;
+  iv.sort((p, q) => p[0] - q[0]);
+  let total = 0, [cs, ce] = iv[0];
+  for (const [s, e] of iv.slice(1)) { if (s <= ce) ce = Math.max(ce, e); else { total += ce - cs; cs = s; ce = e; } }
+  total += ce - cs;
+  return total / 3600e3;
+}
+
 export function parsePayload(b: Record<string, unknown>) {
   return {
     steps: round(inRange(total(b.steps ?? b.pasos), 0, 150000), 0),
     active_kcal: round(inRange(total(b.active_kcal ?? b.calorias), 0, 15000), 0),
     resting_hr: round(inRange(avg(b.resting_hr ?? b.fc_reposo), 25, 150), 0),
     hrv_ms: round(inRange(avg(b.hrv_ms ?? b.vfc), 1, 300), 0),
-    sleep_h: round(inRange(sleepTotal(b.sleep_h ?? b.sueno), 0, 20), 2),
+    sleep_h: round(inRange((b.sueno_ini != null ? sleepFromIntervals(b.sueno_ini, b.sueno_fin) : sleepTotal(b.sleep_h ?? b.sueno)), 0, 20), 2),
     weight_kg: round(inRange(first(b.weight_kg ?? b.peso), 25, 350), 1),
   };
 }
@@ -106,7 +143,7 @@ Deno.serve(async (req) => {
   }
   // Lo que llegó (sin el código), para revisar el atajo si algo no cuadra
   const raw: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(body)) if (!['token', 'codigo'].includes(k)) raw[k] = typeof v === 'string' ? v.slice(0, 400) : v;
+  for (const [k, v] of Object.entries(body)) if (!['token', 'codigo'].includes(k)) raw[k] = typeof v === 'string' ? v.slice(0, k.startsWith('sueno_') ? 4000 : 400) : v;
   await sb.from('health_links').update({ last_sync_at: new Date().toISOString(), last_payload: raw }).eq('client_id', link.client_id);
 
   return json({ ok: true, guardado: Object.keys(row).filter(k => !['client_id', 'day', 'updated_at'].includes(k)) });
