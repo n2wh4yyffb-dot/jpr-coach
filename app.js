@@ -229,7 +229,7 @@ const TABLES = {
   billing: ['client_id','plan_name','amount_cents','currency','period','manual_until'],
   payments: ['id','client_id','amount_cents','currency','status','description','paid_at'],
 };
-const PROFILE_FIELDS_CLIENT = ['full_name','phone','birth_date','height_cm','goal','welcomed_at'];
+const PROFILE_FIELDS_CLIENT = ['full_name','phone','birth_date','height_cm','goal','welcomed_at','avatar_path'];
 const PROFILE_FIELDS_COACH = [...PROFILE_FIELDS_CLIENT, 'status', 'notes'];
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k] === '' ? null : o[k]]));
 
@@ -300,6 +300,14 @@ function SupabaseAPI(){
     photos: cid => list('progress_photos', cid, 'date', false),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; ok(await sb.storage.from('jpr').upload(path, blob, {contentType:'image/jpeg', upsert:true})); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
+    // Foto de perfil: un archivo nuevo cada vez (sin sobrescribir) y se borra el anterior
+    async setAvatar(blob){
+      const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.jpg` : null;
+      if (blob) ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg'}));
+      const p = ok(await sb.from('profiles').update({avatar_path: path}).eq('id', S.me.id).select().single());
+      if (old) sb.storage.from('jpr').remove([old]).catch(() => {});
+      return p;
+    },
     async fileUrls(paths){ if (!paths.length) return {}; const data = ok(await sb.storage.from('jpr').createSignedUrls(paths, 3600)); const m = {}; data.forEach(d => { if (d.signedUrl) m[d.path] = d.signedUrl; }); return m; },
     docs: cid => list('documents', cid),
     async uploadDoc(row, file){ const safe = (file.name || 'documento.pdf').normalize('NFD').replace(/[^\w.-]+/g, '_'); const path = `${row.client_id}/docs/${row.id}-${safe}`; ok(await sb.storage.from('jpr').upload(path, file, {contentType:'application/pdf', upsert:true})); return upsert('documents', {...row, path, size_bytes: file.size}); },
@@ -417,6 +425,8 @@ function DemoAPI(){
     photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
+    async setAvatar(blob){ const p = db.profiles.find(x => x.id === sess), old = p.avatar_path, path = blob ? `${sess}/photos/avatar-${Date.now()}.jpg` : null;
+      if (blob) await putFile(path, blob); if (old) delFile(old); p.avatar_path = path; save(); return wait({...p}); },
     async fileUrls(paths){ const m = {}; paths.forEach(p => { const u = getFile(p); if (u) m[p] = u; }); return m; },
     docs: cid => wait(byClient('documents', cid).sort((a,b) => b.created_at.localeCompare(a.created_at))),
     async uploadDoc(row, file){ const path = `${row.client_id}/docs/${row.id}.pdf`; await putFile(path, file); return upsert('documents', {...row, path, size_bytes: file.size}); },
@@ -982,6 +992,7 @@ VIEWS.pending = async () => authWrap(`<h1>Hola, ${esc(firstName(S.me?.full_name)
    ===================================================================== */
 VIEWS.clients = async () => {
   const [clients, act, bills, hov] = await Promise.all([api.clients(), api.activity(), api.allBilling().catch(() => []), api.healthOverview().catch(() => ({links: [], days: []})), refreshSettings()]);
+  await avLoad(clients);
   const bp = Object.fromEntries(bills.map(b => [b.client_id, b.plan_name])), progName = id => progOf(id, bp[id]);
   S.rules = Object.fromEntries(clients.map(c => [c.id, planRule(progName(c.id))]));
   const cws = {}, cwOf = id => cws[id] || (cws[id] = checkinWindow(id)), ckDone = {}; act.mets.forEach(m => { if (m.date >= cwOf(m.client_id).start && isCheckin(m)) ckDone[m.client_id] = true; });
@@ -1000,7 +1011,7 @@ VIEWS.clients = async () => {
     const tr = trainingFor(c.id), d = lastLog[c.id], since = d || (c.created_at || '').slice(0,10), late = tr && c.status === 'active' && !!since && daysAgo(since) > 7;
     const ps = payState(billOf[c.id]);
     return `<div class="card tap item ${c.status === 'pending' ? 'pend' : (late || ps.k === 'late') ? 'late' : ''}" data-act="openClient" data-id="${esc(c.id)}">
-      <div class="avatar">${esc(initials(c.full_name))}</div>
+      ${avatarHTML(c)}
       <div class="grow"><b>${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
@@ -1178,7 +1189,7 @@ async function loadClient(id){
 VIEWS.client = async () => {
   const tab = S.p.tab || 'summary';
   const {c, plans, nuts, logs, mets} = await loadClient(S.p.id);
-  S.cache.client = c;
+  S.cache.client = c; await avLoad([c]);
   await refreshSettings(); const bl = await api.billing(c.id).catch(() => null); S.rules = S.rules || {}; S.rules[c.id] = planRule(progOf(c.id, bl?.plan_name));
   const tr = trainingFor(c.id);
   const tabs = [['summary','Resumen'],['program','Programa'],['health','Salud'],['train','Entreno'],['food','Alimentación'],['progress','Progreso'],['chat','Mensajes'],['pay','Pagos'],['info','Ficha']].filter(t => tr || t[0] !== 'train');
@@ -1256,7 +1267,8 @@ function summaryHTML(c, plans, nuts, logs, mets){
   const diff = cur && first && cur !== first ? cur.weight_kg - first.weight_kg : null;
   const n28 = logs.filter(l => daysAgo(l.date) <= 28).length;
   const activePlan = plans.find(p => p.active), activeNut = nuts.find(n => n.active), tr = trainingFor(c.id);
-  return `${lastCheckinHTML(c, mets)}
+  return `${c.avatar_path && AV[c.avatar_path] ? `<div class="card item" style="margin-bottom:12px">${avatarHTML(c, 'xl')}<div><h2 style="margin:0">${esc(c.full_name)}</h2>${c.goal ? `<div class="small muted">${esc(c.goal)}</div>` : ''}</div></div>` : ''}
+    ${lastCheckinHTML(c, mets)}
     ${c.status === 'pending' ? `<div class="card cream row between"><div><b>Cuenta pendiente</b><div class="small muted">Actívala para que pueda usar la app.</div></div><button class="btn gold sm" data-act="activate" data-id="${esc(c.id)}">Activar</button></div>` : ''}
     <div class="stats" style="margin-top:${c.status === 'pending' ? 12 : 0}px">
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(cur.weight_kg) : '-'}</b>${cur ? '<i>kg</i>' : ''}${diff != null ? `<i class="${diff > 0 ? 'up' : diff < 0 ? 'down' : ''}">${diff === 0 ? '±0' : sign(diff)} kg</i>` : ''}</div>
@@ -3010,9 +3022,11 @@ VIEWS.metricNew.mount = bindDraft;
 /* ---------- Perfil (cliente) ---------- */
 VIEWS.profile = async () => {
   const c = S.me;
-  const [bill, pays, hlink, pst] = await Promise.all([api.billing(c.id).catch(() => null), api.payments(c.id).catch(() => []), api.healthLink(c.id).catch(() => null), pushState()]);
+  const [bill, pays, hlink, pst] = await Promise.all([api.billing(c.id).catch(() => null), api.payments(c.id).catch(() => []), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c])]);
   return shell('Perfil', `
-    <div class="card item"><div class="avatar lg">${esc(initials(c.full_name))}</div><div><h2>${esc(c.full_name)}</h2><div class="muted small">${esc(c.email || '')}</div></div></div>
+    <div class="card item"><label class="avpick" title="Cambiar foto de perfil">${avatarHTML(c, 'lg')}<span class="avcam">${icon('camera')}</span><input type="file" accept="image/*" hidden data-avatar></label>
+      <div class="grow"><h2>${esc(c.full_name)}</h2><div class="muted small">${esc(c.email || '')}</div>
+        <div class="row" style="gap:12px;margin-top:4px"><button class="lnk" data-act="avatarPick">${c.avatar_path ? 'Cambiar foto' : 'Poner foto de perfil'}</button>${c.avatar_path ? '<button class="lnk" data-act="avatarDel">Quitar</button>' : ''}</div></div></div>
     ${progOf(c.id, bill?.plan_name) ? `<div class="card cream" style="margin-top:10px"><div class="small muted">Tu programa</div><b>${esc(progOf(c.id, bill?.plan_name))}</b></div>` : ''}
     ${c.goal ? `<div class="card cream" style="margin-top:10px"><div class="small muted">Tu objetivo</div><b>${esc(c.goal)}</b></div>` : ''}
     ${clientPayHTML(bill, pays)}
@@ -3034,6 +3048,13 @@ VIEWS.profile = async () => {
     </div>`, {tabs: clientTabs('profile'), sub: CFG.BRAND});
 };
 VIEWS.profile.mount = () => {
+  const av = document.querySelector('[data-avatar]');
+  if (av) av.onchange = async () => {
+    const file = av.files && av.files[0]; if (!file) return;
+    toast('Subiendo foto…', 6000);
+    try { const blob = await compressImage(file, 600, .85); S.me = await api.setAvatar(blob) || S.me; await avLoad([S.me]); toast('Foto de perfil guardada'); render(); }
+    catch(err){ toast(err.message || 'No se ha podido subir la foto'); }
+  };
   const f = $('#fMe');
   f.onsubmit = async e => {
     e.preventDefault(); const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
@@ -3140,6 +3161,16 @@ async function compressImage(file, max = 1280, q = .8){
   if (!blob) throw new Error('No se ha podido preparar la foto');
   return blob;
 }
+/* ---------- Foto de perfil ---------- */
+const AV = {};                                   // ruta -> {u: enlace firmado, exp}
+async function avLoad(list){
+  const need = [...new Set((list || []).map(p => p && p.avatar_path).filter(x => x && !(AV[x] && AV[x].exp > Date.now())))];
+  if (!need.length) return;
+  const m = await api.fileUrls(need).catch(() => ({}));
+  Object.entries(m).forEach(([k, u]) => { AV[k] = {u, exp: Date.now() + 50 * 60e3}; });
+}
+const avatarHTML = (p, cls = '') => { const u = p && p.avatar_path && AV[p.avatar_path]?.u;
+  return u ? `<div class="avatar avph ${cls}"><img src="${esc(u)}" alt="" loading="lazy"></div>` : `<div class="avatar ${cls}">${esc(initials(p?.full_name))}</div>`; };
 function photosHTML(photos, urls){
   const btn = `<button class="btn light block" data-act="photoNew">${icon('camera')} Subir fotos</button>`;
   if (!photos.length) return `<div class="sec-title">Fotos de progreso</div>${empty('Sin fotos todavía', 'Fotos de frente, espalda y perfil cada 2 a 4 semanas, con la misma luz y la misma ropa.', btn)}`;
@@ -3877,6 +3908,9 @@ const ACT = {
       ${left.size ? `<div class="card small swwarn" style="margin-top:8px">Sin sustituto automático, cámbialos tú: ${esc([...left].join(', ').toLowerCase())}.</div>` : ''}
       <button class="btn gold block" style="margin-top:12px" data-close>Entendido</button>`, (m, close) => { m.querySelector('[data-close]').onclick = close; });
   },
+  avatarPick(){ document.querySelector('[data-avatar]')?.click(); },
+  async avatarDel(){ if (!(await confirmBox('Quitar foto de perfil', 'Volverán a salir tus iniciales.', 'Quitar'))) return;
+    try { S.me = await api.setAvatar(null) || S.me; toast('Foto quitada'); render(); } catch(e){ toast(e.message); } },
   optSwap(el){
     const mi = +el.dataset.m, oi = +el.dataset.o, m = S.draft?.meals?.[mi]; if (!m) return;
     if (!Array.isArray(m._opts)) m._opts = [...(m.options || [])];
@@ -4027,7 +4061,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 50;
+const APP_VERSION = 51;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
