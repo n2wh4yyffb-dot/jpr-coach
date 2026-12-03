@@ -1420,17 +1420,30 @@ function parsePlanLines(lines, fileName = ''){
   const SPEC = /(\d{1,2})\s*[x×]\s*(\d{1,3}(?:\s*-\s*\d{1,3}|\+\d{1,3})?)(\s*(?:s|seg|segundos)\b|\s*["”″]|\s*min\b)?(\s+por\s+(?:pierna|brazo|lado))?/gi;
   const URL_RE = /https?:\/\/\S+/gi;
   const cap1 = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
-  const sentence = s => cap1(String(s).toLowerCase());
+  const sentence = s => cap1(String(s).toLowerCase()).replace(/\s([a-e])$/, m => m.toUpperCase());
   const clean = s => String(s || '').replace(/\bV[ií]deo(\s*\d)?\b/gi, '').replace(URL_RE, '').replace(/\s*\|\s*/g, ' ').replace(/^[\s:,.+·|-]+|[\s:,+·|-]+$/g, '').replace(/\s{2,}/g, ' ').trim();
   const out = {name: '', notes: [], days: [], skipped: []};
   let day = null, mode = 'intro', section = '', pending = null, rest = '', lastEx = null;
   // Apartados que no son el entreno (progresión, pautas, objetivos…): se guardan como indicaciones con sus tablas
-  const extra = []; let ext = null;
-  const extLine = t => { if (!ext || /^jpr coach\b/i.test(t) || /^(p[aá]g(ina)?\.?\s*)?\d+(\s*(de|\/)\s*\d+)?$/i.test(t)) return;
-    if (/\s\|\s/.test(t)) ext.rows.push(`| ${t.split(/\s*\|\s*/).map(cellTxt).join(' | ')} |`);
-    else if (/^[●•▪-]\s*/.test(t)) ext.rows.push('- ' + t.replace(/^[●•▪-]\s*/, ''));
-    else if (ext.rows.length && /^- /.test(ext.rows.at(-1)) && /^[a-záéíóúñ(]/.test(t)) ext.rows[ext.rows.length - 1] += ' ' + t;
-    else ext.rows.push(t); };
+  const extra = []; let ext = null, cols = null, cols0names = [];
+  // Tablas: cada fila es {cells}; una línea cuya primera columna va vacía es la continuación de la fila anterior (celdas de varias líneas)
+  const extLine = (t, xs) => { if (!ext || /^jpr coach\b/i.test(t) || /^(p[aá]g(ina)?\.?\s*)?\d+(\s*(de|\/)\s*\d+)?$/i.test(t)) return;
+    if (/^([●•▪]|\d{1,2}[.)])\s*\|/.test(t)){ t = t.replace(/^[●•▪]\s*\|\s*/, '- ').replace(/^(\d{1,2}[.)])\s*\|\s*/, '$1 ').replace(/\s*\|\s*/g, ' '); xs = null; }
+    const cells = t.split(/\s*\|\s*/).map(cellTxt), prev = ext.rows.at(-1);
+    if (prev && prev.cells && ext.cols && xs && xs.length === cells.length && !(cells.length === 1 && cells[0].length > 60 && xs[0] <= ext.cols[0] + 6)){
+      const row = Array(ext.cols.length).fill('');
+      cells.forEach((c, i) => { let j = 0; ext.cols.forEach((cx, k) => { if (xs[i] >= cx - 8) j = k; }); row[j] = (row[j] ? row[j] + ' ' : '') + c; });
+      if (!row[0]) row.forEach((c, j) => { if (c) prev.cells[j] = (prev.cells[j] ? prev.cells[j] + ' ' : '') + c; });
+      else ext.rows.push({cells: row});
+      return;
+    }
+    if (cells.length > 1){ ext.cols = xs && xs.length === cells.length ? xs : null; ext.rows.push({cells}); return; }
+    ext.cols = null;
+    if (/^[●•▪-]\s*/.test(t)) ext.rows.push('- ' + t.replace(/^[●•▪-]\s*/, ''));
+    else if (/^\d{1,2}[.)]\s/.test(t)) ext.rows.push(t);
+    else if (ext.rows.length && typeof ext.rows.at(-1) === 'string' && (/^[a-záéíóúñ(]/.test(t) || (!/^- /.test(ext.rows.at(-1)) && !/[.:!?]$/.test(ext.rows.at(-1)) && ext.lastLen >= 85))) ext.rows[ext.rows.length - 1] += ' ' + t;
+    else ext.rows.push(t);
+    ext.lastLen = t.length; };
   const dayNote = t => { if (day && t && !day.notes.includes(t)) day.notes.push(t); };
   for (const L of lines){
     const raw = (L.t || '').trim(); if (!raw) continue;
@@ -1439,18 +1452,20 @@ function parsePlanLines(lines, fileName = ''){
     if (!out.name && !day && /semanas|bloque/i.test(raw) && raw.length < 90 && !/^[●•\d]/.test(raw)) out.name = clean(raw.replace(/^.*?·\s*/, '')) || '';
     // Encabezado de día
     const dm = raw.replace(/^[◆♦]\s*/, '').match(/^D[IÍ]A\s*(\d+)\s*[·.:\-]*\s*[·.:\-]*\s*(.*)$/i);
-    if (dm){
-      const rest0 = dm[2].replace(/^[·.:\-\s]+/, '').trim();
-      day = {name: `Día ${dm[1]}${rest0 ? ': ' + sentence(rest0) : ''}`, exercises: [], notes: []};
-      out.days.push(day); mode = 'main'; section = ''; pending = null; rest = ''; lastEx = null; continue;
+    const wd = /^[◆♦]/.test(raw) && raw.replace(/^[◆♦]\s*/, '').match(/^(LUNES|MARTES|MI[EÉ]RCOLES|JUEVES|VIERNES|S[AÁ]BADO|DOMINGO)\b\s*[·.:\-]*\s*(.*)$/i);
+    if (dm || wd){
+      const rest0 = (dm ? dm[2] : wd[2]).replace(/^[·.:\-\s]+/, '').trim();
+      day = {name: dm ? `Día ${dm[1]}${rest0 ? ': ' + sentence(rest0) : ''}` : `${cap1(wd[1].toLowerCase())}${rest0 ? ': ' + sentence(rest0) : ''}`, exercises: [], notes: []};
+      out.days.push(day); mode = 'main'; section = ''; pending = null; rest = ''; lastEx = null; cols = null; continue;
     }
     if (/^◆|^♦/.test(raw)){
       const h = raw.replace(/^[◆♦]\s*/, '');
-      if (/PROGRESI|PAUTAS|NOTAS|SEGUIMIENTO|REGISTRO|OBJETIVO|RECOMENDACI|INDICACI|GLOSARIO|T[EÉ]RMINOS|C[OÓ]MO LEER/i.test(h) && day){ day = null; mode = 'end'; }
+      // Dentro de un día solo siguen los apartados del entreno; cualquier otro título cierra los días y va a indicaciones
+      if (day && !/CALENTAMIENTO|ACTIVACI|MOVILIDAD|CARDIO|CORE|ABDOMEN|BLOQUE|PRINCIPAL|ACCESORIO|CIRCUITO|FINISHER|SUPERSERIE|BISERIE|^RIR|FUERZA|HIPERTROFIA|EJERCICIOS/i.test(h)){ day = null; mode = 'end'; }
       if (!day){
         mode = /C[OÓ]MO ENTRENAR/i.test(h) ? 'howto' : mode === 'end' ? 'end' : 'intro';
         // El registro semanal para rellenar no sirve en la app (allí lo apuntan en cada entreno)
-        ext = /SEGUIMIENTO|REGISTRO/i.test(h) ? null : {title: sentence(h.replace(/\s*\(.*?\)\s*$/, '')), rows: []};
+        ext = {title: sentence(h.replace(/\s*\(.*?\)\s*$/, '')).replace(/^([^:]{1,25}):/, (m0, w) => w.replace(/(^|\s)\S/g, c => c.toUpperCase()) + ':'), rows: [], skip: /SEGUIMIENTO|REGISTRO/i.test(h)};
         if (ext && mode !== 'howto') extra.push(ext); else if (mode === 'howto') ext = null;
         continue;
       }
@@ -1462,7 +1477,7 @@ function parsePlanLines(lines, fileName = ''){
       pending = null; continue;
     }
     if (!day){
-      if (ext){ extLine((L.tt || raw).trim()); continue; }
+      if (ext){ extLine((L.tt || raw).trim(), L.ttx); continue; }
       if (mode === 'howto' && /^[●•]/.test(raw)) out.notes.push(raw.replace(/^[●•]\s*/, ''));
       else if (mode === 'howto' && out.notes.length) out.notes[out.notes.length - 1] += ' ' + raw;
       else if (mode === 'intro' && /RIR\s*\d/i.test(raw) && /semana/i.test(raw) && raw.length < 120) out.notes.push(raw);
@@ -1471,6 +1486,34 @@ function parsePlanLines(lines, fileName = ''){
     const dr = raw.match(/^DESCANSOS?[^:]*:\s*(.+)$/i);
     if (dr){ rest = dr[1].replace(/aprox\.?/i, '').replace(/[’]/g, "'").trim(); continue; }
     if (mode === 'warm') continue;
+    // Tabla de ejercicios por columnas ("Ejercicio | Series x reps | Desc. | Notas…"): cada celda va a su sitio y las líneas siguientes completan el ejercicio
+    if (L.ttx && /^(ejercicio|orden)\b/i.test(raw)){
+      const hc = (L.tt || '').split(/\s*\|\s*/);
+      if (hc.length >= 3 && L.ttx.length === hc.length && hc.some(c => /series|reps/i.test(c))){ cols0names = hc; cols = {xs: L.ttx, names: hc, spec: hc.findIndex(c => /series|reps/i.test(c)), rest: hc.findIndex(c => /^desc|descanso|pausa|rest/i.test(c))}; continue; }
+    }
+    if (cols && L.ttx){
+      const cells = (L.tt || '').split(/\s*\|\s*/), row = Array(cols.xs.length).fill('');
+      if (cells.length === L.ttx.length) cells.forEach((c, i) => { let j = 0; cols.xs.forEach((cx, k) => { if (L.ttx[i] >= cx - 8) j = k; }); row[j] = (row[j] ? row[j] + ' ' : '') + c; });
+      else row[0] = raw;
+      SPEC.lastIndex = 0; const sm = cols.spec >= 0 ? [...row[cols.spec].matchAll(SPEC)] : [];
+      if (/^(calent|activaci|movilidad)/i.test(row[0])){ cols.skip = true; continue; }
+      if (sm.length){
+        cols.skip = false;
+        const m = sm[0], per = []; sm.forEach(g => { for (let k = 0; k < +g[1]; k++) per.push(g[2].replace(/\s+/g, '')); });
+        const tailSpec = row[cols.spec].slice(m.index + m[0].length).replace(/^\s*\+.*$/, '').trim();
+        const reps = (per.every(r => r === per[0]) ? per[0] : per.join('/')) + ((m[3] || '').trim() ? ' ' + m[3].trim().replace(/["”″]/, 's').replace(/^seg(undos)?$/, 's') : '') + ((m[4] || '').trim() ? ' ' + m[4].trim() : '') + (tailSpec ? ' ' + tailSpec : '');
+        const ex = {_plus: /\+\s*$/.test(row[0]), name: cap1(clean(row[0]).replace(/\s*:$/, '')) || 'Ejercicio', sets: String(per.length), reps: reps.trim(), rest: cols.rest >= 0 ? row[cols.rest] : rest, load: '', notes: '', video: [...links], _desc: [], _who: {}, _named: true};
+        cols.names.forEach((h, j) => { if (j && j !== cols.spec && j !== cols.rest && row[j]) ex._who[j] = row[j]; });
+        day.exercises.push(ex); lastEx = ex; continue;
+      }
+      if (cols.skip || !lastEx || !lastEx._who) continue;
+      if (row[cols.spec]) lastEx.reps = (lastEx.reps + ' ' + row[cols.spec]).trim();
+      if (cols.rest >= 0 && row[cols.rest]) lastEx.rest = (lastEx.rest + ' ' + row[cols.rest]).trim();
+      if (/^v[ií]deo\b/i.test(row[0]) || links.length){ lastEx.video.push(...links); lastEx._named = false; }
+      else if (row[0]){ if (lastEx._named && /^[a-záéíóúñ(]/.test(row[0])){ lastEx.name += (lastEx._plus ? ' + ' : ' ') + row[0].replace(/\s*\+\s*$/, ''); lastEx._plus = /\+\s*$/.test(row[0]); } else { lastEx._named = false; lastEx._desc.push(row[0]); } }
+      cols.names.forEach((h, j) => { if (j && j !== cols.spec && j !== cols.rest && row[j]) lastEx._who[j] = ((lastEx._who[j] || '') + ' ' + row[j]).trim(); });
+      continue;
+    }
     // Solo un enlace: es el vídeo del ejercicio anterior
     if (/^https?:\/\/\S+$/i.test(raw)){ if (lastEx) lastEx.video.push(raw); continue; }
     let cells = raw.split(/\s*\|\s*/);
@@ -1522,9 +1565,15 @@ function parsePlanLines(lines, fileName = ''){
     if (urls.length){ if (urls.length === made.length) made.forEach((x, i) => x.video.push(urls[i])); else made[0].video.push(...urls); }
     day.exercises.push(...made); lastEx = made.at(-1);
   }
+  // Ejercicios leídos por columnas: técnica + una nota por columna ("Manuel: …", "Mª Carmen: …")
+  out.days.forEach(d => d.exercises.forEach(x => { if (!x._who) return;
+    const who = Object.entries(x._who).map(([j, t]) => { const h = cols0names[j] || ''; return /^notas?$|^observaci/i.test(h) || !h ? t : `${h}: ${t}`; });
+    x.notes = [x._desc.join(' '), ...who].map(t => t.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
+    delete x._who; delete x._desc; delete x._named; delete x._plus; }));
   out.days = out.days.filter(d => d.exercises.length || d.notes.length);
   out.days.forEach(d => d.exercises.forEach(x => { x.video = x.video.join(' '); }));
-  const ex2 = extra.filter(x => x.rows.length).map(x => `## ${x.title}\n${x.rows.map((r, i) => /^\|/.test(r) && i > 0 && !/^\|/.test(x.rows[i - 1]) ? '\n' + r : !/^\|/.test(r) && i > 0 && /^\|/.test(x.rows[i - 1]) ? '\n' + r : r).join('\n')}`);
+  extra.forEach(x => { x.rows = x.rows.map(r => r.cells ? `| ${r.cells.join(' | ')} |` : r); });
+  const ex2 = extra.filter(x => x.rows.length && !(x.skip && x.rows.every(r => /^\|/.test(r) || r.length <= 3))).map(x => `## ${x.title}\n${x.rows.map((r, i) => /^\|/.test(r) && i > 0 && !/^\|/.test(x.rows[i - 1]) ? '\n' + r : !/^\|/.test(r) && i > 0 && /^\|/.test(x.rows[i - 1]) ? '\n' + r : r).join('\n')}`);
   out.notes = [out.notes.length ? (ex2.length ? '## Cómo entrenar\n' : '') + out.notes.map(n => ex2.length ? '- ' + n : n).join('\n') : '', ...ex2].filter(Boolean).join('\n\n');
   if (!out.name) out.name = clean(fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ')) || 'Plan de entrenamiento';
   return out;
@@ -1558,14 +1607,16 @@ async function pdfLines(data){
     for (const r of rows){
       r.items.sort((a, b) => a.x - b.x);
       // t: columnas separadas solo con huecos grandes (ejercicios); tt: también con huecos medianos (tablas de indicaciones)
-      const join = min => { let txt = '', end = null;
+      const xs = [];
+      const join = (min, keepX) => { let txt = '', end = null;
         for (const it of r.items){
-          if (end != null){ const gap = it.x - end; txt += gap > Math.max(min, it.h * min / 10) ? ' | ' : (gap > 0.5 && !/\s$/.test(txt) && !/^\s/.test(it.s) ? ' ' : ''); }
+          if (end != null){ const gap = it.x - end; const cut = gap > Math.max(min, it.h * min / 10); txt += cut ? ' | ' : (gap > 0.5 && !/\s$/.test(txt) && !/^\s/.test(it.s) ? ' ' : ''); if (cut && keepX) xs.push(it.x); }
+          else if (keepX) xs.push(it.x);
           txt += it.s; end = it.x + it.w;
         }
-        return txt.replace(/\s+/g, ' ').replace(/\s*\|\s*(\|\s*)+/g, ' | ').trim(); };
+        return txt.replace(/\s+/g, ' ').trim(); };
       const links = anns.filter(a => r.y >= a.y1 - 3 && r.y <= a.y2 + 3).sort((a, b) => a.x - b.x).map(a => a.url);
-      out.push({t: join(14), tt: join(7), links});
+      out.push({t: join(14), tt: join(7, true), ttx: xs, links});
     }
   }
   return out;
@@ -1853,7 +1904,7 @@ function notesHTML(text){
       (tbl = tbl || []).push(l.replace(/^\||\|$/g, '').split('|').map(c => c.trim())); continue; }
     flushT();
     const h = l.match(/^#{1,3}\s+(.+)$/); if (h){ flush(); out.push(`<h4>${esc(h[1])}</h4>`); continue; }
-    const b = l.match(/^[-•●]\s+(.+)$/); if (b){ flushP(); (ul = ul || []).push(b[1]); continue; }
+    const b = l.match(/^(?:[-•●]|(\d{1,2})[.)])\s+(.+)$/); if (b){ flushP(); (ul = ul || []).push(b[1] ? `${b[1]}. ${b[2]}` : b[2]); continue; }
     flushU(); para.push(l);
   }
   flush();
@@ -4245,7 +4296,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 53;
+const APP_VERSION = 54;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
