@@ -1424,6 +1424,13 @@ function parsePlanLines(lines, fileName = ''){
   const clean = s => String(s || '').replace(/\bV[ií]deo(\s*\d)?\b/gi, '').replace(URL_RE, '').replace(/\s*\|\s*/g, ' ').replace(/^[\s:,.+·|-]+|[\s:,+·|-]+$/g, '').replace(/\s{2,}/g, ' ').trim();
   const out = {name: '', notes: [], days: [], skipped: []};
   let day = null, mode = 'intro', section = '', pending = null, rest = '', lastEx = null;
+  // Apartados que no son el entreno (progresión, pautas, objetivos…): se guardan como indicaciones con sus tablas
+  const extra = []; let ext = null;
+  const extLine = t => { if (!ext || /^jpr coach\b/i.test(t) || /^(p[aá]g(ina)?\.?\s*)?\d+(\s*(de|\/)\s*\d+)?$/i.test(t)) return;
+    if (/\s\|\s/.test(t)) ext.rows.push(`| ${t.split(/\s*\|\s*/).map(cellTxt).join(' | ')} |`);
+    else if (/^[●•▪-]\s*/.test(t)) ext.rows.push('- ' + t.replace(/^[●•▪-]\s*/, ''));
+    else if (ext.rows.length && /^- /.test(ext.rows.at(-1)) && /^[a-záéíóúñ(]/.test(t)) ext.rows[ext.rows.length - 1] += ' ' + t;
+    else ext.rows.push(t); };
   const dayNote = t => { if (day && t && !day.notes.includes(t)) day.notes.push(t); };
   for (const L of lines){
     const raw = (L.t || '').trim(); if (!raw) continue;
@@ -1439,8 +1446,14 @@ function parsePlanLines(lines, fileName = ''){
     }
     if (/^◆|^♦/.test(raw)){
       const h = raw.replace(/^[◆♦]\s*/, '');
-      if (/PROGRESI|PAUTAS Y NOTAS|SEGUIMIENTO/i.test(h) && day){ day = null; mode = 'end'; continue; }
-      if (!day){ mode = /C[OÓ]MO ENTRENAR/i.test(h) ? 'howto' : 'intro'; continue; }
+      if (/PROGRESI|PAUTAS|NOTAS|SEGUIMIENTO|REGISTRO|OBJETIVO|RECOMENDACI|INDICACI|GLOSARIO|T[EÉ]RMINOS|C[OÓ]MO LEER/i.test(h) && day){ day = null; mode = 'end'; }
+      if (!day){
+        mode = /C[OÓ]MO ENTRENAR/i.test(h) ? 'howto' : mode === 'end' ? 'end' : 'intro';
+        // El registro semanal para rellenar no sirve en la app (allí lo apuntan en cada entreno)
+        ext = /SEGUIMIENTO|REGISTRO/i.test(h) ? null : {title: sentence(h.replace(/\s*\(.*?\)\s*$/, '')), rows: []};
+        if (ext && mode !== 'howto') extra.push(ext); else if (mode === 'howto') ext = null;
+        continue;
+      }
       if (/CALENTAMIENTO|ACTIVACI|MOVILIDAD/i.test(h)){ mode = 'warm'; continue; }
       section = /CARDIO/i.test(h) ? 'Cardio' : /CORE|ABDOMEN/i.test(h) ? 'Core' : '';
       mode = 'main';
@@ -1449,6 +1462,7 @@ function parsePlanLines(lines, fileName = ''){
       pending = null; continue;
     }
     if (!day){
+      if (ext){ extLine((L.tt || raw).trim()); continue; }
       if (mode === 'howto' && /^[●•]/.test(raw)) out.notes.push(raw.replace(/^[●•]\s*/, ''));
       else if (mode === 'howto' && out.notes.length) out.notes[out.notes.length - 1] += ' ' + raw;
       else if (mode === 'intro' && /RIR\s*\d/i.test(raw) && /semana/i.test(raw) && raw.length < 120) out.notes.push(raw);
@@ -1510,7 +1524,8 @@ function parsePlanLines(lines, fileName = ''){
   }
   out.days = out.days.filter(d => d.exercises.length || d.notes.length);
   out.days.forEach(d => d.exercises.forEach(x => { x.video = x.video.join(' '); }));
-  out.notes = out.notes.join('\n');
+  const ex2 = extra.filter(x => x.rows.length).map(x => `## ${x.title}\n${x.rows.map((r, i) => /^\|/.test(r) && i > 0 && !/^\|/.test(x.rows[i - 1]) ? '\n' + r : !/^\|/.test(r) && i > 0 && /^\|/.test(x.rows[i - 1]) ? '\n' + r : r).join('\n')}`);
+  out.notes = [out.notes.length ? (ex2.length ? '## Cómo entrenar\n' : '') + out.notes.map(n => ex2.length ? '- ' + n : n).join('\n') : '', ...ex2].filter(Boolean).join('\n\n');
   if (!out.name) out.name = clean(fileName.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ')) || 'Plan de entrenamiento';
   return out;
 }
@@ -1542,13 +1557,15 @@ async function pdfLines(data){
     rows.sort((a, b) => b.y - a.y);
     for (const r of rows){
       r.items.sort((a, b) => a.x - b.x);
-      let txt = '', end = null;
-      for (const it of r.items){
-        if (end != null){ const gap = it.x - end; txt += gap > Math.max(14, it.h * 1.4) ? ' | ' : (gap > 0.5 && !/\s$/.test(txt) && !/^\s/.test(it.s) ? ' ' : ''); }
-        txt += it.s; end = it.x + it.w;
-      }
+      // t: columnas separadas solo con huecos grandes (ejercicios); tt: también con huecos medianos (tablas de indicaciones)
+      const join = min => { let txt = '', end = null;
+        for (const it of r.items){
+          if (end != null){ const gap = it.x - end; txt += gap > Math.max(min, it.h * min / 10) ? ' | ' : (gap > 0.5 && !/\s$/.test(txt) && !/^\s/.test(it.s) ? ' ' : ''); }
+          txt += it.s; end = it.x + it.w;
+        }
+        return txt.replace(/\s+/g, ' ').replace(/\s*\|\s*(\|\s*)+/g, ' | ').trim(); };
       const links = anns.filter(a => r.y >= a.y1 - 3 && r.y <= a.y2 + 3).sort((a, b) => a.x - b.x).map(a => a.url);
-      out.push({t: txt.replace(/\s+/g, ' ').trim(), links});
+      out.push({t: join(14), tt: join(7), links});
     }
   }
   return out;
@@ -1769,7 +1786,7 @@ VIEWS.planEdit = async () => {
       return `<div class="small ${ok === xs.length ? 'muted' : ''}" style="margin:0 2px 12px">${ok} de ${xs.length} ejercicios con vídeo${ok < xs.length ? '. Los que no tienen vídeo están marcados: pega el enlace y se guardará en tu biblioteca.' : '.'}</div>`; })()}
     <div class="stack">
       <label class="f">${S.p.tpl ? 'Nombre de la plantilla' : 'Nombre del plan'}<input class="in" data-path="name" value="${esc(p.name)}"></label>
-      <label class="f">Indicaciones generales<textarea class="in" data-path="notes" placeholder="Por ejemplo: 3 días por semana, deja 1-2 repeticiones en reserva">${esc(p.notes)}</textarea></label>
+      ${richNotesField(p)}
       ${S.p.tpl ? '' : `<label class="check"><input type="checkbox" data-path="active" ${p.active ? 'checked' : ''}><span>Plan activo (es el que verá el cliente)</span></label>`}
     </div>
     ${tpls.length ? `<div class="card stack" style="margin-top:12px"><b class="small">Añadir desde tus plantillas</b>
@@ -1818,6 +1835,85 @@ VIEWS.planEdit = async () => {
     </div>`, {backBtn: true, sub: S.p.tpl ? 'Plantilla de entreno' : 'Plan de entrenamiento'});
 };
 VIEWS.planEdit.mount = bindDraft;
+/* ---------- Indicaciones generales con tablas ----------
+   Se guardan como texto: "## Título", "- punto", filas de tabla "| a | b |" (la primera es la cabecera) y párrafos.
+   Al pegar desde Word o Pages las tablas se convierten solas; el cliente las ve como tablas. */
+const cellTxt = s => String(s || '').replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
+function notesHTML(text){
+  const lines = String(text || '').replace(/\r/g, '').split('\n'), out = []; let tbl = null, ul = null, para = [];
+  const flushP = () => { if (para.length){ out.push(`<p>${para.map(esc).join('<br>')}</p>`); para = []; } };
+  const flushT = () => { if (tbl){ const w = Math.max(...tbl.map(r => r.length));
+      out.push(`<div class="ntbl-wrap"><table class="ntbl">${tbl.map((r, i) => `<tr>${Array.from({length: w}, (_, j) => { const c = esc(r[j] || ''); return i === 0 && tbl.length > 1 ? `<th>${c}</th>` : `<td>${c}</td>`; }).join('')}</tr>`).join('')}</table></div>`); tbl = null; } };
+  const flushU = () => { if (ul){ out.push(`<ul>${ul.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`); ul = null; } };
+  const flush = () => { flushP(); flushT(); flushU(); };
+  for (const raw of lines){
+    const l = raw.trim();
+    if (!l){ flush(); continue; }
+    if (/^\|/.test(l)){ flushP(); flushU(); if (/^\|[\s:|-]+\|?$/.test(l)) continue;
+      (tbl = tbl || []).push(l.replace(/^\||\|$/g, '').split('|').map(c => c.trim())); continue; }
+    flushT();
+    const h = l.match(/^#{1,3}\s+(.+)$/); if (h){ flush(); out.push(`<h4>${esc(h[1])}</h4>`); continue; }
+    const b = l.match(/^[-•●]\s+(.+)$/); if (b){ flushP(); (ul = ul || []).push(b[1]); continue; }
+    flushU(); para.push(l);
+  }
+  flush();
+  return `<div class="rnotes">${out.join('')}</div>`;
+}
+// HTML pegado (Word, Pages, Google Docs, una web) -> texto de indicaciones
+function htmlToNotes(html){
+  const doc = new DOMParser().parseFromString(html, 'text/html'), out = [];
+  const BLOCK = /^(P|DIV|H[1-6]|LI|UL|OL|TABLE|TR|TD|TH|BLOCKQUOTE|SECTION|ARTICLE)$/;
+  const walk = node => {
+    for (const el of node.children){
+      const tg = el.tagName;
+      if (tg === 'STYLE' || tg === 'SCRIPT' || tg === 'META' || tg === 'TITLE') continue;
+      if (tg === 'TABLE'){
+        const rows = [...el.rows].map(r => [...r.cells].map(c => cellTxt(c.innerText || c.textContent))).filter(r => r.some(Boolean));
+        if (rows.length){ if (out.length && out.at(-1) !== '') out.push(''); rows.forEach(r => out.push(`| ${r.join(' | ')} |`)); out.push(''); }
+        continue;
+      }
+      if (/^H[1-6]$/.test(tg)){ const t = cellTxt(el.textContent); if (t){ if (out.length && out.at(-1) !== '') out.push(''); out.push('## ' + t); } continue; }
+      if (tg === 'LI'){ const t = cellTxt(el.textContent); if (t) out.push('- ' + t); continue; }
+      // Párrafo corto todo en negrita (como un título de Word): pasa a título
+      const bt = cellTxt(el.textContent), bold = [...el.querySelectorAll('b,strong')].map(x => x.textContent).join('');
+      if (bt && bt.length <= 60 && cellTxt(bold) === bt && !/[.:]$/.test(bt)){ if (out.length && out.at(-1) !== '') out.push(''); out.push('## ' + bt); continue; }
+      if ([...el.children].some(c => BLOCK.test(c.tagName))){ walk(el); continue; }
+      const t = (el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim();
+      if (t) out.push(...t.split(/\n+/).map(x => x.trim()).filter(Boolean).map(x => /^[•●▪◦·]\s*/.test(x) ? '- ' + x.replace(/^[•●▪◦·]\s*/, '') : x));
+    }
+  };
+  walk(doc.body);
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+// Texto plano con tabuladores (tablas copiadas de Pages o Excel) -> filas de tabla
+const tabsToNotes = t => String(t || '').replace(/\r/g, '').split('\n').map(l => l.includes('\t') ? `| ${l.split('\t').map(cellTxt).join(' | ')} |` : l).join('\n');
+document.addEventListener('paste', e => {
+  const ta = e.target; if (!ta || !ta.matches || !ta.matches('textarea[data-rich]')) return;
+  const html = e.clipboardData && e.clipboardData.getData('text/html'), plain = e.clipboardData && e.clipboardData.getData('text/plain');
+  let txt = '';
+  if (html && /<table|<h[1-6]|<li/i.test(html)) txt = htmlToNotes(html);
+  else if (plain && /\t/.test(plain)) txt = tabsToNotes(plain);
+  if (!txt) return;
+  e.preventDefault();
+  const pre = ta.value.slice(0, ta.selectionStart), sep = !pre.trim() || /\n[ \t]*\n[ \t]*$/.test(pre) ? '' : /\n[ \t]*$/.test(pre) ? '\n' : '\n\n';
+  ta.setRangeText(sep + txt + '\n', ta.selectionStart, ta.selectionEnd, 'end');
+  ta.dispatchEvent(new Event('input', {bubbles: true}));
+  toast(/\|/.test(txt) ? 'Tabla pegada. Abajo ves cómo la verá el cliente.' : 'Texto pegado');
+});
+document.addEventListener('input', e => {
+  const ta = e.target; if (!ta || !ta.matches || !ta.matches('textarea[data-rich]')) return;
+  const pv = ta.parentElement.parentElement.querySelector('[data-notesprev]'); if (pv) pv.innerHTML = ta.value.trim() ? notesHTML(ta.value) : '';
+});
+// Indicaciones guardadas para reutilizar (ajuste train_notes_lib, solo el coach)
+const notesLib = () => { try { return JSON.parse((S.settings || {}).train_notes_lib || '[]') || []; } catch(e){ return []; } };
+function richNotesField(p){
+  return `<div class="stack" style="gap:6px">
+    <label class="f">Indicaciones generales<textarea class="in" data-path="notes" data-rich rows="6" placeholder="Por ejemplo: 3 días por semana, deja 1-2 repeticiones en reserva. Puedes pegar tablas de Word o Pages.">${esc(p.notes)}</textarea></label>
+    <p class="tiny muted" style="margin:0">Pega tablas copiadas de Word o Pages y se convierten solas. Escribe ## delante de un título y - delante de cada punto.</p>
+    <div class="row" style="gap:14px;flex-wrap:wrap"><button class="lnk" type="button" data-act="notesLibPick">Insertar indicaciones guardadas${notesLib().length ? ` (${notesLib().length})` : ''}</button><button class="lnk" type="button" data-act="notesLibSave">Guardar para reutilizar</button></div>
+    <div class="notes-prev" data-notesprev>${(p.notes || '').trim() ? notesHTML(p.notes) : ''}</div>
+  </div>`;
+}
 function bindDraft(){
   document.querySelectorAll('[data-path]').forEach(el => {
     const ev = el.type === 'checkbox' ? 'change' : 'input';
@@ -2525,7 +2621,7 @@ VIEWS.train = async () => {
       <div class="stat"><small>Total</small><b>${logs.length}</b><i class="muted">entrenos</i></div>
     </div>
     <div class="sec-title">${esc(plan.name)}</div>
-    ${plan.notes ? `<div class="card cream small prose" style="margin-bottom:10px">${esc(plan.notes)}</div>` : ''}
+    ${plan.notes ? `<div class="card cream small" style="margin-bottom:10px">${notesHTML(plan.notes)}</div>` : ''}
     <div class="list">${plan.days.map((d, i) => {
       const last = logs.find(l => l.plan_id === plan.id && l.day_name === d.name);
       return `<div class="card dcard ${i === nextIdx ? 'next' : ''}">
@@ -3965,6 +4061,40 @@ const ACT = {
   avatarPick(){ document.querySelector('[data-avatar]')?.click(); },
   async avatarDel(){ if (!(await confirmBox('Quitar foto de perfil', 'Volverán a salir tus iniciales.', 'Quitar'))) return;
     try { S.me = await api.setAvatar(null) || S.me; toast('Foto quitada'); render(); } catch(e){ toast(e.message); } },
+  async notesLibSave(){
+    const ta = document.querySelector('textarea[data-rich]'); const text = (ta && ta.value || '').trim();
+    if (!text) return toast('Escribe o pega primero las indicaciones');
+    modal(`<h2>Guardar indicaciones</h2><p class="small muted">Las tendrás a mano para insertarlas en cualquier plan o plantilla.</p>
+      <label class="f" style="margin-top:10px">Nombre<input class="in" id="nlName" maxlength="60" placeholder="Por ejemplo: Progresión RIR 4 semanas"></label>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn" data-x="ok">Guardar</button></div>`, (m, close) => {
+      m.querySelector('[data-x=no]').onclick = close;
+      m.querySelector('[data-x=ok]').onclick = async () => {
+        const name = m.querySelector('#nlName').value.trim() || text.split('\n')[0].replace(/^[#|\s-]+/, '').slice(0, 50) || 'Indicaciones';
+        try { await refreshSettings(); const all = notesLib(); const i = all.findIndex(x => x.name === name); const it = {id: i >= 0 ? all[i].id : uid(), name, text};
+          if (i >= 0) all[i] = it; else all.push(it); await api.saveSetting('train_notes_lib', JSON.stringify(all)); await refreshSettings(); close(); toast(`Guardadas como "${name}"`); render(); }
+        catch(e){ toast(e.message); }
+      };
+    });
+  },
+  async notesLibPick(){
+    await refreshSettings(); const all = notesLib();
+    if (!all.length) return toast('Todavía no tienes indicaciones guardadas. Escribe unas y dale a "Guardar para reutilizar".', 4500);
+    modal(`<h2>Indicaciones guardadas</h2><p class="small muted">Se añaden al final de las indicaciones del plan.</p>
+      <div class="list" style="margin-top:10px">${all.map(x => `<div class="card"><div class="row between" style="gap:8px"><b>${esc(x.name)}</b>
+        <span class="row" style="gap:6px"><button class="btn sm" data-nl="${esc(x.id)}">Insertar</button><button class="mini bad" data-nldel="${esc(x.id)}" aria-label="Borrar">${icon('trash')}</button></span></div>
+        <div class="tiny" style="margin-top:6px;max-height:140px;overflow:hidden">${notesHTML(x.text)}</div></div>`).join('')}</div>
+      <button class="btn light block" style="margin-top:12px" data-x="no">Cerrar</button>`, (m, close) => {
+      m.querySelector('[data-x=no]').onclick = close;
+      m.addEventListener('click', async e => {
+        const a = e.target.closest('[data-nl]'), d = e.target.closest('[data-nldel]');
+        if (a){ const x = all.find(y => y.id === a.dataset.nl); const ta = document.querySelector('textarea[data-rich]'); if (!x || !ta) return;
+          ta.value = (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + x.text; ta.dispatchEvent(new Event('input', {bubbles: true})); close(); toast(`"${x.name}" insertadas`); }
+        if (d){ const x = all.find(y => y.id === d.dataset.nldel); if (!x) return; close();
+          if (!(await confirmBox('Borrar indicaciones guardadas', `Se borrará "${x.name}". Los planes que ya las tienen no cambian.`, 'Borrar', true))) return;
+          await api.saveSetting('train_notes_lib', JSON.stringify(notesLib().filter(y => y.id !== x.id))); await refreshSettings(); toast('Borradas'); render(); }
+      });
+    });
+  },
   optSwap(el){
     const mi = +el.dataset.m, oi = +el.dataset.o, m = S.draft?.meals?.[mi]; if (!m) return;
     if (!Array.isArray(m._opts)) m._opts = [...(m.options || [])];
@@ -4115,7 +4245,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 52;
+const APP_VERSION = 53;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
