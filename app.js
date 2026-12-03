@@ -267,7 +267,15 @@ function SupabaseAPI(){
       return {logs, mets};
     },
     async profile(id){ return ok(await sb.from('profiles').select('*').eq('id', id).single()); },
-    async settings(){ const r = ok(await sb.from('app_settings').select('key,value')); return Object.fromEntries(r.map(x => [x.key, x.value])); },
+    // Los clientes solo leen los ajustes generales; de los mapas por cliente (programa, servicio, plazos…) les llega su parte con my_settings()
+    async settings(){
+      const r = ok(await sb.from('app_settings').select('key,value')); const st = Object.fromEntries(r.map(x => [x.key, x.value]));
+      if (S.me && S.me.role !== 'coach'){
+        let mine = null; try { ({data: mine} = await sb.rpc('my_settings')); } catch(e){}
+        if (mine && typeof mine === 'object') for (const [k, v] of Object.entries(mine)) if (v != null && st[k] == null) st[k] = JSON.stringify({[S.me.id]: v});
+      }
+      return st;
+    },
     async saveSetting(key, value){ return ok(await sb.from('app_settings').upsert({key, value, updated_at: new Date().toISOString()})); },
     async updateProfile(id, patch, asCoach){ return ok(await sb.from('profiles').update(pick(patch, asCoach ? PROFILE_FIELDS_COACH : PROFILE_FIELDS_CLIENT)).eq('id', id).select().single()); },
     plans: cid => list('workout_plans', cid),
@@ -4019,7 +4027,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 49;
+const APP_VERSION = 50;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
