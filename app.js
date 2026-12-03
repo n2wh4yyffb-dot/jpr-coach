@@ -324,6 +324,7 @@ function SupabaseAPI(){
     async pushDelete(endpoint){ return ok(await sb.from('push_subs').delete().eq('endpoint', endpoint)); },
     async pushCount(cid){ const {count, error} = await sb.from('push_subs').select('id', {count: 'exact', head: true}).eq('user_id', cid); if (error) throw error; return count || 0; },
     lastReminder: cid => sb.from('health_reminders').select('*').eq('client_id', cid).order('day', {ascending: false}).limit(1).maybeSingle().then(ok),
+    async nudgeNow(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {nudge_now: true}}); if (error) throw new Error('No se han podido enviar los avisos'); return data; },
     async pushTest(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {test: true}}); if (error) throw new Error('No se ha podido enviar el aviso de prueba'); return data; },
     // Salud del iPhone
     // Opción elegida en cada comida (una fila por cliente y día)
@@ -455,6 +456,7 @@ function DemoAPI(){
     pushCount: cid => wait(cid === 'demo-ana' ? 1 : 0),
     lastReminder: cid => wait(cid === 'demo-ana' ? {day: isoDaysAgo(1), steps: 7420, goal: 10000, sent: 1} : null),
     async pushTest(){ return wait({ok: true}); },
+    async nudgeNow(){ return wait({ok: true, nudge: {results: []}}); },
     mealPicks: (cid, n = 14) => wait((db.meal_picks || []).filter(x => x.client_id === cid && x.day >= isoDaysAgo(n)).sort((a, b) => b.day.localeCompare(a.day))),
     async mealPickSave(cid, day, picks, nutId){ db.meal_picks = (db.meal_picks || []).filter(x => !(x.client_id === cid && x.day === day)); db.meal_picks.push({client_id: cid, day, picks, nutrition_id: nutId || null, updated_at: now()}); save(); return wait(true); },
     healthLink: cid => wait(db.health_links.find(x => x.client_id === cid) || null),
@@ -1078,7 +1080,43 @@ async function maybeWelcome(){
   });
 }
 
-VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await welcomeText(true); await refreshSettings(); return shell('Perfil', `
+/* ---------- Aviso automático para conectar Salud ----------
+   Ajustes: health_nudge (on/off), health_nudge_every (días), health_nudge_hour, health_nudge_text, health_nudge_skip {cid: true}.
+   health_nudge_log {cid: {last, n}} lo escribe la función steps-reminder, que es la que envía el mensaje y el aviso al móvil. */
+const NUDGE_TEXT = 'Hola {nombre}, para ajustar mejor tu plan me ayuda mucho ver tus pasos, tu sueño y tus pulsaciones. Puedes compartirlos conmigo desde la app: entra en Perfil › Salud del iPhone y sigue los pasos. Son 2 minutos. Si tienes Android o te atascas, escríbeme por aquí y lo vemos.';
+const NUDGE_MAX = 3;
+function setMapRead(key){ try { return JSON.parse((S.settings || {})[key] || '{}') || {}; } catch(e){ return {}; } }
+const nudgeCfg = () => { const st = S.settings || {}; return {on: st.health_nudge === 'on', every: +(st.health_nudge_every || 7), hour: String(st.health_nudge_hour || '12'), text: st.health_nudge_text || NUDGE_TEXT,
+  skip: setMapRead('health_nudge_skip'), log: setMapRead('health_nudge_log')}; };
+function nudgeHTML(cl, links){
+  const nc = nudgeCfg(), linked = new Set(links.map(l => l.client_id));
+  const pend = cl.filter(c => c.status === 'active' && !linked.has(c.id));
+  const done = pend.filter(c => !nc.skip[c.id] && (nc.log[c.id]?.n || 0) >= NUDGE_MAX).length;
+  return `<div class="sec-title">Aviso para conectar Salud</div>
+  <form class="card stack" id="fNudge">
+    <p class="small muted" style="margin:0">A los clientes activos que no tienen Salud conectada les llega este mensaje en Mensajes, como si lo escribieras tú, y un aviso al móvil. Se repite cada pocos días, como mucho ${NUDGE_MAX} veces, y deja de enviarse en cuanto lo conectan.</p>
+    <div class="grid2"><label class="f">Aviso automático<select class="in" name="on"><option value="on" ${nc.on ? 'selected' : ''}>Activado</option><option value="off" ${nc.on ? '' : 'selected'}>Desactivado</option></select></label>
+      <label class="f">Cada cuánto<select class="in" name="every">${[3, 7, 14].map(d => `<option value="${d}" ${nc.every === d ? 'selected' : ''}>Cada ${d} días</option>`).join('')}</select></label></div>
+    <label class="f">Hora del envío<select class="in" name="hour">${[9,10,11,12,13,17,18,19,20].map(h => `<option value="${h}" ${nc.hour === String(h) ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label>
+    <label class="f">Mensaje<textarea class="in" name="text" rows="6" maxlength="1000">${esc(nc.text)}</textarea></label>
+    <p class="tiny muted" style="margin:-4px 0 0">{nombre} se cambia por el nombre de cada cliente.</p>
+    <div class="small" style="font-weight:700">Sin Salud conectada (${pend.length})</div>
+    ${pend.length ? `<div class="list">${pend.map(c => { const lg = nc.log[c.id];
+      return `<label class="row between nudge-r"><span><b>${esc(c.full_name || c.email)}</b><br><span class="tiny muted">${lg ? `Avisado ${lg.n === 1 ? '1 vez' : `${lg.n} veces`}, el último el ${esc(fmtDate(lg.last, {day: 'numeric', month: 'short'}))}${lg.n >= NUDGE_MAX ? '. Ya no se le envía más' : ''}` : 'Todavía no se le ha avisado'}</span></span>
+        <span class="row" style="gap:6px"><input type="checkbox" name="sk_${esc(c.id)}" ${nc.skip[c.id] ? 'checked' : ''}><span class="tiny">No enviarle</span></span></label>`; }).join('')}</div>` : '<p class="small muted" style="margin:0">Todos tus clientes activos tienen Salud conectada.</p>'}
+    <p class="tiny muted" style="margin:-4px 0 0">Marca "No enviarle" a quien tenga Android, porque Salud del iPhone no le sirve.${done ? ` ${done === 1 ? '1 cliente ya ha recibido' : `${done} clientes ya han recibido`} los ${NUDGE_MAX} avisos.` : ''}</p>
+    <div class="grid2"><button class="btn light" type="button" data-act="nudgeNow">Enviar ahora</button><button class="btn" type="submit">${icon('check')} Guardar</button></div>
+  </form>`;
+}
+async function nudgeSave(fn){
+  const skip = {}; fn.querySelectorAll('input[name^=sk_]').forEach(x => { if (x.checked) skip[x.name.slice(3)] = true; });
+  await api.saveSetting('health_nudge', fn.on.value); await api.saveSetting('health_nudge_every', fn.every.value); await api.saveSetting('health_nudge_hour', fn.hour.value);
+  await api.saveSetting('health_nudge_text', fn.text.value.trim() || NUDGE_TEXT); await api.saveSetting('health_nudge_skip', JSON.stringify(skip));
+  await refreshSettings();
+}
+VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await welcomeText(true); await refreshSettings();
+  const [ncl, nhov] = await Promise.all([api.clients().catch(() => []), api.healthOverview().catch(() => ({links: []}))]);
+  return shell('Perfil', `
   <div class="card item"><div class="avatar lg">${esc(initials(S.me.full_name))}</div><div><h2>${esc(S.me.full_name)}</h2><div class="muted small">${esc(S.me.email || '')}</div><span class="badge navy">Coach</span></div></div>
   <div class="sec-title">Tu biblioteca</div>
   <div class="card stack">
@@ -1120,6 +1158,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <p class="tiny muted" style="margin:-4px 0 0">Cada día a esa hora (hora de España), los clientes con Salud conectada que no lleguen a la meta reciben un aviso en el móvil, si han activado los avisos en su Perfil. Se cuenta con los pasos del último envío del atajo.</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
+  ${nudgeHTML(ncl, nhov.links || [])}
   <div class="sec-title">Mensaje de bienvenida</div>
   <form class="card stack" id="fWelcome">
     <label class="f">Cuándo sale<select class="in" name="mode">
@@ -1168,6 +1207,10 @@ VIEWS.coachProfile.mount = () => {
     if (!(g >= 1000 && g <= 50000)) return toast('Pon una meta entre 1.000 y 50.000 pasos');
     try { await api.saveSetting('steps_reminder', fs.on.value); await api.saveSetting('steps_goal', String(g)); await api.saveSetting('steps_hour', fs.hour.value); await refreshSettings(); toast('Aviso de pasos guardado'); } catch(err){ toast(err.message); }
   };
+  const fn = $('#fNudge');
+  if (fn) fn.onsubmit = async e => { e.preventDefault(); const b = fn.querySelector('[type=submit]'); b.disabled = true;
+    try { await nudgeSave(fn); toast(fn.on.value === 'on' ? `Aviso guardado. Se envía a las ${fn.hour.value}:00 a quien le toque.` : 'Aviso guardado (desactivado)', 3500); } catch(err){ toast(err.message); }
+    b.disabled = false; };
   const f = $('#fWelcome'); if (!f) return;
   f.onsubmit = async e => {
     e.preventDefault(); const b = f.querySelector('[type=submit]'); b.disabled = true;
@@ -3662,6 +3705,17 @@ const ACT = {
     try { const reg = await swReady(); const sub = await reg.pushManager.getSubscription(); if (sub){ await api.pushDelete(sub.endpoint).catch(() => {}); await sub.unsubscribe(); } toast('Avisos desactivados'); render(); }
     catch(err){ toast(err.message); }
   },
+  async nudgeNow(el){
+    const fn = $('#fNudge'); if (!fn) return;
+    const n = [...fn.querySelectorAll('input[name^=sk_]')].filter(x => !x.checked).length;
+    if (!n) return toast('No hay nadie a quien enviárselo');
+    if (!(await confirmBox('Enviar el aviso ahora', `Se guardan los cambios y el mensaje sale ya a quien no tenga Salud conectada, no esté marcado como "No enviarle" y no lo haya recibido hoy (como mucho ${NUDGE_MAX} veces en total).`, 'Enviar'))) return;
+    el.disabled = true;
+    try { await nudgeSave(fn); const r = await api.nudgeNow(); const sent = ((r && r.nudge && r.nudge.results) || []).filter(x => x.sent_msg).length;
+      toast(sent ? `Mensaje enviado a ${sent === 1 ? '1 cliente' : `${sent} clientes`}` : 'No había nadie pendiente de aviso', 3500); await refreshSettings(); render(); }
+    catch(err){ toast(err.message); }
+    el.disabled = false;
+  },
   async pushTest(el){ el.disabled = true; try { const r = await api.pushTest(); toast(r && r.sent ? 'Aviso enviado: te llegará en unos segundos' : 'No se ha podido enviar. Desactiva y vuelve a activar los avisos.', 4000); } catch(err){ toast(err.message); } el.disabled = false; },
 
   // Salud del iPhone
@@ -4061,7 +4115,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 51;
+const APP_VERSION = 52;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
