@@ -2782,9 +2782,9 @@ VIEWS.checkin = async () => {
 };
 VIEWS.checkin.mount = () => {
   bindDraft();
-  document.querySelectorAll('.upl input[type=file]').forEach(inp => inp.onchange = () => {
-    const f = inp.files[0]; if (!f) return; S.ckPhotos[inp.dataset.pose] = f;
-    const box = document.querySelector(`[data-prev="${inp.dataset.pose}"]`); box.style.backgroundImage = `url("${URL.createObjectURL(f)}")`; box.classList.add('has');
+  document.querySelectorAll('.upl input[type=file]').forEach(inp => inp.onchange = async () => {
+    const blob = await pickPhoto(inp, document.querySelector(`[data-prev="${inp.dataset.pose}"]`));
+    if (blob) S.ckPhotos[inp.dataset.pose] = blob;
   });
 };
 
@@ -3341,15 +3341,34 @@ const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 const curCid = () => S.me.role === 'coach' ? S.p.id : S.me.id;
 const fmtSize = b => !b ? '' : b >= 1e6 ? `${fmtNum(b / 1e6, 1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
 async function compressImage(file, max = 1280, q = .8){
+  if (!(file instanceof File) && file && file.type === 'image/jpeg' && file._ready) return file;   // ya preparada al elegirla
   let src;
   try { src = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
-  catch(e){ src = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('No se ha podido leer la foto. Prueba con otra.')); img.src = URL.createObjectURL(file); }); }
+  catch(e){
+    try { src = await createImageBitmap(file); }
+    catch(e2){ src = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.')); img.src = URL.createObjectURL(file); }); }
+  }
   const k = Math.min(1, max / Math.max(src.width, src.height));
   const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', q));
   if (!blob) throw new Error('No se ha podido preparar la foto');
+  blob._ready = true;
   return blob;
+}
+// Prepara la foto nada más elegirla: en Android la foto elegida puede dejar de poder leerse al cabo de unos minutos
+async function pickPhoto(inp, box){
+  const f = inp.files && inp.files[0]; if (!f) return null;
+  box.classList.add('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Preparando…');
+  try {
+    const blob = await compressImage(f);
+    box.style.backgroundImage = `url("${URL.createObjectURL(blob)}")`; box.classList.add('has');
+    return blob;
+  } catch(e){
+    box.classList.remove('has'); box.style.backgroundImage = '';
+    toast(e && /^No se ha podido/.test(e.message) ? e.message : `No se ha podido leer esa foto${e && e.message ? ` (${e.message})` : ''}. Prueba a hacerla con la cámara o elige otra.`, 6000);
+    return null;
+  } finally { box.classList.remove('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Toca aquí'); inp.value = ''; }
 }
 /* ---------- Foto de perfil ---------- */
 const AV = {};                                   // ruta -> {u: enlace firmado, exp}
@@ -3386,9 +3405,9 @@ function photoModal(cid){
     <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="phDate" value="${today()}"></label>
     <div class="grid3">${POS.map(p => `<label class="upl"><input type="file" accept="image/*" data-pose="${p}" hidden><span class="upl-box" data-prev="${p}">${icon('camera')}<b>${cap(p)}</b><small>Toca aquí</small></span></label>`).join('')}</div>
     <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok">Guardar</button></div>`, (m, close) => {
-    m.querySelectorAll('input[type=file]').forEach(inp => inp.onchange = () => {
-      const f = inp.files[0]; if (!f) return; chosen[inp.dataset.pose] = f;
-      const box = m.querySelector(`[data-prev="${inp.dataset.pose}"]`); box.style.backgroundImage = `url("${URL.createObjectURL(f)}")`; box.classList.add('has');
+    m.querySelectorAll('input[type=file]').forEach(inp => inp.onchange = async () => {
+      const blob = await pickPhoto(inp, m.querySelector(`[data-prev="${inp.dataset.pose}"]`));
+      if (blob) chosen[inp.dataset.pose] = blob;
     });
     m.querySelector('[data-x=no]').onclick = close;
     const ok = m.querySelector('[data-x=ok]');
@@ -3399,7 +3418,7 @@ function photoModal(cid){
         let i = 0;
         for (const [pose, f] of list){ ok.textContent = `Subiendo ${++i} de ${list.length}`; const blob = await compressImage(f); await api.uploadPhoto({id: uid(), client_id: cid, date, pose}, blob); }
         close(); toast('Fotos guardadas'); render();
-      } catch(e){ ok.disabled = false; ok.textContent = 'Guardar'; toast(isNetErr(e) ? 'Sin conexión. Las fotos necesitan internet.' : (e.message || 'Error al subir')); }
+      } catch(e){ ok.disabled = false; ok.textContent = 'Guardar'; toast(isNetErr(e) ? 'Sin conexión. Las fotos necesitan internet.' : `No se han podido subir las fotos: ${e.message || 'error desconocido'}`, 6000); }
     };
   });
 }
@@ -4174,19 +4193,19 @@ const ACT = {
     el.disabled = true; el.textContent = 'Enviando...';
     try {
       const r = await saveOrQueue('metric', m);
-      const photos = Object.entries(S.ckPhotos || {}); let up = 0, photoErr = false;
+      const photos = Object.entries(S.ckPhotos || {}); let up = 0, photoErr = '';
       for (const [pose, f] of photos){
         try { el.textContent = `Subiendo fotos ${up + 1} de ${photos.length}`; await api.uploadPhoto({id: uid(), client_id: d.client_id, date: d.date, pose}, await compressImage(f)); up++; }
-        catch(e){ photoErr = true; }
+        catch(e){ photoErr = isNetErr(e) ? 'sin conexión' : (e && e.message) || 'error desconocido'; }
       }
       const p = d._prev, dw = p && m.weight_kg != null ? m.weight_kg - num(p.weight_kg) : null;
       const line = (l, v, u, pv) => v == null ? null : `${l}: ${fmtNum(v)} ${u}${pv != null ? ` (${v - num(pv) === 0 ? '±0' : sign(v - num(pv))})` : ''}`;
       const body = ['Check-in',
         line('Peso', m.weight_kg, 'kg', p?.weight_kg), line('Cintura', m.waist_cm, 'cm', p?.waist_cm), line('Cadera', m.hip_cm, 'cm', p?.hip_cm),
         trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/5 · Sueño ${d.sleep}/5 · Estrés ${d.stress}/5 · Energía ${d.energy}/5`,
-        up ? `Fotos: ${up}` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
+        up ? `Fotos: ${up}` : null, photoErr ? `Fotos: no se han podido subir (${photoErr})` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
       await saveOrQueue('msg', {id: uid(), client_id: d.client_id, sender_id: S.me.id, body}).catch(() => {});
-      toast(photoErr ? 'Check-in enviado, pero alguna foto no se ha subido. Súbela luego en Progreso.' : r._pending ? 'Guardado en el móvil. Se enviará al volver la conexión.' : (dw != null && dw < 0 ? '¡Check-in enviado! Vas por buen camino' : '¡Check-in enviado!'), 4000);
+      toast(photoErr ? `Check-in enviado, pero alguna foto no se ha subido (${photoErr}). Súbela luego en Progreso.` : r._pending ? 'Guardado en el móvil. Se enviará al volver la conexión.' : (dw != null && dw < 0 ? '¡Check-in enviado! Vas por buen camino' : '¡Check-in enviado!'), 4000);
       S.ckPhotos = {}; S.stack = []; go('today', {}, false);
     } catch(e){ toast(e.message); el.disabled = false; el.textContent = 'Enviar check-in'; }
   },
@@ -4296,7 +4315,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 54;
+const APP_VERSION = 55;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
