@@ -29,9 +29,22 @@ const PLAN_RULES = [
   {re: /premium/, every: 4, photos: 4},
 ];
 const CK_ANCHOR = '2026-11-23'; // lunes de referencia para los check-ins cada 2 semanas que vienen del plan
-const planRule = name => name ? PLAN_RULES.find(r => r.re.test(normEx(name))) || null : null;
+/* Catálogo de programas: el coach lo edita en Perfil > Programas (ajuste program_catalog). Si un nombre está en el catálogo,
+   mandan sus reglas; si no, las de PLAN_RULES por palabra clave. */
+const PROG_DEFAULT = [
+  {name: 'Program Basic Nutrición', training: false, every: 2, photos: 4},
+  {name: 'Program Basic Nutrición Afiliados', training: false, every: 1, photos: 4},
+  {name: 'Program Premium', training: true, every: 4, photos: 4},
+  {name: 'Program Platinum', training: true, every: 1, photos: 2},
+  {name: 'Program Partner', training: true, every: 1, photos: 2},
+  {name: 'Program Pro', training: true, every: 1, photos: 2},
+];
+const progCatalog = () => { try { const v = JSON.parse((S.settings || {}).program_catalog || 'null'); if (Array.isArray(v) && v.length) return v; } catch(e){} return PROG_DEFAULT; };
+const planRule = name => { if (!name) return null; const n = normEx(name), c = progCatalog().find(x => normEx(x.name) === n);
+  if (c) return {every: +c.every || 1, photos: +c.photos || 2, training: c.training !== false && c.training !== 'false'};
+  return PLAN_RULES.find(r => r.re.test(n)) || null; };
 /* Programa de cada cliente (pestaña Programa de su ficha). Si no tiene, se usa el nombre de su plan de pago. */
-const PROGRAMS = ['Program Basic Nutrición', 'Program Premium', 'Program Platinum', 'Program Partner', 'Program Pro'];
+const progNames = () => progCatalog().map(x => x.name);
 const progAll = () => { try { return JSON.parse((S.settings || {}).client_program || '{}') || {}; } catch(e){ return {}; } };
 const progOf = (cid, planName) => progAll()[cid] || planName || '';
 const ruleText = name => { const r = planRule(name), every = r?.every || 1, ph = r?.photos || 2;
@@ -1217,6 +1230,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn light block" data-act="openNutTpl">${icon('food')} Plantillas de alimentación (${nutTplAll().length})</button>
     <button class="btn light block" data-act="openFoodLib">${icon('scale')} Tabla de alimentos (${FOODS_BASE.length + foodsMine().length})</button>
     <button class="btn light block" data-act="openVidLib">${icon('play', true)} Vídeos de ejercicios (${Object.keys(vidAll()).length})</button>
+    <button class="btn light block" data-act="progEdit">${icon('edit')} Programas (${progCatalog().length})</button>
   </div>
   <div class="sec-title">Cómo te pagan</div>
   <form class="card stack" id="fPayCfg">
@@ -1375,16 +1389,41 @@ function mealPicksCoachHTML(c, rows){
     </div>`).join('')}</div>`;
 }
 function programHTML(c, bill){
-  const cur = progAll()[c.id] || '', other = cur && !PROGRAMS.includes(cur);
+  const cur = progAll()[c.id] || '', other = cur && !progNames().includes(cur);
   return `<div class="card stack" id="progBox">
     <p class="small muted" style="margin:0">Elige el programa de ${esc(firstName(c.full_name) || 'este cliente')}. De él dependen el check-in, las fotos y si ve o no la parte de entrenamiento.</p>
-    ${PROGRAMS.map(p => `<label class="prog"><input type="radio" name="prog" value="${esc(p)}" ${cur === p ? 'checked' : ''}><div><b>${esc(p)}</b><div class="tiny muted">${esc(ruleText(p))}</div></div></label>`).join('')}
+    ${progNames().map(p => `<label class="prog"><input type="radio" name="prog" value="${esc(p)}" ${cur === p ? 'checked' : ''}><div><b>${esc(p)}</b><div class="tiny muted">${esc(ruleText(p))}</div></div></label>`).join('')}
     <label class="prog"><input type="radio" name="prog" value="__other" ${other ? 'checked' : ''}><div class="grow"><b>Otro</b><input class="in" name="other" placeholder="Nombre del programa" value="${esc(other ? cur : '')}" style="margin-top:6px"></div></label>
     ${!cur && bill?.plan_name ? `<p class="tiny muted" style="margin:0">Sin programa elegido, ahora se usa el nombre de su plan de pago: <b>${esc(bill.plan_name)}</b> (${esc(ruleText(bill.plan_name))}).</p>` : ''}
     <div class="grid2"><button class="btn light" data-act="progClear" ${cur ? '' : 'disabled'}>Quitar</button><button class="btn" data-act="progSave">${icon('check')} Guardar programa</button></div>
   </div>
+  <button class="btn ghost block" data-act="progEdit" style="margin-top:8px">${icon('edit')} Editar o añadir programas</button>
   <p class="tiny muted" style="margin:8px 2px 0">Si con este cliente quieres otra frecuencia de check-in o cambiar lo de solo nutrición, hazlo en su Ficha: lo que pongas allí manda sobre el programa.</p>`;
 }
+/* Editor del catálogo de programas (coach) */
+VIEWS.programs = async () => {
+  await refreshSettings();
+  if (!S.draft?._progs) S.draft = {_progs: true, list: progCatalog().map(x => ({name: x.name, training: x.training !== false && x.training !== 'false', every: String(x.every || 1), photos: String(x.photos || 2), _old: x.name}))};
+  const used = progAll(), count = n => n ? Object.values(used).filter(v => v === n).length : 0;
+  const sel = (path, val, opts) => `<select class="in" data-path="${path}">${opts.map(([v, l]) => `<option value="${v}" ${String(val) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  const wk = n => n === 1 ? 'Cada semana' : `Cada ${n} semanas`;
+  return shell('Programas', `
+    <p class="small muted" style="margin:0 2px 12px">De cada programa dependen el check-in, las fotos y si el cliente ve la parte de entrenamiento. Los cambios se aplican a todos los clientes que lo tengan.</p>
+    <div class="stack">${S.draft.list.map((x, i) => `<div class="card stack">
+      <label class="f">Nombre<input class="in" data-path="list.${i}.name" value="${esc(x.name)}" placeholder="Program ..." maxlength="60"></label>
+      <label class="f">Incluye${sel(`list.${i}.training`, x.training, [[false, 'Solo nutrición'], [true, 'Nutrición y entrenamiento']])}</label>
+      <div class="grid2">
+        <label class="f">Check-in${sel(`list.${i}.every`, x.every, [1, 2, 3, 4].map(n => [n, wk(n)]))}</label>
+        <label class="f">Fotos${sel(`list.${i}.photos`, x.photos, [1, 2, 3, 4, 6, 8].map(n => [n, wk(n)]))}</label>
+      </div>
+      <div class="row between"><span class="tiny muted">${count(x._old) ? `${count(x._old)} cliente${count(x._old) === 1 ? '' : 's'} con este programa` : 'Ningún cliente lo tiene'}</span>
+        <button class="btn ghost sm" data-act="progDel" data-i="${i}">${icon('trash')} Quitar</button></div>
+    </div>`).join('')}</div>
+    <button class="btn light block" data-act="progAdd" style="margin-top:12px">${icon('plus')} Añadir programa</button>
+    <button class="btn gold block" data-act="progCatSave" style="margin-top:10px">${icon('check')} Guardar programas</button>
+  `, {backBtn: true, sub: 'Tus programas'});
+};
+VIEWS.programs.mount = () => bindDraft();
 function lastCheckinHTML(c, mets){
   const ck = [...mets].reverse().find(isCheckin); if (!ck) return '';
   const prev = [...mets].reverse().find(m => m.date < ck.date && m.weight_kg != null);
@@ -4294,6 +4333,26 @@ const ACT = {
     else if (st._done) restTimer(restOf(t, S.draft.day_name), lastSet ? 'último de este ejercicio' : `antes de la serie ${+el.dataset.s + 2}`); else restTimer(0);
   },
   setAdd: (el, quiet) => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); if (quiet !== true) render(); },
+  progEdit: () => go('programs'),
+  progAdd: () => { S.draft.list.push({name: '', training: false, every: '1', photos: '4', _old: ''}); render(); },
+  progDel(el){ const x = S.draft.list[+el.dataset.i], n = x._old ? Object.values(progAll()).filter(v => v === x._old).length : 0;
+    if (n) return toast(`${n} cliente${n === 1 ? ' tiene' : 's tienen'} este programa. Cámbiales el programa antes de quitarlo.`, 4500);
+    S.draft.list.splice(+el.dataset.i, 1); render(); },
+  async progCatSave(el){
+    const list = S.draft.list.map(x => ({...x, name: String(x.name || '').replace(/\s+/g, ' ').trim()}));
+    if (list.some(x => !x.name)) return toast('Pon nombre a todos los programas');
+    if (new Set(list.map(x => normEx(x.name))).size !== list.length) return toast('Hay dos programas con el mismo nombre');
+    el.disabled = true;
+    try {
+      await refreshSettings();
+      const cat = list.map(x => ({name: x.name, training: x.training === true || x.training === 'true', every: +x.every || 1, photos: +x.photos || 2}));
+      await api.saveSetting('program_catalog', JSON.stringify(cat));
+      const ren = list.filter(x => x._old && x._old !== x.name), all = progAll(); let ch = false;
+      ren.forEach(x => Object.keys(all).forEach(k => { if (all[k] === x._old){ all[k] = x.name; ch = true; } }));
+      if (ch) await api.saveSetting('client_program', JSON.stringify(all));
+      await refreshSettings(); S.rules = {}; toast('Programas guardados'); S.draft = null; back();
+    } catch(e){ toast(e.message); el.disabled = false; }
+  },
   setDel: el => { S.draft.entries[el.dataset.e].sets.pop(); render(); },
   ssAdd: el => { el.dataset.es.split(',').forEach(i => ACT.setAdd({dataset: {e: i}}, true)); render(); },
   ssDel: el => { el.dataset.es.split(',').forEach(i => { const e = S.draft.entries[i]; if (e.sets.length > 1) e.sets.pop(); }); render(); },
