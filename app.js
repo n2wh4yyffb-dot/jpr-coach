@@ -906,6 +906,24 @@ function sessT0(cid, plan, day){
   if (!v || Date.now() - v > 5 * 3600e3){ v = Date.now(); try { localStorage.setItem(k, String(v)); } catch(e){} }
   return v;
 }
+/* Entreno a medias: se guarda en el móvil con cada dato que se apunta, para no perderlo si la app se cierra o se sale de la pantalla.
+   Se recupera al volver a ese día y se borra al guardar el entreno o al descartarlo. Dura 12 horas. */
+const sessKey = cid => `jpr-sess-${cid}`;
+function sessPersist(){
+  const d = S.draft; if (S.view !== 'session' || !d?.entries || d._edit) return;
+  try { localStorage.setItem(sessKey(d.client_id), JSON.stringify({...d, _dayIdx: S.p.dayIdx, _saved: Date.now()})); } catch(e){}
+}
+function sessStored(cid){
+  try { const d = JSON.parse(localStorage.getItem(sessKey(cid)) || 'null'); if (!d) return null;
+    if (Date.now() - (d._saved || 0) > 12 * 3600e3){ localStorage.removeItem(sessKey(cid)); return null; }
+    return d.entries.some(e => e.sets.some(st => st._done || st.kg || st.reps || st.rir)) ? d : null; } catch(e){ return null; }
+}
+const sessDrop = cid => { try { localStorage.removeItem(sessKey(cid)); } catch(e){} };
+const sessResumeHTML = cid => { const d = sessStored(cid); if (!d) return '';
+  const n = d.entries.reduce((a, e) => a + e.sets.filter(st => st._done).length, 0);
+  return `<div class="card ck due" style="margin-bottom:12px"><b>Tienes un entreno sin terminar</b>
+    <div class="small muted">${esc(d.day_name)} · ${n} serie${n === 1 ? '' : 's'} marcada${n === 1 ? '' : 's'}. Está guardado en tu móvil.</div>
+    <div class="grid2" style="margin-top:10px"><button class="btn light" data-act="sessDiscard">Descartar</button><button class="btn gold" data-act="startDay" data-d="${d._dayIdx ?? 0}">Continuar</button></div></div>`; };
 const durTxt = m => m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? `${m % 60} min` : ''}`.trim() : `${m} min`;
 /* Alarma del descanso. En iPhone el sonido solo se puede preparar en un toque del usuario:
    se desbloquea al marcar la serie y suena al acabar (3 pitidos cortos y uno largo). */
@@ -2791,7 +2809,7 @@ VIEWS.train = async () => {
   const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
   const nextIdx = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0;
   const n7 = logs.filter(l => daysAgo(l.date) < 7).length;
-  return shell('Entreno', `${hello}
+  return shell('Entreno', `${hello}${sessResumeHTML(S.me.id)}
     <div class="stats" style="grid-template-columns:1fr 1fr;margin-top:10px">
       <div class="stat"><small>Esta semana</small><b>${n7}</b><i class="muted">entrenos</i></div>
       <div class="stat"><small>Total</small><b>${logs.length}</b><i class="muted">entrenos</i></div>
@@ -2856,7 +2874,7 @@ VIEWS.today = async () => {
       ${tr ? `<div class="stat"><small>Entrenos esta semana</small><b>${n7}</b></div>` : ''}
     </div>
     <div class="sec-title">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
-    ${tr ? `<div class="sec-title">Entreno de hoy</div>${trainCard}` : ''}
+    ${tr ? `<div class="sec-title">Entreno de hoy</div>${tr ? sessResumeHTML(S.me.id) : ''}${trainCard}` : ''}
     ${tr && plan ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
     ${steps ? `<div class="sec-title">Actividad</div>${steps}` : ''}
   `, {tabs: clientTabs('today'), sub: CFG.BRAND});
@@ -2915,6 +2933,19 @@ VIEWS.checkin.mount = () => {
 
 /* ---------- Sesión de entreno (cliente) ---------- */
 VIEWS.session = async () => {
+  if (!S.draft && S.p.edit){
+    // Corregir un entreno ya guardado: mismas filas, con lo que se apuntó
+    const l = S.cache.logsById?.[S.p.edit]; if (!l){ back(); return ''; }
+    let days = []; try { if (S.me.role !== 'coach') days = (await myData()).plan?.days || []; } catch(e){}
+    const day = days.find(d => d.name === l.day_name) || {};
+    S.draft = {_edit: true, _dur: l.duration_min ?? null, id: l.id, client_id: l.client_id, plan_id: l.plan_id, day_name: l.day_name, _dayNotes: '', _t0: null, date: l.date, rpe: l.rpe ?? null, notes: l.notes || '',
+      entries: (l.entries || []).map(e => ({exercise: e.exercise, _target: (day.exercises || []).find(x => x.name === e.exercise) || {}, _last: null,
+        sets: (e.sets || []).map((st, i) => ({reps: st.reps ?? '', kg: String(st.kg ?? '').replace('.', ','), rir: st.rir ?? '', note: st.note || '', drops: st.drops, _ph: {}, _prev: null, _i: i, _done: true}))}))};
+  }
+  if (!S.draft){
+    const saved = sessStored(S.me.id);
+    if (saved && saved._dayIdx === S.p.dayIdx){ S.draft = saved; toast('Has vuelto a tu entreno: está todo lo que apuntaste', 3000); }
+  }
   if (!S.draft){
     await refreshSettings();
     const {plan, logs} = await myData();
@@ -2958,6 +2989,7 @@ VIEWS.session = async () => {
       <div class="exs-foot row between"><button class="btn ghost sm" data-act="ssAdd" data-es="${g.join(',')}">${icon('plus')} Ronda</button>${rounds > 1 ? `<button class="btn ghost sm" data-act="ssDel" data-es="${g.join(',')}">Quitar ronda</button>` : ''}</div>
     </div>`; };
   return shell(s.day_name, `
+    ${s._edit ? `<div class="card cream small" style="margin-bottom:10px"><b>Corrigiendo un entreno guardado.</b> Cambia los kg, repeticiones o RIR que estén mal y pulsa <b>Guardar cambios</b>.</div>` : ''}
     ${s._taper ? taperCardHTML(s._taper, null, {food: false}) : ''}
     ${dayNotes ? `<div class="card cream small" style="margin-bottom:10px">${esc(dayNotes).replace(/\n/g, '<br>')}</div>` : ''}
     <label class="f" style="margin-bottom:10px">Fecha<input class="in" type="date" data-path="date" value="${esc(s.date)}"></label>
@@ -2996,11 +3028,12 @@ VIEWS.session = async () => {
         <div class="scale">${[5,6,7,8,9,10].map(v => `<button class="${s.rpe === v ? 'on' : ''}" data-act="rpe" data-v="${v}">${v}</button>`).join('')}</div></div>
       <label class="f">Notas o molestias<textarea class="in" data-path="notes" placeholder="Cómo te has sentido, alguna molestia...">${esc(s.notes)}</textarea></label>
     </div>
-    <button class="btn gold block" style="margin-top:14px" data-act="sessionSave">${icon('check')} Guardar entreno</button>
-    <p class="tiny muted center">Marca cada serie con el check al terminarla: se rellena con lo que aparece en gris si no lo has cambiado y empieza a contar el descanso. RIR: repeticiones que te quedaban en reserva.</p>`, {backBtn: true, sub: 'Entreno de hoy', right: s._t0 ? `<div class="sesst" title="Tiempo de sesión"><small>Sesión</small><b id="sessClock">${hms(Math.floor((Date.now() - s._t0) / 1000))}</b></div>` : ''});
+    <button class="btn gold block" style="margin-top:14px" data-act="sessionSave">${icon('check')} ${s._edit ? 'Guardar cambios' : 'Guardar entreno'}</button>
+    <p class="tiny muted center">Marca cada serie con el check al terminarla: se rellena con lo que aparece en gris si no lo has cambiado y empieza a contar el descanso. RIR: repeticiones que te quedaban en reserva.</p>`, {backBtn: true, sub: s._edit ? 'Corregir entreno' : 'Entreno de hoy', right: s._t0 ? `<div class="sesst" title="Tiempo de sesión"><small>Sesión</small><b id="sessClock">${hms(Math.floor((Date.now() - s._t0) / 1000))}</b></div>` : ''});
 };
 VIEWS.session.mount = () => {
-  bindDraft();
+  bindDraft(); sessPersist();
+  document.querySelectorAll('[data-path]').forEach(el => el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', sessPersist));
   clearInterval(sessT);
   sessT = setInterval(() => { const el = document.getElementById('sessClock');
     if (S.view !== 'session' || !el || !S.draft?._t0){ if (S.view !== 'session') clearInterval(sessT); return; }
@@ -3223,12 +3256,14 @@ function mountProgress(){
 }
 function logsListHTML(logs, canDelete = false){
   if (!logs.length) return empty('Sin entrenos registrados', 'Aparecerán aquí en cuanto se guarde el primero.');
+  S.cache.logsById = {...(S.cache.logsById || {}), ...Object.fromEntries(logs.map(l => [l.id, l]))};
   return `<div class="list">${logs.map(l => `
     <details class="card"><summary class="row between" style="cursor:pointer;list-style:none">
       <div class="grow"><b>${esc(l.day_name || 'Entreno')}</b>${l._pending ? ' <span class="badge warn">pendiente</span>' : ''}<div class="small muted">${fmtDate(l.date, {weekday:'short', day:'numeric', month:'short'})}${l.rpe ? `, RPE ${esc(l.rpe)}` : ''}${l.duration_min ? `, ${durTxt(l.duration_min)}` : ''}, ${fmtNum(volume(l) / 1000, 1)} t</div></div><span class="chev">›</span></summary>
       <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}`).join(', ')}</div>`).join('')}
       ${l.notes ? `<div class="card cream" style="margin-top:8px;padding:10px">${esc(l.notes)}</div>` : ''}
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="logSummary" data-id="${esc(l.id)}" data-cid="${esc(curCid())}">${icon('chart')} Ver resumen</button>
+ ${!l._pending ? `<button class="btn sm light" data-act="logEdit" data-id="${esc(l.id)}">${icon('edit')} Corregir</button>` : ''}
       ${canDelete && !l._pending ? `<button class="btn sm danger" data-act="delLog" data-id="${esc(l.id)}">${icon('trash')} Borrar entreno</button>` : ''}</div></div>
     </details>`).join('')}</div>`;
 }
@@ -3296,6 +3331,7 @@ VIEWS.logSummary = async () => {
   const d = coach ? await loadClient(cid) : {...await myData(), c: S.me};
   const {logs, mets, c} = d;
   const i = logs.findIndex(l => l.id === S.p.id), log = logs[i];
+  if (log) S.cache.logsById = {...(S.cache.logsById || {}), [log.id]: log};
   if (!log) return shell('Resumen', empty('No encuentro este entreno', 'Puede que se haya borrado.'), {backBtn: true});
   const older = logs.slice(i + 1);
   const prevSame = older.find(l => l.day_name === log.day_name);
@@ -3330,6 +3366,7 @@ VIEWS.logSummary = async () => {
     ${log.notes ? `<div class="card cream" style="margin-top:10px;padding:10px 12px">${esc(log.notes)}</div>` : ''}
     <div class="sec-title">Ejercicio a ejercicio</div>
     <div class="card flush">${exRows}</div>
+    ${log._pending ? '' : `<button class="btn light sm" style="margin-top:8px" data-act="logEdit" data-id="${esc(log.id)}">${icon('edit')} ¿Algún dato mal? Corregir entreno</button>`}
     <div class="sec-title">${coach ? 'Su cuerpo' : 'Tu cuerpo'}: inicio y ahora</div>
     ${bodyTableHTML(mets, c) || `<div class="card"><p class="muted small center" style="margin:0">Todavía no hay medidas registradas.</p></div>`}
     ${!coach && !metsThisWeek ? `<button class="btn gold block" style="margin-top:12px" data-act="metricNew">${icon('scale')} Registrar medidas de esta semana</button>` : ''}
@@ -3511,6 +3548,7 @@ function onNewMessage(m){
   toast(S.me.role === 'coach' ? 'Nuevo mensaje de un cliente' : `Nuevo mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`);
 }
 let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') sessPersist(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden'){ hiddenAt = Date.now(); return; }
   // En el iPhone la app suele quedarse abierta en segundo plano: si vuelves tras 20 min, cuenta como abrirla
@@ -4242,7 +4280,7 @@ const ACT = {
   startDay: el => go('session', {dayIdx: +el.dataset.d}),
   setDone: el => {
     const st = S.draft.entries[el.dataset.e].sets[el.dataset.s];
-    st._done = !st._done;
+    st._done = !st._done; setTimeout(sessPersist, 0);
     const t = S.draft.entries[el.dataset.e]._target || {}, ph = phOf(t, st, +el.dataset.s);
     if (st._done){ if (!st.kg) st.kg = ph.kg; if (!st.reps) st.reps = ph.reps; if ((st.rir ?? '') === '' && ph.rir) st.rir = String(parseInt(ph.rir) || ph.rir); }
     const row = el.closest('.set'); row.classList.toggle('done', st._done);
@@ -4259,15 +4297,21 @@ const ACT = {
   setDel: el => { S.draft.entries[el.dataset.e].sets.pop(); render(); },
   ssAdd: el => { el.dataset.es.split(',').forEach(i => ACT.setAdd({dataset: {e: i}}, true)); render(); },
   ssDel: el => { el.dataset.es.split(',').forEach(i => { const e = S.draft.entries[i]; if (e.sets.length > 1) e.sets.pop(); }); render(); },
-  rpe: el => { S.draft.rpe = +el.dataset.v; document.querySelectorAll('[data-act=rpe]').forEach(b => b.classList.toggle('on', b === el)); },
+  rpe: el => { S.draft.rpe = +el.dataset.v; document.querySelectorAll('[data-act=rpe]').forEach(b => b.classList.toggle('on', b === el)); sessPersist(); },
+  async sessDiscard(){ const d = sessStored(S.me.id); if (!d) return render();
+    if (!(await confirmBox('Descartar entreno', 'Se borrará lo que apuntaste en este entreno sin terminar.', 'Descartar', true))) return;
+    sessDrop(S.me.id); try { localStorage.removeItem(t0Key(d.client_id, d.plan_id, d.day_name)); } catch(e){} toast('Entreno descartado'); render(); },
+  logEdit: el => go('session', {edit: el.dataset.id}),
   async sessionSave(el){
     const s = S.draft;
     const entries = s.entries.map(e => ({exercise: e.exercise, sets: e.sets.map((st, si) => { const ph = phOf(e._target || {}, st, si); const o = {kg: String(st.kg || ph.kg || '').replace(',', '.'), reps: String(st.reps || ph.reps || '')}; if (String(st.rir ?? '').trim() !== '') o.rir = String(st.rir).trim(); if (String(st.note || '').trim()) o.note = String(st.note).trim(); const dr = dropsOf(st); if (dr.length) o.drops = dr; return o; }).filter(st => st.kg || st.reps)})).filter(e => e.sets.length);
     if (!entries.length) return toast('Apunta al menos una serie');
     el.disabled = true;
     try {
-      const dur = s._t0 ? Math.max(1, Math.round((Date.now() - s._t0) / 60000)) : null;
+      const dur = s._edit ? s._dur : s._t0 ? Math.max(1, Math.round((Date.now() - s._t0) / 60000)) : null;
       const r = await saveOrQueue('log', {id: s.id, client_id: s.client_id, plan_id: s.plan_id, day_name: s.day_name, date: s.date, entries, rpe: s.rpe, notes: s.notes, duration_min: dur});
+      if (s._edit){ toast(r._pending ? 'Cambios guardados en el móvil. Se enviarán al volver la conexión.' : 'Entreno corregido', 3000); S.draft = null; back(); return; }
+      sessDrop(s.client_id);
       try { localStorage.removeItem(t0Key(s.client_id, s.plan_id, s.day_name)); } catch(e){} clearInterval(sessT);
       toast(r._pending ? 'Guardado en el móvil. Se enviará al volver la conexión.' : '¡Entreno guardado! Buen trabajo', 3000);
       S.stack = []; S.view = 'train'; S.p = {}; go('logSummary', {id: s.id});
