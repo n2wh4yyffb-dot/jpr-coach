@@ -1,5 +1,5 @@
 // Sube este número cada vez que actualices la app.
-const VERSION = 'jpr-v61';
+const VERSION = 'jpr-v62';
 const FILES = ['./', './index.html', './app.js', './config.js', './vendor/supabase.js', './manifest.webmanifest',
   './assets/logo-light.png', './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png',
   './fonts/archivo-latin-wdth-normal.woff2', './fonts/archivo-latin-wdth-italic.woff2', './assets/logo-mark.png'];
@@ -14,6 +14,8 @@ self.addEventListener('activate', e => e.waitUntil(
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  // El vídeo de entrada va siempre por internet (el navegador lo pide a trozos y no se guarda en caché)
+  if (/\.(mp4|mov|webm)$/.test(url.pathname)) return;
   const fresh = e.request.mode === 'navigate' || /\.(js|html|css|webmanifest)$/.test(url.pathname) || url.pathname.endsWith('/');
   if (fresh){
     const fromCache = () => caches.match(e.request, {ignoreSearch: true}).then(hit => hit || (e.request.mode === 'navigate' ? caches.match('./index.html') : undefined));

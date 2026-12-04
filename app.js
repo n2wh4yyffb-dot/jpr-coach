@@ -1103,30 +1103,56 @@ async function welcomeText(nutri = false){
   return {title: st.welcome_title ?? WELCOME_DEFAULT.title, body: st.welcome_body ?? WELCOME_DEFAULT.body, mode};
 }
 const fillName = (t, name) => String(t || '').replace(/\{nombre\}/gi, firstName(name) || '');
-function showWelcome({title, body}, name, onDone){
+function showWelcome({title, body}, name, onDone, {intro = null, form = false} = {}){
   const paras = String(body || '').split(/\n\s*\n/).map(p => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`).join('');
-  const w = document.createElement('div'); w.className = 'welcome'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
-  w.innerHTML = `<div class="welcome-in"><img class="welcome-logo" src="assets/logo-light.png" alt="JPR Coach">
-    <h1>${esc(fillName(title, name))}</h1><div class="welcome-txt">${paras}</div>
-    <button class="btn gold block" data-x="go">Empezar</button></div>`;
+  const w = document.createElement('div'); w.className = 'welcome' + (intro ? ' on-video' : ''); w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+  const inner = `<h1>${esc(fillName(title, name))}</h1><div class="welcome-txt">${paras}
+    ${form ? `<p class="welcome-form"><b>Antes de nada, rellena tu formulario de inicio.</b> Son unos 10 minutos y con tus respuestas preparo tu plan a tu medida.</p>` : ''}</div>
+    <button class="btn gold block" data-x="go">${form ? `${icon('edit')} Rellenar el formulario` : 'Empezar'}</button>`;
+  w.innerHTML = `<div class="welcome-in"><img class="welcome-logo" src="assets/logo-light.png" alt="JPR Coach">${intro ? `<div class="welcome-card">${inner}</div>` : inner}</div>`;
   document.body.appendChild(w);
-  const b = w.querySelector('[data-x=go]'); b.focus();
-  b.onclick = () => { w.classList.add('out'); setTimeout(() => w.remove(), 250); onDone && onDone(); };
+  const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
+  b.onclick = () => { w.classList.add('out'); intro?.classList.add('out'); setTimeout(() => { w.remove(); intro?.remove(); }, 250); onDone && onDone(); };
+}
+/* Vídeo de entrada con el logo y música: solo la primera vez que el cliente entra.
+   Si el móvil no deja ponerlo con sonido solo, sale "Toca para empezar". Si el vídeo no carga, se salta.
+   Al terminar (o al tocar Saltar) se queda de fondo, sin sonido y en bucle con el logo ya montado, detrás de la bienvenida. */
+const INTRO_SRC = 'assets/intro.mp4', INTRO_LOOP = 7;
+function playIntro(){
+  return new Promise(res => {
+    const w = document.createElement('div'); w.className = 'intro';
+    w.innerHTML = `<video playsinline webkit-playsinline preload="auto" src="${INTRO_SRC}"></video>
+      <button class="intro-skip" data-x="skip">Saltar</button>
+      <button class="intro-tap hidden" data-x="tap">${icon('play')}<span>Toca para empezar</span></button>`;
+    document.body.appendChild(w);
+    const v = w.querySelector('video'), tap = w.querySelector('[data-x=tap]'); let done = false;
+    const toBg = () => {
+      if (done) return; done = true; w.classList.add('bg');
+      const fade = setInterval(() => { if (v.volume > 0.08) v.volume -= 0.08; else { clearInterval(fade); v.muted = true; } }, 60);
+      if (v.ended || v.currentTime < INTRO_LOOP){ v.currentTime = INTRO_LOOP; v.play().catch(() => {}); }
+      res(w);
+    };
+    v.addEventListener('ended', () => { if (!done) toBg(); else { v.currentTime = INTRO_LOOP; v.play().catch(() => {}); } });
+    v.addEventListener('error', () => { if (done) return; done = true; w.remove(); res(null); });
+    w.querySelector('[data-x=skip]').onclick = () => { tap.classList.add('hidden'); toBg(); };
+    tap.onclick = () => { tap.classList.add('hidden'); v.muted = false; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); };
+    v.play().catch(() => { if (!done) tap.classList.remove('hidden'); });
+  });
 }
 const WKEY = id => 'jpr-welcomed-' + id;
 async function maybeWelcome(){
   const me = S.me;
   if (document.querySelector('.welcome')) return;
-  if (!me || me.role !== 'client' || me.status !== 'active' || S.intakeReq) return;
+  if (!me || me.role !== 'client' || me.status !== 'active') return;
   const txt = await welcomeText(!trainingOn());
-  if (txt.mode === 'first'){
-    if (me.welcomed_at) return;
-    try { if (localStorage.getItem(WKEY(me.id))) return; } catch(e){}
-  }
+  let seen = !!me.welcomed_at; try { if (localStorage.getItem(WKEY(me.id))) seen = true; } catch(e){}
+  if (txt.mode === 'first' && seen) return;
+  if (document.querySelector('.intro')) return;
+  const intro = seen ? null : await playIntro();   // el vídeo, solo la primera vez que entra
   showWelcome(txt, me.full_name, async () => {
     try { localStorage.setItem(WKEY(me.id), '1'); } catch(e){}
     try { S.me = await api.updateProfile(me.id, {welcomed_at: new Date().toISOString()}, false) || S.me; localStorage.removeItem(WKEY(me.id)); } catch(e){}
-  });
+  }, {intro, form: !!S.intakeReq});
 }
 
 /* ---------- Aviso automático para conectar Salud ----------
@@ -3412,7 +3438,7 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden'){ hiddenAt = Date.now(); return; }
   // En el iPhone la app suele quedarse abierta en segundo plano: si vuelves tras 20 min, cuenta como abrirla
-  if (S.me && hiddenAt && Date.now() - hiddenAt > 20 * 60 * 1000 && !document.querySelector('.welcome')) maybeWelcome();
+  if (S.me && hiddenAt && Date.now() - hiddenAt > 20 * 60 * 1000 && !document.querySelector('.welcome, .intro')) maybeWelcome();
   hiddenAt = 0;
   if (document.visibilityState !== 'visible' || !S.me) return;
   refreshUnread();
@@ -4828,7 +4854,7 @@ async function boot(){
     await refreshSettings();
     if (S.me.role !== 'coach'){ try { S.myRule = planRule(progOf(S.me.id, (await api.billing(S.me.id).catch(() => null))?.plan_name)); } catch(e){} }
     S.intakeReq = await intakeRequired();
-    if (S.intakeReq){ S.stack = []; go('intake', {}, false); return; }
+    if (S.intakeReq){ S.stack = []; go('intake', {}, false); maybeWelcome(); return; }
     home();
     maybeWelcome();
   } catch(e){

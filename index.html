@@ -416,6 +416,23 @@ label.btn{cursor:pointer}
 .welcome-txt p{margin:0 0 14px}
 .welcome .btn{margin-top:18px;font-size:17px;padding:15px}
 .welcome.out{opacity:0;transition:opacity .25s}
+/* Vídeo de entrada (primera vez) y bienvenida encima del vídeo */
+.intro{position:fixed;inset:0;z-index:59;background:#000;display:flex;align-items:center;justify-content:center}
+.intro video{width:100%;height:100%;object-fit:cover}
+@media (min-aspect-ratio:3/4){.intro video{object-fit:contain}}
+.intro-skip{position:absolute;top:calc(env(safe-area-inset-top) + 14px);right:14px;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.3);border-radius:16px;padding:6px 14px;font-weight:700;font-size:14px;cursor:pointer}
+.intro-tap{position:absolute;left:50%;bottom:calc(var(--safe-b) + 18%);transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:var(--gold);color:#fff;border:0;border-radius:28px;padding:14px 24px;font-weight:800;font-size:17px;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.intro-tap svg{width:20px;height:20px}
+.intro.bg .intro-skip{display:none}
+.intro.out{opacity:0;transition:opacity .25s}
+.welcome.on-video{background:transparent}
+.welcome-card{background:rgba(12,16,21,.86);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.08);border-top:3px solid var(--gold);border-radius:10px;padding:22px 18px 18px}
+.welcome-card h1{font-size:40px}
+.welcome.on-video::before{display:none}
+.welcome.on-video .welcome-logo{display:none}
+.welcome.on-video .welcome-in{padding-top:60vh}
+.welcome.on-video .welcome-txt{color:#e6eaee}
+.welcome-form{border-left:3px solid var(--gold);padding-left:12px;color:#fff}
 @keyframes wIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.welcome{animation:none}.welcome.out{transition:none}}
 
