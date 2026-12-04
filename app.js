@@ -594,6 +594,7 @@ async function render(){
   try { html = await V(); }
   catch(e){ console.error(e); html = shell('Error', `<div class="card"><b>Algo ha fallado</b><p class="muted small">${esc(e.message || e)}</p><button class="btn" data-act="home">Volver al inicio</button></div>`); }
   if (seq !== renderSeq) return;
+  document.body.classList.remove('ck-open');
   $('#app').innerHTML = html;
   if (keep){
     const ds = [...document.querySelectorAll('#app details')]; if (ds.length === keep.open.length) ds.forEach((d, i) => { d.open = keep.open[i]; });
@@ -1249,7 +1250,7 @@ VIEWS.client = async () => {
   if (tab === 'progress'){
     const photos = await soft(api.photos(c.id), 'fotos', []); const urls = await soft(api.fileUrls(photos.map(p => p.path)), 'fotos', {});
     S.cache.photos = photos; S.cache.urls = urls;
-    body = progressHTML(c, logs, mets, true, photos, urls);
+    body = lastCheckinHTML(c, mets) + progressHTML(c, logs, mets, true, photos, urls) + ckChatShellHTML(c);
   }
   if (tab === 'chat'){
     const msgs = await api.messages(c.id);
@@ -1411,6 +1412,7 @@ VIEWS.client.mount = () => {
   };
   mountProgress();
   if (S.p.tab === 'chat') mountChat(S.p.id);
+  if (S.p.tab === 'progress' && S.p.chat) openCkChat(S.p.id);
   if (S.p.tab === 'pay') mountCoachPay(S.p.id);
   if (S.p.tab === 'health') mountHealthLive(S.p.id, true);
 };
@@ -3279,13 +3281,14 @@ function appendMsg(m){
   const d = m.created_at ? localDay(m.created_at) : '';
   if (d && d !== chat.dataset.last){ chat.insertAdjacentHTML('beforeend', daySep(d)); chat.dataset.last = d; }
   chat.insertAdjacentHTML('beforeend', bubble(m));
-  window.scrollTo(0, document.body.scrollHeight);
+  chatScroll();
 }
+const chatScroll = () => { const box = $('#ckBody'); if (box) box.scrollTop = box.scrollHeight; else window.scrollTo(0, document.body.scrollHeight); };
 function mountChat(cid){
   const f = $('#fChat'); if (!f) return;
   const ta = f.querySelector('textarea');
   if (S.chatPrefill){ ta.value = S.chatPrefill; S.chatPrefill = null; setTimeout(() => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; ta.focus(); ta.setSelectionRange(ta.value.indexOf('Lo que veo: ') + 12, ta.value.indexOf('Lo que veo: ') + 12); }, 50); }
-  window.scrollTo(0, document.body.scrollHeight);
+  chatScroll();
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
   ta.addEventListener('input', grow);
   if (S.p.prefill){ ta.value = S.p.prefill; S.p.prefill = null; grow(); ta.focus(); }
@@ -3299,6 +3302,24 @@ function mountChat(cid){
     catch(err){ toast(err.message); }
   };
 }
+/* Chat del check-in dentro de Progreso (coach): ves gráficas y fotos y contestas sin cambiar de pestaña */
+function ckChatShellHTML(c){
+  return `<button class="ckfab" data-act="ckChat" aria-label="Abrir chat">${icon('chat')} Chat<span class="cnt hidden" data-badge="${esc(c.id)}"></span></button>
+    <div class="ckdrawer hidden" id="ckDrawer"><div class="ckhead"><b>Mensajes con ${esc(firstName(c.full_name) || 'tu cliente')}</b>
+    <button class="btn light sm" data-act="ckChatClose" aria-label="Cerrar">${icon('x')}</button></div>
+    <div class="ckbody" id="ckBody"><div class="small muted" style="padding:16px">Cargando…</div></div></div>`;
+}
+async function openCkChat(cid){
+  const dr = $('#ckDrawer'); if (!dr) return;
+  dr.classList.remove('hidden'); document.body.classList.add('ck-open');
+  try {
+    const msgs = await api.messages(cid);
+    if (!S.p.chat || S.p.id !== cid) return;
+    $('#ckBody').innerHTML = chatHTML(msgs); mountChat(cid);
+    api.markRead(cid, S.me.id).then(() => { S.unread[cid] = 0; updateBadges(); }).catch(() => {});
+  } catch(e){ $('#ckBody').innerHTML = `<div class="small muted" style="padding:16px">No se han podido cargar los mensajes: ${esc(e.message)}</div>`; }
+}
+function closeCkChat(){ S.p.chat = 0; $('#ckDrawer')?.classList.add('hidden'); document.body.classList.remove('ck-open'); }
 VIEWS.chat = async () => {
   const id = S.me.id;
   const msgs = await api.messages(id).catch(() => []);
@@ -3318,7 +3339,7 @@ function updateBadges(){
 }
 function onNewMessage(m){
   if (!S.me || m.sender_id === S.me.id) return;
-  const open = S.me.role === 'coach' ? (S.view === 'client' && S.p.tab === 'chat' && S.p.id === m.client_id) : S.view === 'chat';
+  const open = S.me.role === 'coach' ? (S.view === 'client' && (S.p.tab === 'chat' || (S.p.tab === 'progress' && S.p.chat)) && S.p.id === m.client_id) : S.view === 'chat';
   if (open){ appendMsg(m); api.markRead(m.client_id, S.me.id).catch(() => {}); return; }
   S.unread[m.client_id] = (S.unread[m.client_id] || 0) + 1; updateBadges();
   toast(S.me.role === 'coach' ? 'Nuevo mensaje de un cliente' : `Nuevo mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`);
@@ -3331,7 +3352,7 @@ document.addEventListener('visibilitychange', () => {
   hiddenAt = 0;
   if (document.visibilityState !== 'visible' || !S.me) return;
   refreshUnread();
-  if (S.view === 'chat' || (S.view === 'client' && S.p.tab === 'chat')) render();
+  if (S.view === 'chat' || (S.view === 'client' && (S.p.tab === 'chat' || (S.p.tab === 'progress' && S.p.chat)))) render();
 });
 
 /* =====================================================================
@@ -3899,7 +3920,7 @@ const ACT = {
   // Coach
   openClient: el => go('client', {id: el.dataset.id, tab: 'summary'}),
   async activate(el, ev){ ev.stopPropagation(); await api.updateProfile(el.dataset.id, {status: 'active'}, true); toast('Cliente activado'); render(); },
-  ctab: el => { S.p.tab = el.dataset.v; render(); },
+  ctab: el => { S.p.tab = el.dataset.v; S.p.chat = 0; render(); },
   newPlan: () => go('planEdit', {clientId: S.p.id}),
   openVidLib: () => go('videoLib'),
   openTpl: () => go('tplList'),
@@ -4088,8 +4109,10 @@ const ACT = {
   checkinNew: () => go('checkin'),
   replyCheckin(){
     S.chatPrefill = `Hola ${firstName(S.cache.client?.full_name) || ''}, he revisado tu check-in.\n\nLo que veo: \n\nAjuste para estas semanas: \n\n`.replace('Hola ,', 'Hola,');
-    S.p = {...S.p, tab: 'chat'}; render();
+    S.p = {...S.p, tab: 'progress', chat: 1}; render();
   },
+  ckChat(){ S.p.chat ? closeCkChat() : (S.p.chat = 1, openCkChat(S.p.id)); },
+  ckChatClose: () => closeCkChat(),
   mealPick(el){
     const p = picksGet(), m = el.dataset.m, o = +el.dataset.o;
     if (p[m] === o) delete p[m]; else p[m] = o;
