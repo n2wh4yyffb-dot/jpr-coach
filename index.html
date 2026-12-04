@@ -293,16 +293,25 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 body.no-tabs .composer{bottom:calc(var(--safe-b) + 6px)}
 .composer textarea{resize:none;min-height:48px;max-height:140px;line-height:1.35}
 .composer .btn{width:52px;padding:0;flex:0 0 auto}
-/* Chat del check-in dentro de Progreso (coach) */
+/* Chat del check-in dentro de Progreso (coach): panel a la derecha, los datos quedan a la izquierda */
 .ckfab{position:fixed;right:16px;bottom:calc(var(--safe-b) + 20px);z-index:30;display:inline-flex;align-items:center;gap:8px;border:0;border-radius:24px;padding:12px 18px;background:var(--gold);color:#fff;font-weight:700;font-size:16px;box-shadow:0 6px 18px rgba(27,35,44,.25);cursor:pointer}
 body.ck-open .ckfab{display:none}
-.ckdrawer{position:fixed;left:0;right:0;bottom:0;height:62vh;z-index:40;background:var(--chalk);border-top:3px solid var(--gold);box-shadow:0 -8px 24px rgba(27,35,44,.2);display:flex;flex-direction:column;max-width:720px;margin:0 auto}
+.ckdrawer{position:fixed;top:0;right:0;bottom:0;width:50vw;z-index:40;background:var(--chalk);border-left:3px solid var(--gold);box-shadow:-8px 0 24px rgba(27,35,44,.18);display:flex;flex-direction:column;padding-top:var(--safe-t)}
 .ckdrawer.hidden{display:none}
 .ckhead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;background:var(--sheet);border-bottom:1px solid var(--rule)}
-.ckbody{flex:1;overflow-y:auto;padding:0 16px calc(var(--safe-b) + 6px);-webkit-overflow-scrolling:touch}
+.ckbody{flex:1;overflow-y:auto;padding:0 14px calc(var(--safe-b) + 6px);-webkit-overflow-scrolling:touch}
 .ckbody .chat{min-height:100%}
 .ckbody .composer{bottom:0}
-body.ck-open{padding-bottom:calc(62vh + 16px)}
+.ckbody .bub{max-width:90%}
+body.ck-open{padding-right:50vw}
+.bub.tap{cursor:pointer}
+/* Móvil estrecho: misma mitad y mitad, con menos márgenes */
+@media (max-width:760px){
+  body.ck-open main{padding-left:10px;padding-right:8px}
+  .ckbody{padding:0 8px calc(var(--safe-b) + 6px)}
+  .ckhead{padding:8px 10px}
+  .ckhead b{font-size:14px}
+}
 
 /* ---------- Fotos ---------- */
 .pdate{font-size:14px;font-weight:700;color:var(--steel);margin:14px 2px 6px}

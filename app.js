@@ -295,7 +295,13 @@ function SupabaseAPI(){
     sendMessage: row => sb.from('messages').upsert(pick(row, TABLES.messages)).select().single().then(ok),
     async markRead(cid, meId){ await sb.from('messages').update({read_at: new Date().toISOString()}).eq('client_id', cid).neq('sender_id', meId).is('read_at', null).then(ok); },
     async unread(meId){ const rows = await sb.from('messages').select('client_id').neq('sender_id', meId).is('read_at', null).limit(2000).then(ok); const m = {}; rows.forEach(r => { m[r.client_id] = (m[r.client_id] || 0) + 1; }); return m; },
-    subscribe(cb){ const ch = sb.channel('mensajes').on('postgres_changes', {event:'INSERT', schema:'public', table:'messages'}, p => cb(p.new)).subscribe(); return () => sb.removeChannel(ch); },
+    async editMessage(id, body){
+      const {data, error} = await sb.from('messages').update({body, edited_at: new Date().toISOString()}).eq('id', id).eq('sender_id', S.me.id).select();
+      if (error) throw error; if (!data?.length) throw new Error('No se ha podido editar. Falta ejecutar en Supabase el archivo 2-Supabase/fase8-editar-mensajes.sql');
+      return data[0];
+    },
+    subscribe(cb){ const ch = sb.channel('mensajes').on('postgres_changes', {event:'INSERT', schema:'public', table:'messages'}, p => cb(p.new))
+      .on('postgres_changes', {event:'UPDATE', schema:'public', table:'messages'}, p => onMsgUpdate(p.new)).subscribe(); return () => sb.removeChannel(ch); },
     // Fotos y documentos (almacenamiento privado)
     photos: cid => list('progress_photos', cid, 'date', false),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; ok(await sb.storage.from('jpr').upload(path, blob, {contentType:'image/jpeg', upsert:true})); return upsert('progress_photos', {...row, path}); },
@@ -422,6 +428,7 @@ function DemoAPI(){
     async sendMessage(row){ const r = {...pick(row, TABLES.messages), read_at: null, created_at: now()}; r.id = r.id || uid(); db.messages = db.messages.filter(m => m.id !== r.id); db.messages.push(r); save(); setTimeout(() => listeners.forEach(f => f(clone(r))), 30); return wait(r); },
     async markRead(cid, meId){ db.messages.forEach(m => { if (m.client_id === cid && m.sender_id !== meId && !m.read_at) m.read_at = now(); }); save(); },
     async unread(meId){ const m = {}; db.messages.forEach(r => { if (r.sender_id !== meId && !r.read_at && (sess === 'demo-coach' || r.client_id === sess)) m[r.client_id] = (m[r.client_id] || 0) + 1; }); return m; },
+    async editMessage(id, body){ const m = db.messages.find(x => x.id === id && x.sender_id === sess); if (!m) throw new Error('Mensaje no encontrado'); m.body = body; m.edited_at = now(); save(); return wait({...m}); },
     subscribe(cb){ listeners.push(cb); return () => { listeners = listeners.filter(f => f !== cb); }; },
     photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
@@ -566,7 +573,7 @@ window.addEventListener('offline', offBanner);
 /* =====================================================================
    Estado y navegación
    ===================================================================== */
-const S = { me: null, view: 'loading', p: {}, stack: [], cache: {}, draft: null, unread: {}, unsub: null };
+const S = { me: null, view: 'loading', p: {}, stack: [], cache: {}, draft: null, unread: {}, unsub: null, msgById: {} };
 function go(view, p = {}, push = true){
   if (push && S.view !== 'loading') { S.stack.push({view: S.view, p: S.p}); try { history.pushState({n: S.stack.length}, ''); } catch(e){} }
   S.view = view; S.p = p; S.draft = null; S.nav = true; window.scrollTo(0, 0); render();
@@ -3262,8 +3269,10 @@ const hhmm = iso => new Date(iso).toLocaleTimeString('es-ES', {hour:'2-digit', m
 const daySep = d => `<div class="daysep">${d === today() ? 'Hoy' : esc(fmtDate(d, {weekday:'long', day:'numeric', month:'long'}))}</div>`;
 function bubble(m){
   const mine = m.sender_id === S.me.id;
-  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''}" data-mid="${esc(m.id)}"><div class="bt">${esc(m.body)}</div>
-    <div class="bm">${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
+  S.msgById[m.id] = m;
+  const canEdit = mine && !m._pending;
+  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}><div class="bt">${esc(m.body)}</div>
+    <div class="bm">${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 function chatHTML(msgs){
   let last = '';
@@ -3336,6 +3345,11 @@ function updateBadges(){
     const n = k === 'all' ? Object.values(S.unread || {}).reduce((a, b) => a + b, 0) : ((S.unread || {})[k] || 0);
     el.textContent = n > 99 ? '99+' : n; el.classList.toggle('hidden', !n);
   });
+}
+function onMsgUpdate(m){
+  if (!S.me || !m?.id) return;
+  const ex = [...document.querySelectorAll('#chat [data-mid]')].find(x => x.dataset.mid === m.id);
+  if (ex) ex.outerHTML = bubble({...(S.msgById[m.id] || {}), ...m});
 }
 function onNewMessage(m){
   if (!S.me || m.sender_id === S.me.id) return;
@@ -4113,6 +4127,20 @@ const ACT = {
   },
   ckChat(){ S.p.chat ? closeCkChat() : (S.p.chat = 1, openCkChat(S.p.id)); },
   ckChatClose: () => closeCkChat(),
+  msgEdit(el){
+    const m = S.msgById[el.dataset.id]; if (!m || m.sender_id !== S.me.id) return;
+    modal(`<h2>Editar mensaje</h2><textarea class="in" id="msgEditTa" rows="6" maxlength="4000" style="margin-top:12px;resize:vertical">${esc(m.body)}</textarea>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok">${icon('check')} Guardar</button></div>`, (md, close) => {
+      const ta = md.querySelector('#msgEditTa'); setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 50);
+      md.querySelector('[data-x=no]').onclick = close;
+      md.querySelector('[data-x=ok]').onclick = async e => {
+        const body = ta.value.trim(); if (!body || body === m.body){ close(); return; }
+        e.target.disabled = true;
+        try { const r = await api.editMessage(m.id, body); onMsgUpdate({...m, ...r}); close(); toast('Mensaje editado'); }
+        catch(err){ toast(err.message, 5000); e.target.disabled = false; }
+      };
+    });
+  },
   mealPick(el){
     const p = picksGet(), m = el.dataset.m, o = +el.dataset.o;
     if (p[m] === o) delete p[m]; else p[m] = o;
