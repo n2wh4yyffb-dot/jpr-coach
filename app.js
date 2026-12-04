@@ -1523,6 +1523,39 @@ function parsePlanLines(lines, fileName = ''){
     else ext.rows.push(t);
     ext.lastLen = t.length; };
   const dayNote = t => { if (day && t && !day.notes.includes(t)) day.notes.push(t); };
+  // Superseries: "Superserie de A + B" (el nombre puede seguir en la línea de abajo) y debajo una línea por ejercicio
+  // ("A: vídeo | 1x12-12 1x10-10 | notas"). "1x12-12" es 1 serie de 12 del primero seguida de 12 del segundo; "4x12-Fallo", 12 y al fallo.
+  let sup = null, blockRir = '';
+  const SS_SPEC = /^\d{1,2}\s*[x×]\s*(\d{1,3}|fallo)\b/i;
+  const colX = re => { if (!cols || !cols.names) return 9999; const j = cols.names.findIndex(h => re.test(h)); return j >= 0 ? cols.xs[j] - 8 : 9999; };
+  const supTake = (cells, xs, first) => {
+    const noteX = colX(/^notas?|observ/i);
+    for (let i = 0; i < cells.length; i++){
+      const c = cells[i], x = xs[i] ?? 0; if (!c) continue;
+      if (SS_SPEC.test(c)) { sup.spec += ' ' + c; continue; }
+      if (x >= noteX) { sup.notes.push(c); continue; }
+      const lb = c.match(/^([^:]{2,40}):\s*(https?:\/\/\S+)?\s*$/);
+      if (lb && !first){ sup.links[sup.labels++] = lb[2] || ''; continue; }
+      if (first || (!sup.labels && !sup.spec && /^[a-záéíóúñ(]/.test(c))){ sup.head += ' ' + c; continue; }
+      if (i === 0) return false;           // otro ejercicio: se cierra la superserie
+      sup.notes.push(c);
+    }
+    return true;
+  };
+  const flushSup = () => { if (!sup) return; const sp = sup; sup = null; if (!day) return;
+    const names = sp.head.split(/\s+\+\s+/).map(n => cap1(clean(n))).filter(Boolean); if (!names.length) return;
+    const per = names.map(() => []);
+    for (const m of sp.spec.matchAll(/(\d{1,2})\s*[x×]\s*(\d{1,3}|fallo)(?:\s*-\s*(\d{1,3}|fallo))?(?:\s*-\s*(\d{1,3}|fallo))?/gi)){
+      const rs = [m[2], m[3], m[4]].filter(Boolean).map(r => /fallo/i.test(r) ? 'Fallo' : r);
+      for (let k = 0; k < +m[1]; k++) names.forEach((_, i) => per[i].push(rs[Math.min(i, rs.length - 1)]));
+    }
+    const note = cap1(sp.notes.join(' ').replace(/\s{2,}/g, ' ').trim());
+    names.forEach((n, i) => { const pr = per[i];
+      const ex = {name: n, sets: pr.length ? String(pr.length) : '', reps: pr.length ? (pr.every(r => r === pr[0]) ? pr[0] : pr.join('/')) : '', rest: i === names.length - 1 ? rest : '',
+        load: '', rir: blockRir, notes: i === 0 ? note : '', video: sp.links[i] ? [sp.links[i]] : []};
+      if (i < names.length - 1) ex.kind = 'super';
+      day.exercises.push(ex); lastEx = ex; });
+  };
   for (const L of lines){
     const raw = (L.t || '').trim(); if (!raw) continue;
     const links = L.links || [];
@@ -1532,11 +1565,13 @@ function parsePlanLines(lines, fileName = ''){
     const dm = raw.replace(/^[◆♦]\s*/, '').match(/^D[IÍ]A\s*(\d+)\s*[·.:\-]*\s*[·.:\-]*\s*(.*)$/i);
     const wd = /^[◆♦]/.test(raw) && raw.replace(/^[◆♦]\s*/, '').match(/^(LUNES|MARTES|MI[EÉ]RCOLES|JUEVES|VIERNES|S[AÁ]BADO|DOMINGO)\b\s*[·.:\-]*\s*(.*)$/i);
     if (dm || wd){
+      flushSup(); blockRir = '';
       const rest0 = (dm ? dm[2] : wd[2]).replace(/^[·.:\-\s]+/, '').trim();
       day = {name: dm ? `Día ${dm[1]}${rest0 ? ': ' + sentence(rest0) : ''}` : `${cap1(wd[1].toLowerCase())}${rest0 ? ': ' + sentence(rest0) : ''}`, exercises: [], notes: []};
       out.days.push(day); mode = 'main'; section = ''; pending = null; rest = ''; lastEx = null; cols = null; continue;
     }
     if (/^◆|^♦/.test(raw)){
+      flushSup(); if (day) cols = null;
       const h = raw.replace(/^[◆♦]\s*/, '');
       // Dentro de un día solo siguen los apartados del entreno; cualquier otro título cierra los días y va a indicaciones
       if (day && !/CALENTAMIENTO|ACTIVACI|MOVILIDAD|CARDIO|CORE|ABDOMEN|BLOQUE|PRINCIPAL|ACCESORIO|CIRCUITO|FINISHER|SUPERSERIE|BISERIE|^RIR|FUERZA|HIPERTROFIA|EJERCICIOS/i.test(h)){ day = null; mode = 'end'; }
@@ -1550,7 +1585,7 @@ function parsePlanLines(lines, fileName = ''){
       if (/CALENTAMIENTO|ACTIVACI|MOVILIDAD/i.test(h)){ mode = 'warm'; continue; }
       section = /CARDIO/i.test(h) ? 'Cardio' : /CORE|ABDOMEN/i.test(h) ? 'Core' : '';
       mode = 'main';
-      const rir = h.match(/RIR\s*(\d)\s*(EN TODAS LAS SERIES)?/i);
+      const rir = h.match(/RIR\s*(\d)\s*(EN TODAS LAS SERIES)?/i); blockRir = rir ? rir[1] : '';
       if (rir){ const t = `RIR ${rir[1]}${rir[2] ? ' en todas las series' : ''}`; dayNote(t); }
       pending = null; continue;
     }
@@ -1564,6 +1599,13 @@ function parsePlanLines(lines, fileName = ''){
     const dr = raw.match(/^DESCANSOS?[^:]*:\s*(.+)$/i);
     if (dr){ rest = dr[1].replace(/aprox\.?/i, '').replace(/[’]/g, "'").trim(); continue; }
     if (mode === 'warm') continue;
+    const shm = raw.match(/^(?:super\s*-?\s*serie|biserie|triserie)s?\b\s*(?:de\s+)?(.+\+.+)$/i);
+    if (shm){
+      flushSup(); sup = {head: '', spec: '', notes: [], links: [], labels: 0};
+      const cells = (L.tt || raw).split(/\s*\|\s*/); cells[0] = cells[0].replace(/^(?:super\s*-?\s*serie|biserie|triserie)s?\b\s*(?:de\s+)?/i, '');
+      supTake(cells.slice(0, 1), [0], true); supTake(cells.slice(1), (L.ttx || []).slice(1), false); continue;
+    }
+    if (sup){ if (supTake((L.tt || raw).split(/\s*\|\s*/), L.ttx || [], false)) continue; flushSup(); }
     // Tabla de ejercicios por columnas ("Ejercicio | Series x reps | Desc. | Notas…"): cada celda va a su sitio y las líneas siguientes completan el ejercicio
     if (L.ttx && /^(ejercicio|orden)\b/i.test(raw)){
       const hc = (L.tt || '').split(/\s*\|\s*/);
@@ -1575,12 +1617,15 @@ function parsePlanLines(lines, fileName = ''){
       else row[0] = raw;
       SPEC.lastIndex = 0; const sm = cols.spec >= 0 ? [...row[cols.spec].matchAll(SPEC)] : [];
       if (/^(calent|activaci|movilidad)/i.test(row[0])){ cols.skip = true; continue; }
+      if (!sm.length && row[0] && !links.length && !/^v[ií]deo\b|:\s*(https?:|$)/i.test(row[0]) && (!lastEx || !lastEx._who)){ cols.pend = {name: row[0], notes: row.slice(1).filter(Boolean)}; continue; }
       if (sm.length){
         cols.skip = false;
+        const pn = !clean(row[0]) && cols.pend ? cols.pend : null; cols.pend = null;
+        if (pn){ row[0] = pn.name; if (pn.notes.length) row[cols.names.length - 1] = [pn.notes.join(' '), row[cols.names.length - 1]].filter(Boolean).join(' '); }
         const m = sm[0], per = []; sm.forEach(g => { for (let k = 0; k < +g[1]; k++) per.push(g[2].replace(/\s+/g, '')); });
         const tailSpec = row[cols.spec].slice(m.index + m[0].length).replace(/^\s*\+.*$/, '').trim();
         const reps = (per.every(r => r === per[0]) ? per[0] : per.join('/')) + ((m[3] || '').trim() ? ' ' + m[3].trim().replace(/["”″]/, 's').replace(/^seg(undos)?$/, 's') : '') + ((m[4] || '').trim() ? ' ' + m[4].trim() : '') + (tailSpec ? ' ' + tailSpec : '');
-        const ex = {_plus: /\+\s*$/.test(row[0]), name: cap1(clean(row[0]).replace(/\s*:$/, '')) || 'Ejercicio', sets: String(per.length), reps: reps.trim(), rest: cols.rest >= 0 ? row[cols.rest] : rest, load: '', notes: '', video: [...links], _desc: [], _who: {}, _named: true};
+        const ex = {_plus: /\+\s*$/.test(row[0]), name: cap1(clean(row[0]).replace(/\s*:$/, '')) || 'Ejercicio', sets: String(per.length), reps: reps.trim(), rest: cols.rest >= 0 ? row[cols.rest] : rest, load: '', rir: blockRir, notes: '', video: [...links], _desc: [], _who: {}, _named: true};
         cols.names.forEach((h, j) => { if (j && j !== cols.spec && j !== cols.rest && row[j]) ex._who[j] = row[j]; });
         day.exercises.push(ex); lastEx = ex; continue;
       }
@@ -1608,6 +1653,7 @@ function parsePlanLines(lines, fileName = ''){
     if (!matches.length){
       const t = clean(text);
       if (!t) continue;
+      if (lastEx && /^[^:|]{2,40}:\s*https?:\/\//i.test(raw)){ lastEx.video.push(...(raw.match(URL_RE) || [])); continue; }
       if (section && /^\d/.test(t) && t.length <= 90) dayNote(`${section}: ${text.split(/\s*\|\s*/).map(clean).filter(Boolean).join('. ')}`);
       else pending = t;
       continue;
@@ -1637,7 +1683,7 @@ function parsePlanLines(lines, fileName = ''){
       const reps = (same ? per[0] : per.join('/')) + (u ? ' ' + u : '') + (por ? ' ' + por : '');
       const tail = e.tail.replace(/RIR\s*\d\+?/gi, '').replace(/(\d+(?:[.,]\d+)?)\s*kg\b/i, '').split(/\s*\|\s*/).map(clean).filter(Boolean).map(cap1).join('. ');
       const notes = [note, rir ? `RIR ${rir}` : '', tail, ss ? `Superserie con ${exs.filter((_, j) => j !== i).map(x => x.name.toLowerCase()).join(' y ')}` : ''].filter(Boolean).join('. ');
-      return {name: cap1(name.replace(/\s*:$/, '')), sets: String(per.length), reps, rest, load: kg ? kg.replace('.', ',') + ' kg' : '', notes, video: []};
+      return {name: cap1(name.replace(/\s*:$/, '')), sets: String(per.length), reps, rest, load: kg ? kg.replace('.', ',') + ' kg' : '', rir: blockRir, notes, video: []};
     });
     // Enlaces: uno por ejercicio si cuadran; si no, todos al primero
     if (urls.length){ if (urls.length === made.length) made.forEach((x, i) => x.video.push(urls[i])); else made[0].video.push(...urls); }
@@ -1648,8 +1694,9 @@ function parsePlanLines(lines, fileName = ''){
     const who = Object.entries(x._who).map(([j, t]) => { const h = cols0names[j] || ''; return /^notas?$|^observaci/i.test(h) || !h ? t : `${h}: ${t}`; });
     x.notes = [x._desc.join(' '), ...who].map(t => t.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
     delete x._who; delete x._desc; delete x._named; delete x._plus; }));
+  flushSup();
   out.days = out.days.filter(d => d.exercises.length || d.notes.length);
-  out.days.forEach(d => d.exercises.forEach(x => { x.video = x.video.join(' '); }));
+  out.days.forEach(d => d.exercises.forEach(x => { x.video = [...new Set(x.video)].join(' '); }));
   extra.forEach(x => { x.rows = x.rows.map(r => r.cells ? `| ${r.cells.join(' | ')} |` : r); });
   const ex2 = extra.filter(x => x.rows.length && !(x.skip && x.rows.every(r => /^\|/.test(r) || r.length <= 3))).map(x => `## ${x.title}\n${x.rows.map((r, i) => /^\|/.test(r) && i > 0 && !/^\|/.test(x.rows[i - 1]) ? '\n' + r : !/^\|/.test(r) && i > 0 && /^\|/.test(x.rows[i - 1]) ? '\n' + r : r).join('\n')}`);
   out.notes = [out.notes.length ? (ex2.length ? '## Cómo entrenar\n' : '') + out.notes.map(n => ex2.length ? '- ' + n : n).join('\n') : '', ...ex2].filter(Boolean).join('\n\n');
@@ -2881,11 +2928,40 @@ VIEWS.session = async () => {
   }
   const s = S.draft;
   const dayNotes = s._dayNotes || '';
+  /* Superseries enteras (todas las series enlazadas con el siguiente ejercicio): una sola tarjeta por rondas,
+     A y B una debajo de otra, cada una con su kg, reps y RIR; el descanso empieza al marcar el último ejercicio de la ronda. */
+  const isSS = e => e?._target?.kind === 'super' && !(e._target.detail || []).some(z => z.type && z.type !== 'super');
+  const groups = []; for (let i = 0; i < s.entries.length; i++){ const g = [i]; while (isSS(s.entries[g.at(-1)]) && g.at(-1) + 1 < s.entries.length) g.push(g.at(-1) + 1); groups.push(g); i = g.at(-1); }
+  const LT = 'ABCDEF';
+  const setRow = (e, ei, st, si, lab) => { const t = e._target || {}; return `<div class="set ${st._done ? 'done' : ''}" data-set="${ei}.${si}">
+          <span class="n ${lab.length > 2 ? 'sm' : ''}">${lab}</span>
+          <span class="prev">${st._prev && (st._prev.kg || st._prev.reps) ? `${esc(st._prev.kg || '-')}<i>×</i>${esc(st._prev.reps || '-')}${st._prev.rir !== undefined && st._prev.rir !== '' ? `<em>RIR ${esc(st._prev.rir)}</em>` : ''}` : '-'}</span>
+          <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.kg" value="${esc(st.kg)}" placeholder="${esc(phOf(t, st, si).kg)}">
+          <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.${si}.reps" value="${esc(st.reps)}" placeholder="${esc(phOf(t, st, si).reps)}">
+          <input class="in rir" inputmode="numeric" data-path="entries.${ei}.sets.${si}.rir" value="${esc(st.rir ?? '')}" placeholder="${esc(phOf(t, st, si).rir)}">
+          <button class="tick" data-act="setDone" data-e="${ei}" data-s="${si}" aria-label="Hecha">${icon('check')}</button>
+        </div>
+        <div class="set-note ${st._done || st.note ? '' : 'hidden'}" data-note="${ei}.${si}"><input class="in" data-path="entries.${ei}.sets.${si}.note" value="${esc(st.note || '')}" placeholder="¿Cómo ha ido? (opcional)"></div>`; };
+  const ssCard = g => { const es = g.map(i => s.entries[i]), rounds = Math.max(...es.map(e => e.sets.length)), rl = restOf(es.at(-1)._target || {}, s.day_name);
+    return `<div class="exs ss">
+      <div class="exs-head"><div class="ss-title">${g.length === 2 ? 'Superserie' : g.length === 3 ? 'Triserie' : 'Circuito'}${rl ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(rl)} al acabar la ronda</span>` : ''}</div>
+        ${es.map((e, k) => { const t = e._target || {}, v = exVideo({...t, name: e.exercise});
+          return `<div class="ss-ex"><span class="ss-l">${LT[k]}</span><div class="grow"><b>${esc(e.exercise)}</b>
+            <div class="target">${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : t.reps ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
+            ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
+            ${v ? `<div class="vids">${videoLinks(v, e.exercise)}</div>` : ''}</div></div>`; }).join('')}
+        <div class="tiny muted" style="margin-top:6px">Haz ${g.map((_, k) => LT[k]).join(', ').replace(/, ([^,]*)$/, ' y $1')} seguidos, sin descanso entre ellos. Apunta kg, repeticiones y RIR de cada uno.</div>
+      </div>
+      <div class="set-head"><span>Serie</span><span>Anterior</span><span>Kg</span><span>Reps</span><span>RIR</span><span></span></div>
+      ${Array.from({length: rounds}, (_, si) => `<div class="ss-round">Ronda ${si + 1}${s._taper?.f ? '' : ` de ${rounds}`}</div>${g.map((ei, k) => { const e = s.entries[ei], st = e.sets[si];
+        return st ? `<div class="ss-who">${LT[k]} · ${esc(e.exercise)}</div>` + setRow(e, ei, st, si, `${si + 1}${LT[k]}`) : ''; }).join('')}`).join('')}
+      <div class="exs-foot row between"><button class="btn ghost sm" data-act="ssAdd" data-es="${g.join(',')}">${icon('plus')} Ronda</button>${rounds > 1 ? `<button class="btn ghost sm" data-act="ssDel" data-es="${g.join(',')}">Quitar ronda</button>` : ''}</div>
+    </div>`; };
   return shell(s.day_name, `
     ${s._taper ? taperCardHTML(s._taper, null, {food: false}) : ''}
     ${dayNotes ? `<div class="card cream small" style="margin-bottom:10px">${esc(dayNotes).replace(/\n/g, '<br>')}</div>` : ''}
     <label class="f" style="margin-bottom:10px">Fecha<input class="in" type="date" data-path="date" value="${esc(s.date)}"></label>
-    <div class="stack">${s.entries.map((e, ei) => {
+    <div class="stack">${groups.map(g => g.length > 1 ? ssCard(g) : (ei => { const e = s.entries[ei];
       const t = e._target || {};
       return `<div class="exs">
         <div class="exs-head"><b>${esc(e.exercise)}</b>
@@ -2913,7 +2989,7 @@ VIEWS.session = async () => {
         ${dt.note ? `<div class="set-cn">Serie ${si + 1}: ${esc(dt.note)}${ty === 'backoff' ? '. Apunta la serie inicial arriba y cada bajada de peso en ↓1, ↓2 y ↓3 (la última si la haces).' : ''}</div>` : ''}
         <div class="set-note ${st._done || st.note ? '' : 'hidden'}" data-note="${ei}.${si}"><input class="in" data-path="entries.${ei}.sets.${si}.note" value="${esc(st.note || '')}" placeholder="¿Cómo ha ido la serie ${si + 1}? (opcional)"></div>`; }).join('')}
         <div class="exs-foot row between"><button class="btn ghost sm" data-act="setAdd" data-e="${ei}">${icon('plus')} Serie</button>${e.sets.length > 1 ? `<button class="btn ghost sm" data-act="setDel" data-e="${ei}">Quitar serie</button>` : ''}</div>
-      </div>`; }).join('')}</div>
+      </div>`; })(g[0])).join('')}</div>
     <div class="sec-title">¿Cómo ha ido?</div>
     <div class="card stack">
       <div><div class="small muted" style="margin-bottom:6px">Esfuerzo (RPE): 1 muy fácil, 10 al límite</div>
@@ -4179,8 +4255,10 @@ const ACT = {
       const tgt = document.querySelector(`[data-set="${+el.dataset.e + 1}.${+el.dataset.s}"]`) || document.querySelector(`[data-set="${+el.dataset.e + 1}.0"]`); tgt?.scrollIntoView({behavior: 'smooth', block: 'center'}); }
     else if (st._done) restTimer(restOf(t, S.draft.day_name), lastSet ? 'último de este ejercicio' : `antes de la serie ${+el.dataset.s + 2}`); else restTimer(0);
   },
-  setAdd: el => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); render(); },
+  setAdd: (el, quiet) => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); if (quiet !== true) render(); },
   setDel: el => { S.draft.entries[el.dataset.e].sets.pop(); render(); },
+  ssAdd: el => { el.dataset.es.split(',').forEach(i => ACT.setAdd({dataset: {e: i}}, true)); render(); },
+  ssDel: el => { el.dataset.es.split(',').forEach(i => { const e = S.draft.entries[i]; if (e.sets.length > 1) e.sets.pop(); }); render(); },
   rpe: el => { S.draft.rpe = +el.dataset.v; document.querySelectorAll('[data-act=rpe]').forEach(b => b.classList.toggle('on', b === el)); },
   async sessionSave(el){
     const s = S.draft;
