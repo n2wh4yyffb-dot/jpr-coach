@@ -3265,7 +3265,7 @@ VIEWS.metricNew.mount = bindDraft;
 /* ---------- Perfil (cliente) ---------- */
 VIEWS.profile = async () => {
   const c = S.me;
-  const [bill, pays, hlink, pst] = await Promise.all([api.billing(c.id).catch(() => null), api.payments(c.id).catch(() => []), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c])]);
+  const [bill, pays, hlink, pst, , itk] = await Promise.all([api.billing(c.id).catch(() => null), api.payments(c.id).catch(() => []), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c]), api.intake(c.id).catch(() => undefined)]);
   return shell('Perfil', `
     <div class="card item"><label class="avpick" title="Cambiar foto de perfil">${avatarHTML(c, 'lg')}<span class="avcam">${icon('camera')}</span><input type="file" accept="image/*" hidden data-avatar></label>
       <div class="grow"><h2>${esc(c.full_name)}</h2><div class="muted small">${esc(c.email || '')}</div>
@@ -3275,6 +3275,8 @@ VIEWS.profile = async () => {
     ${clientPayHTML(bill, pays)}
     ${healthCardHTML(hlink)}
     ${pushCardHTML(pst)}
+    ${itk !== undefined ? `<div class="card tap item" data-act="iqEdit" style="margin-top:10px"><span class="mini">${icon('edit')}</span><div class="grow"><b>${itk?.status === 'submitted' ? 'Mis datos de inicio' : 'Rellenar mis datos de inicio'}</b>
+      <div class="small muted">${itk?.status === 'submitted' ? 'Lo que contestaste al empezar: revísalo o corrige algún error' : itk ? 'Lo tienes a medias: sigue donde lo dejaste' : 'Tu salud, tus horarios y cómo comes, para ajustar tu plan'}</div></div><span class="chev">›</span></div>` : ''}
     <div class="sec-title">Tus datos</div>
     <form class="stack" id="fMe">
       <label class="f">Nombre y apellidos<input class="in" name="full_name" value="${esc(c.full_name)}"></label>
@@ -4605,32 +4607,35 @@ VIEWS.intake = async () => {
     let f = S.intake; try { f = await api.intake(S.me.id); } catch(e){}
     let ls = null; try { ls = JSON.parse(localStorage.getItem(ifKey())); } catch(e){}
     const base = f?.answers && Object.keys(f.answers).length ? {a: f.answers, step: f.step || 0} : ls || {a: {}, step: 0};
-    const a = {...base.a};
+    const a = {...base.a}, sub = f?.status === 'submitted';
     if (a.phone == null && S.me.phone) a.phone = S.me.phone;
     if (a.birth_date == null && S.me.birth_date) a.birth_date = S.me.birth_date;
     if (a.height_cm == null && S.me.height_cm) a.height_cm = String(S.me.height_cm);
-    S.draft = {_intake: true, a, step: Math.min(base.step || 0, IF_STEPS.length - 1)};
+    S.draft = {_intake: true, a, step: sub ? 0 : Math.min(base.step || 0, IF_STEPS.length - 1), _sub: sub, _subAt: f?.submitted_at || null, _orig: JSON.parse(JSON.stringify(a))};
   }
-  const d = S.draft, st = IF_STEPS[d.step], n = IF_STEPS.length, last = d.step === n - 1;
-  return shell('Formulario de inicio', `
-    ${d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Para hacerte un plan que puedas seguir de verdad, primero necesito conocerte: cómo comes ahora, tus horarios, tu salud y lo que te gusta. Contesta con sinceridad, aquí no hay respuestas buenas ni malas. Son unos 10 minutos y se guarda solo: si lo dejas a medias, sigues luego donde lo dejaste.</div>` : ''}
+  const d = S.draft, st = IF_STEPS[d.step], n = IF_STEPS.length, last = d.step === n - 1, free = !S.intakeReq;
+  const navBtns = d._sub
+    ? `<div class="grid2" style="margin-top:14px"><button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button><button class="btn light" data-act="iqNext" ${last ? 'disabled' : ''}>Siguiente</button></div>
+      <button class="btn gold block" data-act="iqUpdate" style="margin-top:10px">${icon('check')} Guardar cambios</button>`
+    : `<div class="grid2" style="margin-top:14px"><button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button>
+      ${last ? `<button class="btn gold" data-act="iqSend">${icon('send')} Enviar</button>` : `<button class="btn gold" data-act="iqNext">Siguiente</button>`}</div>`;
+  return shell(d._sub ? 'Mis datos de inicio' : 'Formulario de inicio', `
+    ${d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Aquí tienes lo que contestaste al empezar. Si algo está mal o ha cambiado, corrígelo y pulsa <b>Guardar cambios</b> (puedes hacerlo desde cualquier paso). A ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} le llega un aviso con lo que has cambiado.</div>` : ''}
+    ${!d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Para hacerte un plan que puedas seguir de verdad, primero necesito conocerte: cómo comes ahora, tus horarios, tu salud y lo que te gusta. Contesta con sinceridad, aquí no hay respuestas buenas ni malas. Son unos 10 minutos y se guarda solo: si lo dejas a medias, sigues luego donde lo dejaste.</div>` : ''}
     <div class="iq-prog"><div style="width:${Math.round((d.step + 1) / n * 100)}%"></div></div>
     <div class="ck-step"><span>${d.step + 1}</span>${esc(st.t)}<small class="muted" style="margin-left:auto;font-weight:600;font-size:13px">Paso ${d.step + 1} de ${n}</small></div>
     <div class="card stack">${st.f.map(f => ifFieldHTML(f, d.a)).join('')}</div>
-    <div class="grid2" style="margin-top:14px">
-      <button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button>
-      ${last ? `<button class="btn gold" data-act="iqSend">${icon('send')} Enviar</button>` : `<button class="btn gold" data-act="iqNext">Siguiente</button>`}
-    </div>
-    <p class="tiny muted center" style="margin-top:10px">Los campos con <i class="req">*</i> son obligatorios. Cuando lo envíes, ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} empieza a preparar tu plan.</p>
-    <button class="btn ghost block" data-act="logout" style="margin-top:4px">Cerrar sesión</button>
-  `, {sub: CFG.BRAND});
+    ${navBtns}
+    <p class="tiny muted center" style="margin-top:10px">Los campos con <i class="req">*</i> son obligatorios.${d._sub ? '' : ` Cuando lo envíes, ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} empieza a preparar tu plan.`}</p>
+    ${free ? '' : '<button class="btn ghost block" data-act="logout" style="margin-top:4px">Cerrar sesión</button>'}
+  `, free ? {backBtn: true, sub: CFG.BRAND} : {sub: CFG.BRAND});
 };
 let ifTimer = null;
 function ifSaveSoon(now){
-  const d = S.draft; if (!d?._intake) return;
+  const d = S.draft; if (!d?._intake || d._sub) return;
   try { localStorage.setItem(ifKey(), JSON.stringify({a: d.a, step: d.step})); } catch(e){}
   clearTimeout(ifTimer);
-  const go_ = () => S.draft?._intake && S.intakeReq && api.intakeSave({client_id: S.me.id, answers: d.a, step: d.step, status: 'draft'}).then(r => { S.intake = r; }).catch(e => console.warn('formulario', e));
+  const go_ = () => S.draft?._intake && !S.draft._sub && api.intakeSave({client_id: S.me.id, answers: d.a, step: d.step, status: 'draft'}).then(r => { S.intake = r; }).catch(e => console.warn('formulario', e));
   if (now) return go_() || null; ifTimer = setTimeout(go_, 1500);
 }
 VIEWS.intake.mount = () => {
@@ -4672,12 +4677,13 @@ const intakeActs = {
     const d = S.draft, a = d.a, id = S.me.id;
     for (let s = 0; s < IF_STEPS.length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
     el.disabled = true; el.textContent = 'Enviando...'; clearTimeout(ifTimer);
+    const wasReq = S.intakeReq; a._metric_id = a._metric_id || uid(); a._metric_date = a._metric_date || today();
     try {
       await api.intakeSave({client_id: id, answers: a, step: d.step, status: 'submitted', submitted_at: new Date().toISOString()});
       const patch = {}; if (a.birth_date) patch.birth_date = a.birth_date; if (a.phone) patch.phone = a.phone;
       if (num(a.height_cm)) patch.height_cm = num(a.height_cm); if (!S.me.goal && (a.goals || []).length) patch.goal = a.goals.join(', ');
       try { S.me = await api.updateProfile(id, patch, false) || S.me; } catch(e){ console.warn(e); }
-      const m = {id: uid(), client_id: id, date: today(), weight_kg: num(a.weight), height_cm: num(a.height_cm), waist_cm: num(a.waist), hip_cm: num(a.hip),
+      const m = {id: a._metric_id, client_id: id, date: a._metric_date, weight_kg: num(a.weight), height_cm: num(a.height_cm), waist_cm: num(a.waist), hip_cm: num(a.hip),
         body_fat: num(a.body_fat), visceral_fat: num(a.visceral), notes: 'Medidas de partida (formulario de inicio)'};
       if (m.weight_kg != null) await saveOrQueue('metric', m).catch(e => console.warn(e));
       const fl = intakeFlags(a);
@@ -4687,9 +4693,36 @@ const intakeActs = {
       try { localStorage.removeItem(ifKey()); } catch(e){}
       S.intakeReq = false; S.draft = null; S.ifPrev = null;
       toast(`¡Formulario enviado! ${firstName(CFG.COACH_NAME) || 'Tu coach'} ya está con tu plan.`, 4500);
-      home(); maybeWelcome();
+      if (wasReq){ home(); maybeWelcome(); } else back();
     } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Tus respuestas están guardadas: inténtalo otra vez en un momento.' : e.message, 5000); el.disabled = false; el.innerHTML = `${icon('send')} Enviar`; }
   },
+  async iqUpdate(el){
+    const d = S.draft, a = d.a, id = S.me.id;
+    for (let s = 0; s < IF_STEPS.length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
+    const tr = trainingOn(), ch = [];
+    IF_STEPS.forEach(st => st.f.forEach(f => { if (!f.k || f.t === 'photos' || !ifVisible(f, a, tr)) return;
+      const o = ifVal(f, d._orig[f.k]), n = ifVal(f, a[f.k]); if (o !== n) ch.push(`• ${f.l.replace(/\s*\(.*$/, '')}: ${o || '(vacío)'} → ${n || '(vacío)'}`); }));
+    if (JSON.stringify(a.photos || {}) !== JSON.stringify(d._orig.photos || {})) ch.push('• Ha subido fotos de partida nuevas');
+    if (!ch.length){ toast('No has cambiado nada'); return; }
+    el.disabled = true; el.textContent = 'Guardando...';
+    try {
+      // Las medidas de partida: se corrige el mismo registro de Progreso (o el que se guardó al enviar el formulario)
+      if (!a._metric_id){ const {mets} = await myData(); const st0 = mets.find(m => /formulario de inicio/i.test(m.notes || '')); if (st0){ a._metric_id = st0.id; a._metric_date = st0.date; } }
+      a._metric_id = a._metric_id || uid(); a._metric_date = a._metric_date || (d._subAt || '').slice(0, 10) || today(); a._edited_at = new Date().toISOString();
+      await api.intakeSave({client_id: id, answers: a, step: 0, status: 'submitted', submitted_at: d._subAt || new Date().toISOString()});
+      const patch = {}; if (a.birth_date) patch.birth_date = a.birth_date; if (a.phone) patch.phone = a.phone; if (num(a.height_cm)) patch.height_cm = num(a.height_cm);
+      try { S.me = await api.updateProfile(id, patch, false) || S.me; } catch(e){ console.warn(e); }
+      const m = {id: a._metric_id, client_id: id, date: a._metric_date, weight_kg: num(a.weight), height_cm: num(a.height_cm), waist_cm: num(a.waist), hip_cm: num(a.hip),
+        body_fat: num(a.body_fat), visceral_fat: num(a.visceral), notes: 'Medidas de partida (formulario de inicio)'};
+      if (m.weight_kg != null) await saveOrQueue('metric', m).catch(e => console.warn(e));
+      const fl = intakeFlags(a), flo = intakeFlags(d._orig).map(x => x.t), nf = fl.filter(x => !flo.includes(x.t));
+      const body = ['He corregido mis datos de inicio', ...ch.slice(0, 15), ch.length > 15 ? `...y ${ch.length - 15} cambios más` : null, nf.length ? `A revisar: ${nf.map(x => x.t).join(' · ')}` : null].filter(Boolean).join('\n');
+      await saveOrQueue('msg', {id: uid(), client_id: id, sender_id: id, body}).catch(() => {});
+      S.intake = {...(S.intake || {}), answers: a, status: 'submitted'}; S.draft = null; S.ifPrev = null;
+      toast('Cambios guardados', 3500); back();
+    } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo otra vez en un momento.' : e.message, 5000); el.disabled = false; el.innerHTML = `${icon('check')} Guardar cambios`; }
+  },
+  iqEdit: () => { S.draft = null; go('intake'); },
 };
 
 /* ---------- Coach: estado en la Ficha y respuestas ---------- */
@@ -4716,7 +4749,7 @@ VIEWS.intakeView = async () => {
   const canApply = (a.alerg || []).some(x => /^Celiaqu|lactosa/.test(x)) || (a.event === 'Sí' && a.event_date);
   return shell(c.full_name || 'Formulario', `
     <div class="card stack">
-      <div class="row between"><b>${f.status === 'submitted' ? 'Enviado ' + esc(relDate((f.submitted_at || '').slice(0, 10))) : `A medias · paso ${(f.step || 0) + 1} de ${IF_STEPS.length}`}</b>${age != null ? `<span class="small muted">${age} años${a.sex ? ' · ' + esc(a.sex) : ''}</span>` : ''}</div>
+      <div class="row between"><b>${f.status === 'submitted' ? 'Enviado ' + esc(relDate((f.submitted_at || '').slice(0, 10))) + (a._edited_at ? ` · corregido ${esc(relDate(a._edited_at.slice(0, 10)))}` : '') : `A medias · paso ${(f.step || 0) + 1} de ${IF_STEPS.length}`}</b>${age != null ? `<span class="small muted">${age} años${a.sex ? ' · ' + esc(a.sex) : ''}</span>` : ''}</div>
       ${fl.length ? flagsHTML(fl) : '<div class="small muted">Sin avisos de salud.</div>'}
       ${canApply ? `<button class="btn" data-act="iqApply" data-id="${esc(c.id)}">${icon('check')} Pasar intolerancias y competición a la Ficha</button>` : ''}
     </div>
