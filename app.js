@@ -48,9 +48,11 @@ const trainingOn = () => trainingFor(S.me?.id);
    y le muestra al cliente qué entrenar y qué comer cada día. Bosquet 2007: 2 semanas bajando el volumen un 41-60 %. */
 const compAll = () => { try { return JSON.parse((S.settings || {}).competitions || '{}') || {}; } catch(e){ return {}; } };
 const compOf = cid => { const c = compAll()[cid]; return c && c.date ? c : null; };
-function taperPhase(cid){
+const dayDiff = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 864e5);   // días de a hasta b
+const addIso = (iso, n) => { const d = parseDate(iso); d.setDate(d.getDate() + n); return isoOf(d); };
+function taperPhase(cid, on = today()){
   const c = compOf(cid); if (!c) return null;
-  const d = -daysAgo(c.date), len = +c.taper || 10;            // d = días que faltan
+  const d = dayDiff(on, c.date), len = +c.taper || 10;          // d = días que faltan desde "on"
   if (d > len || d < -2) return null;
   const k = d < 0 ? 'post' : d === 0 ? 'race' : d <= 3 ? 'final' : d <= 6 ? 'mid' : 'early';
   return {...c, d, len, k, f: {early: 0.7, mid: 0.55, final: 0.4}[k] || 0};
@@ -85,6 +87,34 @@ function taperCardHTML(ph, kg, {train = true, food = true} = {}){
   return `<div class="card cream taper" style="margin-bottom:12px"><b style="font-size:16px">🏁 ${title}</b>
     ${train && trainingOn() ? `<div class="small" style="margin-top:6px"><b>Entreno.</b> ${taperTrainTxt(ph)}</div>` : ''}
     ${food ? `<div class="small" style="margin-top:6px"><b>Alimentación.</b> ${taperFoodTxt(ph, kg)}</div>` : ''}</div>`;
+}
+/* Calendario de competición en Progreso: cada día del tapering con su bajada de series y lo que toca comer.
+   Tocando un día se ve el detalle de ese día (el mismo texto que le sale al cliente en Hoy). */
+const TAPER_LBL = {early: ['−30 % series', 't1'], mid: ['−45 % series', 't2'], final: ['−60 % series', 't3'], race: ['Competición', 'tr'], post: ['Recuperación', 'tp']};
+function compCalendarHTML(c, mets, asCoach){
+  const cp = compOf(c.id), left = cp ? dayDiff(today(), cp.date) : null;
+  if (!cp || left < -2) return asCoach ? `<div class="sec-title">Competición</div><div class="card row between" style="gap:10px"><div class="small muted">${cp ? `${esc(cp.name || 'La competición')} ya pasó. ` : ''}Pon la próxima competición en la Ficha y aquí verás el calendario del tapering.</div><button class="btn light sm" data-act="ctab" data-v="info">${cp ? 'Cambiar' : 'Añadir'}</button></div>` : '';
+  const len = +cp.taper || 10, start = addIso(cp.date, -len), end = addIso(cp.date, 2);
+  const g0 = addIso(start, -((parseDate(start).getDay() + 6) % 7)), g1 = addIso(end, (7 - parseDate(end).getDay()) % 7);
+  const t = today(), sel = S.p.tday && S.p.tday >= start && S.p.tday <= end ? S.p.tday : (t >= start && t <= end ? t : start);
+  const kg = (mets || []).filter(m => m.weight_kg != null).map(m => num(m.weight_kg)).at(-1) || null;
+  const cells = []; for (let d = g0; d <= g1; d = addIso(d, 1)) cells.push(d);
+  const lbl = ph => ph.k === 'final' && ph.d <= 2 ? ['−60 % · carga HC', 't3'] : TAPER_LBL[ph.k];
+  const ph = taperPhase(c.id, sel), tr = trainingFor(c.id);
+  const when = left > len ? `El tapering empieza el ${esc(fmtDate(start, {weekday:'long', day:'numeric', month:'long'}))}` : left > 0 ? `Tapering en marcha` : left === 0 ? 'Hoy es el día' : 'Recuperación';
+  return `<div class="sec-title">Competición${asCoach ? `<span class="r"><button class="btn light sm" data-act="ctab" data-v="info">${icon('edit')} Cambiar</button></span>` : ''}</div>
+  <div class="card stack">
+    <div><b style="font-size:17px">🏁 ${esc(cp.name || 'Competición')}</b>
+      <div class="small">${esc(cap(fmtDate(cp.date, {weekday:'long', day:'numeric', month:'long'})))} · ${left > 1 ? `faltan ${left} días` : left === 1 ? 'mañana' : left === 0 ? 'hoy' : `hace ${-left} día${left === -1 ? '' : 's'}`}</div>
+      <div class="small muted">${when} · ${len} días de tapering</div></div>
+    <div class="tcal">${['L','M','X','J','V','S','D'].map(d => `<div class="th">${d}</div>`).join('')}
+      ${cells.map(d => { const p = taperPhase(c.id, d), l = p ? lbl(p) : null;
+        return `<button class="td ${l ? l[1] : 'off'} ${d === sel ? 'sel' : ''} ${d === t ? 'today' : ''}" ${p ? `data-act="tday" data-v="${d}"` : 'disabled'}><b>${parseDate(d).getDate()}</b>${l ? `<span>${p.k === 'race' ? '🏁' : p.k === 'post' ? 'Rec.' : esc(l[0].split(' ')[0])}</span>` : ''}</button>`; }).join('')}</div>
+    <div class="tleg tiny">${[['t1','−30 %'],['t2','−45 %'],['t3','−60 %'],['tr','Competición'],['tp','Recuperación']].map(([k, l]) => `<span><i class="${k}"></i>${l}</span>`).join('')}</div>
+    ${ph ? `<div class="tdet"><b>${esc(cap(fmtDate(sel, {weekday:'long', day:'numeric', month:'long'})))}${sel === t ? ' · hoy' : ''} · ${esc(lbl(ph)[0])}</b>
+      ${tr ? `<div class="small" style="margin-top:6px"><b>Entreno.</b> ${taperTrainTxt(ph)}</div>` : ''}
+      <div class="small" style="margin-top:6px"><b>Alimentación.</b> ${taperFoodTxt(ph, kg)}</div></div>` : ''}
+  </div>`;
 }
 /* Frecuencia: lo que el coach elija en la Ficha manda; si no eligió nada, la del plan; si tampoco, cada semana.
    Ficha guarda {clientId: {every: 1}} o {clientId: {every: 2 o 4, from: 'AAAA-MM-DD'}}. */
@@ -3056,6 +3086,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
   const mPts = mets.filter(m => m[metric] != null).map(m => ({x: m.date, y: num(m[metric])}));
   return `
     ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
+    ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
     <div class="card">
       <div class="seg" style="margin-bottom:8px">${MET.map(([k,l]) => `<button class="${metric === k ? 'on' : ''}" data-act="pmetric" data-v="${k}">${l}</button>`).join('')}</div>
@@ -4309,6 +4340,7 @@ const ACT = {
     catch(e){ toast(e.message); el.disabled = false; }
   },
   pmetric: el => { S.p.metric = el.dataset.v; render(); },
+  tday: el => { S.p.tday = el.dataset.v; render(); },
   async delLog(el){ if (!(await confirmBox('Borrar entreno', 'Se borrará este entreno del historial.', 'Borrar', true))) return; await api.deleteLog(el.dataset.id); toast('Entreno borrado'); render(); },
   cmpPose: el => { S.p.cmpPose = el.dataset.v; S.p.cmpA = S.p.cmpB = null; render(); },
   photoNew: () => photoModal(curCid()),
