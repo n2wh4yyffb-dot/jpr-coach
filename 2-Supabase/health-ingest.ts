@@ -55,22 +55,30 @@ const round = (n: number | null, d = 1) => (n == null ? null : Math.round(n * 10
    Según el dato se suma, se hace la media o se coge el más reciente. */
 const listOf = (v: unknown): unknown[] => Array.isArray(v) ? v : (v != null && /\n/.test(String(v)) ? String(v).split(/\n+/).map(x => x.trim()).filter(Boolean) : (v == null || v === '' ? [] : [v]));
 const nums = (v: unknown) => listOf(v).map(toNum).filter((n): n is number => n != null);
-// Pasos y calorías: con "Agrupar por día" llega 1-2 totales (se coge el mayor); sin agrupar, muchas muestras (se suman)
-const total = (v: unknown) => { const ns = nums(v); if (!ns.length) return null; return ns.length <= 3 ? Math.max(...ns) : ns.reduce((a, b) => a + b, 0); };
+// Pasos y calorías: con "Agrupar por día" llegan totales por día (se coge el mayor, que es el de hoy); sin agrupar, muchas muestras pequeñas (se suman).
+// Si llegan varios totales grandes (varios días agrupados) no se suman: se coge el mayor. Así no salen 40.000 o 60.000 pasos.
+const total = (v: unknown, big = 3000) => { const ns = nums(v); if (!ns.length) return null;
+  const grandes = ns.filter(n => n >= big).length;
+  return ns.length <= 3 || (ns.length <= 10 && grandes >= 2) ? Math.max(...ns) : ns.reduce((a, b) => a + b, 0); };
 const avg = (v: unknown) => { const ns = nums(v); return ns.length ? ns.reduce((a, b) => a + b, 0) / ns.length : null; };
 const first = (v: unknown) => { const ns = nums(v); return ns.length ? ns[0] : null; };
 // Sueño: un solo valor ("7:20", "7 h 20 min", minutos o segundos) o una lista de tramos ("46:30" = 46 min 30 s)
 function sleepTotal(v: unknown): number | null {
   const xs = listOf(v); if (!xs.length) return null;
   if (xs.length === 1) return sleepHours(xs[0]);
-  let min = 0, any = false;
+  // Atajo antiguo (sin horas de inicio y fin): llegan tramos de una o varias noches, a veces el total "en cama" y además cada fase.
+  // Si hay un tramo de 4 h o más, ese es la noche entera; si no, se suman los tramos, y si salen más de 12 h no se guarda (serían varias noches).
+  const segs: number[] = [];
   for (const x of xs) {
     const r = String(x).trim(); let m: RegExpMatchArray | null;
-    if ((m = r.match(/^(\d{1,2}):(\d{2}):(\d{2})$/))) { min += +m[1] * 60 + +m[2] + +m[3] / 60; any = true; }
-    else if ((m = r.match(/^(\d{1,3}):(\d{2})$/))) { min += +m[1] + +m[2] / 60; any = true; }
-    else { const h = sleepHours(r); if (h != null) { min += /min|h/i.test(r) ? h * 60 : (toNum(r) ?? 0) / 60; any = true; } }
+    if ((m = r.match(/^(\d{1,2}):(\d{2}):(\d{2})$/))) segs.push(+m[1] * 60 + +m[2] + +m[3] / 60);
+    else if ((m = r.match(/^(\d{1,3}):(\d{2})$/))) segs.push(+m[1] + +m[2] / 60);
+    else { const h = sleepHours(r); if (h != null) segs.push(/min|h/i.test(r) ? h * 60 : (toNum(r) ?? 0) / 60); }
   }
-  return any ? min / 60 : null;
+  if (!segs.length) return null;
+  const mx = Math.max(...segs), sum = segs.reduce((a, b) => a + b, 0);
+  if (mx >= 240) return mx / 60;
+  return sum / 60 <= 12 ? sum / 60 : null;
 }
 
 /* Sueño a partir de las horas de inicio y fin de cada tramo. Si el reloj, la pulsera y el iPhone
@@ -144,7 +152,9 @@ Deno.serve(async (req) => {
   // Lo que llegó (sin el código), para revisar el atajo si algo no cuadra
   const raw: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) if (!['token', 'codigo'].includes(k)) raw[k] = typeof v === 'string' ? v.slice(0, k.startsWith('sueno_') ? 4000 : 400) : v;
-  await sb.from('health_links').update({ last_sync_at: new Date().toISOString(), last_payload: raw }).eq('client_id', link.client_id);
+  await sb.from('health_links').update({ last_sync_at: new Date().toISOString(), last_payload: raw, shortcut_v: body.sueno_ini != null ? 2 : 1 }).eq('client_id', link.client_id);
+  // Historial de envíos (14 días) para poder revisar los datos si algo no cuadra
+  await sb.from('health_raw').insert({ client_id: link.client_id, payload: raw, parsed }).then(() => sb.from('health_raw').delete().lt('at', new Date(Date.now() - 14 * 864e5).toISOString()));
 
   return json({ ok: true, guardado: Object.keys(row).filter(k => !['client_id', 'day', 'updated_at'].includes(k)) });
 });
