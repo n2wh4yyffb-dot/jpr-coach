@@ -9,6 +9,11 @@ const DEMO = !(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
    Utilidades
    ===================================================================== */
 const $ = s => document.querySelector(s);
+// Datos extra de la báscula de bioimpedancia: [campo, nombre, unidad, sentido bueno]
+const BIA_X = [['bmi','IMC','',-1],['subcut_fat','Grasa subcutánea','%',-1],['skeletal_pct','Músculo esquelético','%',1],['bone_kg','Masa ósea','kg',0],
+  ['lean_kg','Peso sin grasa','kg',1],['metabolic_age','Edad metabólica','años',-1],['bmr_kcal','Metabolismo basal','kcal',0],['water_pct','Agua corporal','%',1],['protein_pct','Proteína','%',1]];
+const BIA_K = BIA_X.map(x => x[0]);
+const biaFields = f => `<div class="grid2">${BIA_X.map(([k, l, u]) => f(k, l, u)).join('')}</div>`;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random()*16|0; return (c === 'x' ? r : (r&3|8)).toString(16); }));
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -265,7 +270,7 @@ const TABLES = {
   workout_plans: ['id','client_id','name','notes','days','active'],
   nutrition_plans: ['id','client_id','name','kcal','protein_g','carbs_g','fat_g','water_l','meals','guidelines','active'],
   workout_logs: ['id','client_id','plan_id','day_name','date','entries','rpe','notes','duration_min'],
-  body_metrics: ['id','client_id','date','weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg','sleep','stress','energy','notes'],
+  body_metrics: ['id','client_id','date','weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg','bmi','subcut_fat','skeletal_pct','bone_kg','lean_kg','metabolic_age','bmr_kcal','water_pct','protein_pct','sleep','stress','energy','notes'],
   messages: ['id','client_id','sender_id','body'],
   progress_photos: ['id','client_id','date','pose','path','notes'],
   documents: ['id','client_id','name','kind','path','size_bytes'],
@@ -2957,8 +2962,10 @@ VIEWS.checkin = async () => {
       <div class="grid2">${f('weight_kg', 'Peso', 'kg', prev ? fmtNum(num(prev.weight_kg)) : '')}${f('waist_cm', 'Cintura', 'cm', prev?.waist_cm != null ? fmtNum(num(prev.waist_cm)) : '')}</div>
       ${f('hip_cm', 'Cadera', 'cm', prev?.hip_cm != null ? fmtNum(num(prev.hip_cm)) : '')}
       ${prev ? `<p class="tiny muted" style="margin:-4px 0 0">En gris, lo que apuntaste la última vez (${esc(relDate(prev.date))}).</p>` : ''}
-      <details><summary class="small">Más medidas (báscula de bioimpedancia, perímetros)</summary>
+      <details${BIA_K.some(k => m[k] !== '' && m[k] != null) ? ' open' : ''}><summary class="small">Más medidas (báscula de bioimpedancia, perímetros)</summary>
         <div class="stack" style="margin-top:10px"><div class="grid3">${f('body_fat','Grasa','%')}${f('visceral_fat','Visceral','nivel')}${f('muscle_kg','Músculo','kg')}</div>
+        ${biaFields(f)}
+        <p class="tiny muted" style="margin:-4px 0 0">Apunta solo los datos que te dé tu báscula.</p>
         <div class="grid3">${f('chest_cm','Pecho','cm')}${f('arm_cm','Brazo','cm')}${f('thigh_cm','Muslo','cm')}</div></div></details>
     </div>
     ${step(2, 'Cómo ha ido la semana')}
@@ -3326,7 +3333,7 @@ function logsListHTML(logs, canDelete = false){
 /* ---------- Resúmenes: entreno, semana y cuerpo ---------- */
 // [campo, nombre, unidad, sentido bueno: -1 bajar, 1 subir, 0 depende del objetivo]
 const BODY = [['weight_kg','Peso','kg',0],['height_cm','Altura','cm',0],['waist_cm','Cintura','cm',-1],['hip_cm','Cadera','cm',0],
-  ['body_fat','Grasa','%',-1],['visceral_fat','Grasa visceral','',-1],['muscle_kg','Masa muscular','kg',1]];
+  ['body_fat','Grasa','%',-1],['visceral_fat','Grasa visceral','',-1],['muscle_kg','Masa muscular','kg',1], ...BIA_X];
 const weekStart = s => { const d = parseDate(s); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d.toLocaleDateString('sv-SE'); };
 const weekLabel = ws => { const a = parseDate(ws), b = parseDate(ws); b.setDate(b.getDate() + 6);
   return a.getMonth() === b.getMonth() ? `${a.getDate()}-${fmtDate(b.toLocaleDateString('sv-SE'))}` : `${fmtDate(ws)} - ${fmtDate(b.toLocaleDateString('sv-SE'))}`; };
@@ -3445,6 +3452,7 @@ VIEWS.metricNew = async () => {
       <div class="grid2">${f('waist_cm','Cintura','cm')}${f('hip_cm','Cadera','cm')}</div>
       <div class="form-h">Báscula de bioimpedancia</div>
       <div class="grid3">${f('body_fat','Grasa','%')}${f('visceral_fat','Visceral','nivel')}${f('muscle_kg','Músculo','kg')}</div>
+      ${biaFields(f)}
       <p class="tiny muted" style="margin:-4px 0 0">Si tu báscula no da alguno de estos datos, déjalo en blanco.</p>
       <div class="form-h">Otros perímetros</div>
       <div class="grid3">${f('chest_cm','Pecho','cm')}${f('arm_cm','Brazo','cm')}${f('thigh_cm','Muslo','cm')}</div>
@@ -4514,7 +4522,7 @@ const ACT = {
   },
   playVid: el => playVideo(el.dataset.url, el.dataset.title || el.closest('.exs')?.querySelector('.exs-head b')?.textContent || ''),
   async checkinSave(el){
-    const d = S.draft, K = ['weight_kg','waist_cm','hip_cm','body_fat','visceral_fat','muscle_kg','chest_cm','arm_cm','thigh_cm'];
+    const d = S.draft, K = ['weight_kg','waist_cm','hip_cm','body_fat','visceral_fat','muscle_kg','chest_cm','arm_cm','thigh_cm', ...BIA_K];
     const m = {id: d.id, client_id: d.client_id, date: d.date, sleep: d.sleep, stress: d.stress, energy: d.energy};
     K.forEach(k => m[k] = num(d[k]));
     if (m.weight_kg == null && m.waist_cm == null) return toast('Apunta al menos tu peso o tu cintura');
@@ -4532,6 +4540,7 @@ const ACT = {
       const line = (l, v, u, pv) => v == null ? null : `${l}: ${fmtNum(v)} ${u}${pv != null ? ` (${v - num(pv) === 0 ? '±0' : sign(v - num(pv))})` : ''}`;
       const body = ['Check-in',
         line('Peso', m.weight_kg, 'kg', p?.weight_kg), line('Cintura', m.waist_cm, 'cm', p?.waist_cm), line('Cadera', m.hip_cm, 'cm', p?.hip_cm),
+        (bia => bia.length ? `Báscula: ${bia.join(' · ')}` : null)([['body_fat','Grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X].filter(([k]) => m[k] != null).map(([k, l, u]) => `${l} ${fmtNum(m[k])}${u ? ' ' + u : ''}`)),
         trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/5 · Sueño ${d.sleep}/5 · Estrés ${d.stress}/5 · Energía ${d.energy}/5`,
         up ? `Fotos: ${up}` : null, photoErr ? `Fotos: no se han podido subir (${photoErr})` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
       await saveOrQueue('msg', {id: uid(), client_id: d.client_id, sender_id: S.me.id, body}).catch(() => {});
@@ -4564,8 +4573,8 @@ const ACT = {
   logSummary: el => go('logSummary', {id: el.dataset.id, cid: el.dataset.cid}),
   mscale: el => { S.draft[el.dataset.k] = +el.dataset.v; el.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el)); },
   async metricSave(el){
-    const m = {...S.draft}; ['weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg'].forEach(k => m[k] = num(m[k]));
-    if (['weight_kg','waist_cm','hip_cm','body_fat','visceral_fat','muscle_kg','sleep'].every(k => m[k] == null)) return toast('Apunta al menos una medida');
+    const m = {...S.draft}; ['weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg', ...BIA_K].forEach(k => m[k] = num(m[k]));
+    if (['weight_kg','waist_cm','hip_cm','body_fat','visceral_fat','muscle_kg','sleep', ...BIA_K].every(k => m[k] == null)) return toast('Apunta al menos una medida');
     if (m.height_cm != null && num(S.me.height_cm) !== m.height_cm) api.updateProfile(S.me.id, {height_cm: m.height_cm}, false).then(p => { if (p) S.me = p; }).catch(() => {});
     el.disabled = true;
     try { const r = await saveOrQueue('metric', m); toast(r._pending ? 'Guardado en el móvil. Se enviará al volver la conexión.' : 'Medidas guardadas'); S.stack = []; go('progress', {}, false); }
@@ -5025,7 +5034,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 56;
+const APP_VERSION = 57;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
