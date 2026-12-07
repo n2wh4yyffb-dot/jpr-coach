@@ -2171,12 +2171,12 @@ const FOODS_BASE = [
   ['Pasta cocida', 150, 5.5, 30, 0.9, 0, ''],
   ['Quinoa', 368, 14, 64, 6, 0, 'quinua'],
   ['Cuscús', 360, 12.8, 72, 0.6, 0, 'cuscus'],
-  ['Pan integral', 247, 10, 41, 3.4, 30, 'pan integral tostado|pan de molde integral|rebanada de pan integral'],
+  ['Pan integral', 247, 10, 41, 3.4, 30, 'pan integral tostado|tostada integral|tostadas integrales|pan de molde integral|rebanada de pan integral'],
   ['Pan', 265, 9, 49, 3.2, 30, 'pan blanco|barra de pan|pan tostado|tostada'],
   ['Pan sin gluten', 260, 4, 45, 6, 30, 'pan de molde sin gluten|panecillo sin gluten|tostada sin gluten'],
   ['Pan de hamburguesa integral', 255, 9.5, 45, 4, 60, 'pan de hamburguesa|pan hamburguesa'],
   ['Pan de pita integral', 266, 9.8, 52, 1.7, 60, 'pan de pita|pita integral|pita'],
-  ['Tortilla de trigo integral', 300, 8.5, 48, 7.5, 40, 'tortillas de trigo|tortilla de trigo|wrap integral|tortilla mexicana'],
+  ['Tortilla de trigo integral', 300, 8.5, 48, 7.5, 40, 'tortillas de trigo|tortilla de trigo|tortilla integral|tortillas integrales|wrap integral|tortilla mexicana'],
   ['Pan rallado', 395, 13, 72, 5, 0, ''],
   ['Tortitas de arroz', 387, 8, 81, 2.8, 8, 'tortita de arroz|tortitas arroz'],
   ['Tortitas de maíz', 380, 8, 79, 3, 8, 'tortita de maiz|tortitas maiz'],
@@ -2194,7 +2194,7 @@ const FOODS_BASE = [
   ['Hummus', 170, 7, 14, 10, 0, 'humus'],
   ['Edamame', 120, 11, 9, 5, 0, ''],
   // Carne
-  ['Pechuga de pollo', 110, 23, 0, 1.5, 0, 'pollo|pechuga|pollo a la plancha|filete de pollo|pollo desmenuzado|pollo en tiras'],
+  ['Pechuga de pollo', 110, 23, 0, 1.5, 125, 'pollo|pechuga|pollo a la plancha|filete de pollo|pollo desmenuzado|pollo en tiras'],
   ['Contramuslo de pollo', 120, 20, 0, 4.5, 0, 'contramuslo|muslo de pollo'],
   ['Pechuga de pavo', 105, 24, 0, 1, 0, 'pavo|filete de pavo|pavo a la plancha'],
   ['Fiambre de pavo', 95, 19, 2.5, 1.2, 15, 'fiambre de pechuga de pavo|pavo en lonchas|loncha de pavo'],
@@ -2204,7 +2204,7 @@ const FOODS_BASE = [
   ['Lomo de cerdo', 140, 21, 0, 6, 0, 'lomo|cinta de lomo|solomillo de cerdo'],
   ['Lomo embuchado', 225, 38, 1, 7.5, 0, 'lomo curado|caña de lomo|lomo iberico'],
   ['Conejo', 133, 23, 0, 4.6, 0, 'carne de conejo'],
-  ['Jamón serrano', 200, 30, 0, 8.5, 15, 'jamon serrano sin tocino|jamon iberico|jamon curado'],
+  ['Jamón serrano', 200, 30, 0, 8.5, 15, 'jamon serrano sin tocino|jamon magro|jamon iberico|jamon curado'],
   ['Jamón cocido extra', 105, 19, 1.5, 2.5, 15, 'jamon cocido|jamon york|loncha de jamon cocido'],
   ['Hamburguesa de pollo', 150, 18, 3, 7, 100, 'burger de pollo'],
   // Pescado y marisco
@@ -2215,8 +2215,13 @@ const FOODS_BASE = [
   ['Salmón ahumado', 170, 22, 0, 9, 0, ''],
   ['Atún al natural', 105, 24, 0, 1, 56, 'atun|lata de atun|atun en lata|atun al natural escurrido'],
   ['Atún en aceite escurrido', 190, 26, 0, 9.5, 56, 'atun en aceite'],
-  ['Caballa', 190, 19, 0, 12, 0, 'caballa en lata'],
-  ['Sardinas', 165, 20, 0, 9, 0, 'sardinas en lata|boquerones'],
+  ['Caballa', 190, 19, 0, 12, 85, 'caballa en lata|caballa escurrida|caballa en aceite'],
+  ['Sardinas', 165, 20, 0, 9, 60, 'sardinas en lata|sardinas en aceite|boquerones'],
+  ['Mojama de atún', 200, 42, 0.5, 3, 0, 'mojama'],
+  ['Pez espada', 120, 20, 0, 4.4, 0, 'emperador'],
+  ['Sepia', 75, 16, 0.7, 0.9, 0, 'choco|chocos|sepia limpia'],
+  ['Calamar', 80, 16, 1, 1.3, 0, 'calamares|chipirones|potón'],
+  ['Pulpo cocido', 85, 18, 1, 1, 0, 'pulpo'],
   ['Gambas', 80, 18, 0, 1, 0, 'langostinos|gambas peladas|langostinos pelados|marisco'],
   ['Mejillones', 85, 12, 3.5, 2, 0, 'mejillones al vapor'],
   ['Surimi', 95, 8, 14, 0.5, 15, 'palitos de cangrejo'],
@@ -2239,7 +2244,10 @@ const FOODS_BASE = [
   ['Yogur alto en proteína', 56, 9, 4, 0.3, 120, 'yogur proteina|yogures de proteinas|yogur proteinas|yogures proteinas|yogur proteico|yogures proteicos'],
   ['Flan alto en proteína', 75, 8, 8, 1.3, 125, 'flan proteinas|flanes proteinas|flan proteico|flanes proteicos'],
   ['Natillas altas en proteína', 75, 8, 8, 1.3, 125, 'natillas proteinas'],
-  ['Batido de proteínas listo para beber', 60, 10, 4.5, 0.5, 250, 'batido de proteinas|batido proteinas|batido proteico'],
+  ['Batido de proteínas listo para beber', 60, 10, 4.5, 0.5, 250, 'batido de proteinas|batido proteinas|batido proteico|batido high protein|batido proteina'],
+  ['Queso high protein', 60, 10, 4, 0.2, 200, 'queso proteinas|queso alto en proteinas'],
+  ['Quesito fresco 0 %', 70, 12, 4, 0.3, 60, 'quesito fresco|quesitos frescos'],
+  ['Kéfir natural', 60, 3.4, 4.3, 3.2, 0, 'kefir'],
   ['Queso fresco', 200, 12.5, 3, 15, 0, 'queso fresco normal|queso de burgos'],
   ['Queso fresco light', 110, 13, 3.5, 5, 0, 'queso fresco desnatado'],
   ['Queso fresco Burgos 0 %', 70, 12, 4, 0.3, 0, 'queso burgos 0|queso de burgos 0'],
@@ -2256,6 +2264,7 @@ const FOODS_BASE = [
   ['Aceite de oliva', 899, 0, 0, 99.9, 0, 'aove|aceite|aceite de oliva virgen extra|aceite de oliva virgen'],
   ['Aguacate', 160, 2, 1.8, 15, 150, ''],
   ['Nueces', 654, 15, 7, 65, 5, 'nuez'],
+  ['Frutos secos', 600, 18, 13, 52, 0, 'frutos secos naturales|mix de frutos secos|frutos secos variados'],
   ['Almendras', 600, 21, 7, 52, 1.2, 'almendra'],
   ['Anacardos', 580, 18, 27, 46, 1.5, 'anacardo'],
   ['Avellanas', 630, 15, 7, 61, 1.5, 'avellana'],
@@ -2279,6 +2288,7 @@ const FOODS_BASE = [
   ['Uvas', 70, 0.7, 16, 0.2, 5, 'uva'],
   ['Melocotón', 40, 0.9, 9, 0.2, 150, 'melocotones|paraguaya|nectarina'],
   ['Piña', 50, 0.5, 11, 0.1, 0, ''],
+  ['Piña en su jugo', 60, 0.4, 14, 0.1, 40, 'piña en lata|rodaja de piña en su jugo'],
   ['Sandía', 30, 0.6, 7, 0.2, 0, ''],
   ['Melón', 34, 0.8, 7.5, 0.2, 0, ''],
   ['Mango', 60, 0.8, 14, 0.4, 0, ''],
@@ -2302,6 +2312,7 @@ const FOODS_BASE = [
   // Verdura (libre si no lleva cantidad)
   ['Verduras', 30, 1.8, 4, 0.3, 0, 'verdura|verduras salteadas|verduras al vapor|verduras a la plancha|verduras al horno|verdura libre|menestra|parrillada de verduras', 1],
   ['Ensalada', 18, 1.2, 2.5, 0.2, 0, 'ensalada verde|ensalada mixta|lechuga|canonigos|rucula|brotes', 1],
+  ['Pisto', 60, 1.5, 6, 3.5, 0, 'pisto casero|samfaina'],
   ['Tomate', 20, 0.9, 3.5, 0.2, 120, 'tomates|tomate cherry|tomate en rodajas', 1],
   ['Espinacas', 23, 2.9, 1.4, 0.4, 0, 'espinaca', 1],
   ['Champiñones', 22, 3, 0.5, 0.3, 0, 'champinon|setas', 1],
@@ -2318,6 +2329,11 @@ const FOODS_BASE = [
   // Sin kcal que cuenten
   ['Canela', 0, 0, 0, 0, 0, 'especias|oregano|pimenton|comino|curcuma|pimienta|hierbas', 1],
   ['Café', 0, 0, 0, 0, 0, 'cafe solo|te|infusion|cafe', 1],
+  ['Creatina', 0, 0, 0, 0, 0, 'creatina monohidrato', 1],
+  ['Cafeína', 0, 0, 0, 0, 0, 'cafeina', 1],
+  ['Taurina', 0, 0, 0, 0, 0, '', 1],
+  ['L-carnitina', 0, 0, 0, 0, 0, 'carnitina', 1],
+  ['Caldo desgrasado', 8, 1, 0.3, 0.3, 0, 'caldo|caldo de puchero|caldo de pollo|caldo de verduras', 1],
   ['Edulcorante', 0, 0, 0, 0, 0, 'sacarina|stevia', 1],
   ['Limón', 0, 0, 0, 0, 0, 'zumo de limon|limon|vinagre|ajo|sal|agua', 1],
   ['Refresco cero', 0, 0, 0, 0, 330, 'refresco sin azucar|coca cola zero|refresco zero', 1],
@@ -2458,12 +2474,12 @@ const FOOD_CAT_BASE = {
     'Pan de hamburguesa integral','Pan de pita integral','Tortilla de trigo integral','Tortitas de arroz','Tortitas de maíz','Biscotes integrales','Base de pizza fina','Patata','Boniato','Maíz dulce',
     'Lentejas','Lentejas cocidas','Garbanzos','Garbanzos cocidos','Alubias cocidas'],
   prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Lomo embuchado','Conejo','Jamón serrano',
-    'Jamón cocido extra','Hamburguesa de pollo','Merluza','Bacalao desalado','Dorada','Salmón','Salmón ahumado','Atún al natural','Atún en aceite escurrido','Caballa','Sardinas','Gambas','Mejillones','Surimi',
+    'Jamón cocido extra','Hamburguesa de pollo','Merluza','Bacalao desalado','Dorada','Salmón','Salmón ahumado','Atún al natural','Atún en aceite escurrido','Caballa','Sardinas','Gambas','Sepia','Calamar','Pulpo cocido','Pez espada','Mojama de atún','Mejillones','Surimi',
     'Huevo','Claras de huevo','Skyr natural','Queso fresco batido 0 %','Queso fresco batido sin lactosa','Proteína whey isolate','Yogur griego natural 0 %','Yogur alto en proteína','Flan alto en proteína','Natillas altas en proteína',
-    'Batido de proteínas listo para beber','Queso fresco light','Queso fresco Burgos 0 %','Queso cottage','Requesón','Mozzarella light','Proteína en polvo','Barrita de proteínas','Edamame'],
-  gras: ['Aceite de oliva','Aguacate','Nueces','Almendras','Anacardos','Avellanas','Nueces de Brasil','Cacahuetes','Crema de cacahuete','Semillas de chía','Semillas de calabaza','Aceitunas',
+    'Batido de proteínas listo para beber','Queso fresco light','Queso fresco Burgos 0 %','Quesito fresco 0 %','Queso high protein','Queso cottage','Requesón','Mozzarella light','Proteína en polvo','Barrita de proteínas','Edamame'],
+  gras: ['Aceite de oliva','Aguacate','Nueces','Frutos secos','Almendras','Anacardos','Avellanas','Nueces de Brasil','Cacahuetes','Crema de cacahuete','Semillas de chía','Semillas de calabaza','Aceitunas',
     'Chocolate negro 85 %','Mantequilla','Hummus','Queso fresco','Mozzarella','Parmesano','Queso curado'],
-  fruta: ['Plátano','Manzana','Pera','Naranja','Mandarina','Kiwi','Fresas','Frutos rojos','Uvas','Melocotón','Piña','Sandía','Melón','Mango','Cerezas','Fruta','Fruta pequeña','Dátiles','Pasas'],
+  fruta: ['Plátano','Manzana','Pera','Naranja','Mandarina','Kiwi','Fresas','Frutos rojos','Uvas','Melocotón','Piña','Piña en su jugo','Sandía','Melón','Mango','Cerezas','Fruta','Fruta pequeña','Dátiles','Pasas'],
   lact: ['Leche sin lactosa','Yogur natural sin lactosa','Leche semidesnatada','Leche desnatada','Leche entera','Bebida de soja','Yogur natural','Yogur griego'],
 };
 const _catBase = new Map(); Object.entries(FOOD_CAT_BASE).forEach(([k, ns]) => ns.forEach(n => _catBase.set(normEx(n), k)));
@@ -5009,7 +5025,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 55;
+const APP_VERSION = 56;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
