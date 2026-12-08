@@ -3331,7 +3331,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     </div>
     ${mets.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>Fecha</th><th>Peso</th><th>Cint.</th><th>Cad.</th><th>Grasa</th><th>Visc.</th><th>Músc.</th><th>S/E/E</th><th></th></tr></thead><tbody>
       ${mets.slice().reverse().slice(0, 12).map(m => `<tr><td>${fmtDate(m.date)}${m._pending ? ' <span class="badge warn">pendiente</span>' : ''}</td><td>${fmtNum(m.weight_kg)}</td><td>${fmtNum(m.waist_cm)}</td><td>${fmtNum(m.hip_cm)}</td><td>${fmtNum(m.body_fat)}</td><td>${fmtNum(m.visceral_fat)}</td><td>${fmtNum(m.muscle_kg)}</td><td>${[m.sleep, m.stress, m.energy].map(v => v ?? '-').join('/')}</td>
-      <td>${m._pending ? '' : `<button class="mini bad" data-act="delMetric" data-id="${esc(m.id)}" aria-label="Borrar">${icon('trash')}</button>`}</td></tr>`).join('')}</tbody></table></div>
+      <td>${m._pending ? '' : `<span class="row" style="gap:4px;flex-wrap:nowrap"><button class="mini" data-act="editMetric" data-id="${esc(m.id)}" aria-label="Editar">${icon('edit')}</button><button class="mini bad" data-act="delMetric" data-id="${esc(m.id)}" aria-label="Borrar">${icon('trash')}</button></span>`}</td></tr>`).join('')}</tbody></table></div>
       <p class="tiny muted">S/E/E: sueño, estrés y energía del 1 al 5.</p>` : ''}
     ${mets.length ? `<div class="sec-title">${asCoach ? 'Su cuerpo' : 'Tu cuerpo'}: inicio y ahora</div>${bodyTableHTML(mets, c)}` : ''}
     ${trainingFor(c.id) ? weeklyHTML(logs, mets) : ''}
@@ -4760,6 +4760,32 @@ const ACT = {
     toast('Plan quitado'); render();
   },
   async delPayment(el){ if (!(await confirmBox('Borrar pago', 'Se borrará este pago apuntado a mano.', 'Borrar', true))) return; await api.deletePayment(el.dataset.id); toast('Pago borrado'); render(); },
+  async editMetric(el){
+    const mets = await api.metrics(curCid()).catch(() => []), m0 = mets.find(x => x.id === el.dataset.id); if (!m0) return toast('No encuentro ese registro');
+    const F = [['weight_kg','Peso','kg'],['height_cm','Altura','cm'],['waist_cm','Cintura','cm'],['hip_cm','Cadera','cm'],['chest_cm','Pecho','cm'],['arm_cm','Brazo','cm'],['thigh_cm','Muslo','cm'],
+      ['body_fat','Grasa','%'],['visceral_fat','Grasa visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X.map(([k, l, u]) => [k, l, u])];
+    const val = v => v == null || v === '' ? '' : String(v).replace('.', ',');
+    const sc = (k, l) => `<label class="f">${l} (1-5)<input class="in" inputmode="numeric" data-mk="${k}" value="${val(m0[k])}"></label>`;
+    modal(`<h2>Editar medidas</h2>
+      <label class="f" style="margin:8px 0">Fecha<input class="in" type="date" data-mk="date" value="${esc(m0.date)}"></label>
+      <div class="grid2">${F.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-mk="${k}" value="${esc(val(m0[k]))}"></label>`).join('')}</div>
+      <div class="grid3" style="margin-top:8px">${sc('sleep','Sueño')}${sc('stress','Estrés')}${sc('energy','Energía')}</div>
+      <label class="f" style="margin-top:8px">Notas<textarea class="in" data-mk="notes" rows="2">${esc(m0.notes || '')}</textarea></label>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok">Guardar cambios</button></div>`, (md, close) => {
+      md.querySelector('[data-x=no]').onclick = close;
+      const ok = md.querySelector('[data-x=ok]');
+      ok.onclick = async () => {
+        const row = {...m0}; delete row._pending;
+        md.querySelectorAll('[data-mk]').forEach(i => { const k = i.dataset.mk;
+          if (k === 'date') row.date = i.value || m0.date; else if (k === 'notes') row.notes = i.value.trim();
+          else if (['sleep','stress','energy'].includes(k)){ const v = parseInt(i.value); row[k] = v >= 1 && v <= 5 ? v : null; }
+          else row[k] = num(i.value); });
+        ok.disabled = true; ok.textContent = 'Guardando…';
+        try { await api.saveMetric(row); close(); toast('Medidas actualizadas'); render(); }
+        catch(e){ ok.disabled = false; ok.textContent = 'Guardar cambios'; toast(isNetErr(e) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido guardar: ${e.message || 'error'}`, 6000); }
+      };
+    });
+  },
   async delMetric(el){ if (!(await confirmBox('Borrar medidas', 'Se borrará este registro.', 'Borrar', true))) return; await api.deleteMetric(el.dataset.id); toast('Registro borrado'); render(); },
 };
 document.addEventListener('click', async e => {
@@ -5167,7 +5193,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 60;
+const APP_VERSION = 61;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
