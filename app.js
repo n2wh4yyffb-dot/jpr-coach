@@ -977,14 +977,17 @@ function restTimer(secs, label = ''){
   if (!secs){ bar && bar.remove(); keepAwake(false); return; }
   audioUnlock(); keepAwake(true);
   if (!bar){ bar = document.createElement('div'); bar.id = 'restbar'; document.body.appendChild(bar); }
+  bar._st = '';
   const end = Date.now() + secs * 1000; let fired = false;
   const draw = () => {
     if (S.view !== 'session'){ clearInterval(restT); bar.remove(); keepAwake(false); return; }
     const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+    if (left && bar._st === 'run'){ const n = bar.querySelector('.rb-n'), t = mmss(left); if (n && n.textContent !== t) n.textContent = t; return; }
+    bar._st = left ? 'run' : 'go';
     bar.className = left ? '' : 'go';
     bar.innerHTML = left ? `<div class="rb-l"><span>Descanso</span>${label ? `<small>${esc(label)}</small>` : ''}</div><b class="rb-n">${mmss(left)}</b><div class="rb-btns"><button data-r="15">+15 s</button><button data-r="x">Saltar</button></div>`
       : `<div class="rb-l"><span>¡Ya!</span><small>Descanso terminado</small></div><b class="rb-n">Siguiente serie</b><div class="rb-btns"><button data-r="x">OK</button></div>`;
-    bar.querySelectorAll('button').forEach(b => b.onclick = () => b.dataset.r === 'x' ? (clearInterval(restT), bar.remove(), keepAwake(false)) : restTimer(left + 15, label));
+    bar.querySelectorAll('button').forEach(b => b.onclick = () => { if (b.dataset.r === 'x'){ clearInterval(restT); bar.remove(); keepAwake(false); } else { bar._st = ''; restTimer(Math.max(0, Math.round((end - Date.now()) / 1000)) + 15, label); } });
     if (!left && !fired){ fired = true; clearInterval(restT); restAlarm(); keepAwake(false); }
   };
   draw(); restT = setInterval(draw, 500);
@@ -3094,13 +3097,29 @@ VIEWS.session = async () => {
     <button class="btn gold block" style="margin-top:14px" data-act="sessionSave">${icon('check')} ${s._edit ? 'Guardar cambios' : 'Guardar entreno'}</button>
     <p class="tiny muted center">Marca cada serie con el check al terminarla: se rellena con lo que aparece en gris si no lo has cambiado y empieza a contar el descanso. RIR: repeticiones que te quedaban en reserva.</p>`, {backBtn: true, sub: s._edit ? 'Corregir entreno' : 'Entreno de hoy', right: s._t0 ? `<div class="sesst" title="Tiempo de sesión"><small>Sesión</small><b id="sessClock">${hms(Math.floor((Date.now() - s._t0) / 1000))}</b></div>` : ''});
 };
+/* En el iPhone, al abrir el teclado la pantalla se movía y el campo quedaba tapado por la cabecera o el teclado.
+   Al enfocar un dato del entreno lo dejamos centrado en la parte visible y lo mantenemos ahí mientras el teclado cambia de tamaño. */
+function sessKeepVisible(){
+  const app = document.getElementById('app'); if (!app || app._kv) return; app._kv = true;
+  const fit = () => {
+    const el = document.activeElement; if (S.view !== 'session' || !el || !el.matches || !el.matches('#app input.in, #app textarea')) return;
+    const vv = window.visualViewport, top = (document.querySelector('#app .top')?.getBoundingClientRect().bottom || 0) + 8;
+    const bar = document.getElementById('restbar'), vh = vv ? vv.height + vv.offsetTop : window.innerHeight;
+    const bottom = Math.min(vh, bar ? bar.getBoundingClientRect().top : vh) - 8, r = el.getBoundingClientRect();
+    if (r.top < top || r.bottom > bottom) window.scrollBy(0, (r.top + r.bottom) / 2 - (top + bottom) / 2);
+  };
+  let tm = 0; const later = () => { clearTimeout(tm); tm = setTimeout(fit, 120); };
+  app.addEventListener('focusin', () => { later(); setTimeout(fit, 450); });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', later);
+}
 VIEWS.session.mount = () => {
   bindDraft(); sessPersist();
   document.querySelectorAll('[data-path]').forEach(el => el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', sessPersist));
   clearInterval(sessT);
   sessT = setInterval(() => { const el = document.getElementById('sessClock');
     if (S.view !== 'session' || !el || !S.draft?._t0){ if (S.view !== 'session') clearInterval(sessT); return; }
-    el.textContent = hms(Math.floor((Date.now() - S.draft._t0) / 1000)); }, 1000);
+    const t = hms(Math.floor((Date.now() - S.draft._t0) / 1000)); if (el.textContent !== t) el.textContent = t; }, 1000);
+  sessKeepVisible();
 };
 
 
@@ -5035,7 +5054,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 58;
+const APP_VERSION = 59;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
