@@ -2165,6 +2165,7 @@ const FOODS_BASE = [
   // Cereales, pan y tubérculos
   ['Copos de avena', 372, 13.5, 59, 7, 0, 'avena|copos avena|harina de avena'],
   ['Copos de avena sin gluten', 372, 13.5, 59, 7, 0, 'avena sin gluten|harina de avena sin gluten'],
+  ['Crema de arroz', 370, 7, 81, 1, 0, 'crema arroz|cream of rice|harina de arroz precocida'],
   ['Muesli sin azúcar', 360, 10, 62, 6, 0, 'muesli'],
   ['Cereales corn flakes', 378, 7, 84, 0.9, 0, 'corn flakes|copos de maiz'],
   ['Arroz', 354, 7, 78, 0.6, 0, 'arroz blanco|arroz basmati|arroz redondo|basmati|arroz vaporizado'],
@@ -2475,7 +2476,7 @@ const FCATS = [
 const fcatOf = k => FCATS.find(c => c.k === k);
 // Categoría de cada alimento de la tabla base (los que no salen aquí no se cambian: verduras, salsas, dulces, especias…)
 const FOOD_CAT_BASE = {
-  hc: ['Copos de avena','Copos de avena sin gluten','Pasta sin gluten','Pan sin gluten','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
+  hc: ['Copos de avena','Copos de avena sin gluten','Crema de arroz','Pasta sin gluten','Pan sin gluten','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
     'Pan de hamburguesa integral','Pan de pita integral','Tortilla de trigo integral','Tortitas de arroz','Tortitas de maíz','Biscotes integrales','Base de pizza fina','Patata','Boniato','Maíz dulce',
     'Lentejas','Lentejas cocidas','Garbanzos','Garbanzos cocidos','Alubias cocidas'],
   prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Lomo embuchado','Conejo','Jamón serrano',
@@ -2511,7 +2512,7 @@ const RESTR = {
   gluten: {l: 'Celiaquía (sin gluten)', s: 'sin gluten', w: 'gluten',
     y: ['Copos de avena','Muesli sin azúcar','Cereales corn flakes','Pasta','Pasta integral','Pasta cocida','Cuscús','Pan integral','Pan','Pan de hamburguesa integral','Pan de pita integral',
       'Tortilla de trigo integral','Pan rallado','Biscotes integrales','Base de pizza fina','Barrita de proteínas'],
-    m: ['Fiambre de pavo','Jamón cocido extra','Hamburguesa de pollo','Lomo embuchado','Surimi','Proteína en polvo','Batido de proteínas listo para beber','Flan alto en proteína',
+    m: ['Crema de arroz','Fiambre de pavo','Jamón cocido extra','Hamburguesa de pollo','Lomo embuchado','Surimi','Proteína en polvo','Batido de proteínas listo para beber','Flan alto en proteína',
       'Natillas altas en proteína','Yogur alto en proteína','Chocolate negro 85 %','Kétchup','Mayonesa','Salsa de tomate','Crema de verduras','Gazpacho','Edamame','Hummus'],
     rx: /\b(pan|pasta|macarr|espagu|tallarin|fideo|trigo|cuscus|seitan|cebada|centeno|espelta|avena|muesli|cereal|biscote|pizza|galleta|bollo|croissant|harina|rebozad|empanad|pita|wrap)/},
   lactosa: {l: 'Intolerancia a la lactosa', s: 'sin lactosa', w: 'lactosa',
@@ -5034,7 +5035,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 57;
+const APP_VERSION = 58;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
