@@ -2951,7 +2951,7 @@ VIEWS.checkin = async () => {
     const prev = [...mets].reverse().find(m => m.weight_kg != null) || null;
     S.draft = {id: uid(), client_id: S.me.id, date: today(), weight_kg:'', waist_cm:'', hip_cm:'', body_fat:'', visceral_fat:'', muscle_kg:'', chest_cm:'', arm_cm:'', thigh_cm:'',
       sleep:null, stress:null, energy:null, diet:null, comment:'', _prev: prev, _n7: logs.filter(l => daysAgo(l.date) < 7).length};
-    S.ckPhotos = {};
+    S.ckPhotos = {}; S.ckBia = null;
   }
   const m = S.draft, prev = m._prev;
   const lastPhoto = (await api.photos(S.me.id).catch(() => []))[0]?.date;
@@ -2966,8 +2966,11 @@ VIEWS.checkin = async () => {
       <div class="grid2">${f('weight_kg', 'Peso', 'kg', prev ? fmtNum(num(prev.weight_kg)) : '')}${f('waist_cm', 'Cintura', 'cm', prev?.waist_cm != null ? fmtNum(num(prev.waist_cm)) : '')}</div>
       ${f('hip_cm', 'Cadera', 'cm', prev?.hip_cm != null ? fmtNum(num(prev.hip_cm)) : '')}
       ${prev ? `<p class="tiny muted" style="margin:-4px 0 0">En gris, lo que apuntaste la última vez (${esc(relDate(prev.date))}).</p>` : ''}
+      <label class="upl bia-up"><input type="file" accept="image/*" data-bia hidden><span class="upl-box ${S.ckBia ? 'has' : ''}" data-prev="bia" ${S.ckBia ? `style="background-image:url('${URL.createObjectURL(S.ckBia)}')"` : ''}>${icon('camera')}<b>${S.ckBia ? 'Captura añadida' : 'Subir captura de la báscula'}</b><small>Toca aquí</small></span></label>
+        <p class="tiny muted" style="margin:-4px 0 0">Si tu báscula tiene app, sube una captura de la pantalla con todos los datos: los relleno yo y le llega a tu coach.</p>
       <details${BIA_K.some(k => m[k] !== '' && m[k] != null) ? ' open' : ''}><summary class="small">Más medidas (báscula de bioimpedancia, perímetros)</summary>
-        <div class="stack" style="margin-top:10px"><div class="grid3">${f('body_fat','Grasa','%')}${f('visceral_fat','Visceral','nivel')}${f('muscle_kg','Músculo','kg')}</div>
+        <div class="stack" style="margin-top:10px">
+        <div class="grid3">${f('body_fat','Grasa','%')}${f('visceral_fat','Visceral','nivel')}${f('muscle_kg','Músculo','kg')}</div>
         ${biaFields(f)}
         <p class="tiny muted" style="margin:-4px 0 0">Apunta solo los datos que te dé tu báscula.</p>
         <div class="grid3">${f('chest_cm','Pecho','cm')}${f('arm_cm','Brazo','cm')}${f('thigh_cm','Muslo','cm')}</div></div></details>
@@ -2991,7 +2994,16 @@ VIEWS.checkin = async () => {
 };
 VIEWS.checkin.mount = () => {
   bindDraft();
-  document.querySelectorAll('.upl input[type=file]').forEach(inp => inp.onchange = async () => {
+  const bi = document.querySelector('input[data-bia]'); if (bi) bi.onchange = async () => {
+    const blob = await pickPhoto(bi, document.querySelector('[data-prev="bia"]'), 2000); if (!blob) return;
+    S.ckBia = blob; toast('Leyendo la captura… (la primera vez tarda unos segundos)', 15000);
+    try { const v = await biaFromImage(blob); const n = Object.keys(v).length;
+      Object.entries(v).forEach(([k, x]) => { S.draft[k] = String(x).replace('.', ','); });
+      toast(n ? `He leído ${n} datos de la captura. Revísalos antes de enviar.` : 'No he podido leer los datos, pero la captura se enviará a tu coach. Si quieres, escríbelos a mano.', 5000);
+      render();
+    } catch(e){ toast((e && e.message) || 'No he podido leer la captura; se enviará igualmente a tu coach.', 5000); render(); }
+  };
+  document.querySelectorAll('.upl input[type=file][data-pose]').forEach(inp => inp.onchange = async () => {
     const blob = await pickPhoto(inp, document.querySelector(`[data-prev="${inp.dataset.pose}"]`));
     if (blob) S.ckPhotos[inp.dataset.pose] = blob;
   });
@@ -3309,7 +3321,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
   const MET = [['weight_kg','Peso','kg'],['waist_cm','Cintura','cm'],['hip_cm','Cadera','cm'],['body_fat','% grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Músculo','kg']];
   const mPts = mets.filter(m => m[metric] != null).map(m => ({x: m.date, y: num(m[metric])}));
   return `
-    ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
+    ${asCoach ? `<button class="btn light block" data-act="biaNew">${icon('camera')} Añadir captura de bioimpedancia</button>` : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
     ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
     <div class="card">
@@ -3645,7 +3657,7 @@ document.addEventListener('visibilitychange', () => {
 /* =====================================================================
    Fotos de progreso y documentos
    ===================================================================== */
-const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+const cap = s => s === 'bascula' ? 'Báscula' : s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 const curCid = () => S.me.role === 'coach' ? S.p.id : S.me.id;
 const fmtSize = b => !b ? '' : b >= 1e6 ? `${fmtNum(b / 1e6, 1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
 async function compressImage(file, max = 1280, q = .8){
@@ -3665,11 +3677,11 @@ async function compressImage(file, max = 1280, q = .8){
   return blob;
 }
 // Prepara la foto nada más elegirla: en Android la foto elegida puede dejar de poder leerse al cabo de unos minutos
-async function pickPhoto(inp, box){
+async function pickPhoto(inp, box, max){
   const f = inp.files && inp.files[0]; if (!f) return null;
   box.classList.add('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Preparando…');
   try {
-    const blob = await compressImage(f);
+    const blob = await compressImage(f, max);
     box.style.backgroundImage = `url("${URL.createObjectURL(blob)}")`; box.classList.add('has');
     return blob;
   } catch(e){
@@ -3677,6 +3689,103 @@ async function pickPhoto(inp, box){
     toast(e && /^No se ha podido/.test(e.message) ? e.message : `No se ha podido leer esa foto${e && e.message ? ` (${e.message})` : ''}. Prueba a hacerla con la cámara o elige otra.`, 6000);
     return null;
   } finally { box.classList.remove('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Toca aquí'); inp.value = ''; }
+}
+/* Lee los datos de una captura de báscula de bioimpedancia a partir de las palabras del OCR (texto + caja). */
+const BIA_RULES = [
+  ['lean_kg', /sin\s*grasa|magra|lean|fat.?free/],
+  ['subcut_fat', /subcut/],
+  ['visceral_fat', /visceral/],
+  ['skeletal_pct', /esque|skelet/],
+  ['bone_kg', /[oóeé]sea|[oóeé]seo|bone/],
+  ['metabolic_age', /edad|age/],
+  ['bmr_kcal', /basal|bmr|tmb|metab[oó]lica\b(?!.*edad)/],
+  ['water_pct', /agua|water|h[ií]drica/],
+  ['protein_pct', /prote/],
+  ['body_fat', /grasa|fat/],
+  ['muscle_kg', /m[uú]sc|muscle/],
+  ['bmi', /\bimc\b|\bbmi\b/],
+  ['weight_kg', /\bp[eao]so\b|weight/],
+];
+const BIA_RANGE = {weight_kg:[25,300], bmi:[10,70], body_fat:[2,70], subcut_fat:[1,70], visceral_fat:[1,40], muscle_kg:[10,150], skeletal_pct:[15,80],
+  bone_kg:[0.5,10], lean_kg:[15,200], metabolic_age:[10,110], bmr_kcal:[600,5000], water_pct:[20,85], protein_pct:[3,35]};
+const BIA_BADGE = /^(promedio|excelente|bueno|buena|normal|alto|alta|bajo|baja|est[aá]ndar|por|encim\S*|debajo|ideal|insuficiente|excesivo|elevado|ok)$/i;
+function biaParse(words, W){
+  const ws = words.map(w => ({...w, t: String(w.t || '').trim(), cx: (w.x0 + w.x1) / 2, h: w.y1 - w.y0})).filter(w => w.t);
+  const numRe = /^(\d{1,4}(?:[.,]\d{1,2})?)(%|kg|kcal)?$/i;
+  const nums = ws.map((w, i) => { const m = w.t.replace(/[^\d.,%a-z]/gi, '').match(numRe); return m ? {...w, i, v: parseFloat(m[1].replace(',', '.')), u: (m[2] || '').toLowerCase()} : null; }).filter(Boolean);
+  nums.forEach(n => { const nx = ws[n.i + 1]; if (!n.u && nx && Math.abs(nx.y0 - n.y0) < n.h && /^(%|kg|1g|kcal|lb)$/i.test(nx.t)) n.u = nx.t.replace(/^1g$/i, 'kg').toLowerCase(); });
+  const isLabel = w => /[a-záéíóúñ]{2,}/i.test(w.t) && !BIA_BADGE.test(w.t) && !numRe.test(w.t);
+  const out = {}, src = {};
+  for (const n of nums){
+    // 1) Diseño en tarjetas: la etiqueta está encima, centrada en la misma columna
+    let lab = ws.filter(w => isLabel(w) && w.y1 <= n.y0 + 4 && w.y0 >= n.y0 - 4.6 * n.h && Math.abs(w.cx - n.cx) < 0.16 * W);
+    // 2) Diseño en lista: la etiqueta está a la izquierda, en la misma fila
+    if (!lab.length) lab = ws.filter(w => isLabel(w) && w.x1 < n.x0 && Math.abs((w.y0 + w.y1) / 2 - (n.y0 + n.y1) / 2) < n.h * 0.7);
+    if (!lab.length) continue;
+    // nos quedamos con las líneas de etiqueta más cercanas (máx. 3 líneas)
+    lab.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+    const text = lab.map(w => w.t).join(' ').toLowerCase().replace(/\.{2,}|…/g, ' ');
+    const rule = BIA_RULES.find(([, re]) => re.test(text)); if (!rule) continue;
+    const k = rule[0]; let v = n.v;
+    if (k === 'muscle_kg' && n.u === '%') continue;
+    if (k === 'skeletal_pct' && n.u === 'kg') continue;
+    if (k === 'body_fat' && n.u === 'kg') continue;
+    if (k === 'weight_kg' && n.u === 'lb') v = Math.round(v * 0.4536 * 100) / 100;
+    const [lo, hi] = BIA_RANGE[k]; if (v < lo || v > hi) continue;
+    if (out[k] == null || (src[k] && src[k].dist > Math.abs(lab.at(-1).y1 - n.y0))) { out[k] = v; src[k] = {dist: Math.abs(lab.at(-1).y1 - n.y0)}; }
+  }
+  return out;
+}
+// Etiquetas de todos los datos de la báscula (para enseñarlos al leer una captura)
+const BIA_ALL = [['weight_kg','Peso','kg'],['body_fat','Grasa','%'],['visceral_fat','Grasa visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X.map(([k, l, u]) => [k, l, u])];
+let _tess = null;
+function loadTesseract(){
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  return _tess || (_tess = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    sc.onload = () => res(window.Tesseract); sc.onerror = () => { _tess = null; rej(new Error('No se ha podido cargar el lector de capturas. Revisa la conexión.')); }; document.head.appendChild(sc); }));
+}
+/* Lee una captura de la app de la báscula y devuelve los datos encontrados: {weight_kg: 83.55, body_fat: 15.8, ...} */
+async function biaFromImage(blob){
+  const T = await loadTesseract();
+  const w = await T.createWorker('spa');
+  try {
+    const {data} = await w.recognize(blob, {}, {blocks: true});
+    const words = []; (data.blocks || []).forEach(b => b.paragraphs.forEach(p => p.lines.forEach(l => l.words.forEach(x => words.push({t: x.text, x0: x.bbox.x0, y0: x.bbox.y0, x1: x.bbox.x1, y1: x.bbox.y1})))));
+    const bmp = await createImageBitmap(blob); const W = bmp.width; bmp.close && bmp.close();
+    return biaParse(words, W);
+  } finally { w.terminate(); }
+}
+const biaSummary = vals => BIA_ALL.filter(([k]) => vals[k] != null).map(([k, l, u]) => `${l} ${fmtNum(vals[k])}${u ? ' ' + u : ''}`).join(' · ');
+/* Coach: añadir una captura de bioimpedancia al registro del cliente */
+function biaModal(cid){
+  let blob = null, vals = {};
+  modal(`<h2>Captura de bioimpedancia</h2><p class="small muted">Sube la captura de la app de la báscula. Leo los datos y los añado a las medidas de ese día.</p>
+    <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="biaDate" value="${today()}"></label>
+    <label class="upl" style="display:block"><input type="file" accept="image/*" id="biaFile" hidden><span class="upl-box" data-prev="bia" style="aspect-ratio:auto;min-height:120px">${icon('camera')}<b>Elegir captura</b><small>Toca aquí</small></span></label>
+    <div id="biaVals" class="stack" style="margin-top:12px"></div>
+    <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok" disabled>Guardar</button></div>`, (m, close) => {
+    const box = m.querySelector('#biaVals'), ok = m.querySelector('[data-x=ok]');
+    const draw = () => { box.innerHTML = `<div class="small muted">${Object.keys(vals).length ? `He leído ${Object.keys(vals).length} datos. Revísalos antes de guardar:` : 'No he encontrado datos. Escríbelos a mano:'}</div>
+      <div class="grid2">${BIA_ALL.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-bk="${k}" value="${vals[k] != null ? esc(String(vals[k]).replace('.', ',')) : ''}"></label>`).join('')}</div>`; ok.disabled = false; };
+    m.querySelector('#biaFile').onchange = async e => {
+      const inp = e.target; blob = await pickPhoto(inp, m.querySelector('[data-prev=bia]'), 2000); if (!blob) return;
+      box.innerHTML = '<div class="small muted">Leyendo la captura… (la primera vez tarda unos segundos)</div>';
+      try { vals = await biaFromImage(blob); } catch(err){ vals = {}; toast(err.message || 'No he podido leer la captura', 5000); }
+      draw();
+    };
+    m.querySelector('[data-x=no]').onclick = close;
+    ok.onclick = async () => {
+      m.querySelectorAll('[data-bk]').forEach(i => { const v = num(i.value); if (v == null) delete vals[i.dataset.bk]; else vals[i.dataset.bk] = v; });
+      if (!Object.keys(vals).length) return toast('No hay datos que guardar');
+      ok.disabled = true; ok.textContent = 'Guardando…'; const date = m.querySelector('#biaDate').value || today();
+      try {
+        const mets = await api.metrics(cid).catch(() => []), same = mets.find(x => x.date === date);
+        await api.saveMetric({...(same || {id: uid(), client_id: cid, date}), ...vals});
+        if (blob) await api.uploadPhoto({id: uid(), client_id: cid, date, pose: 'bascula', notes: 'Captura de bioimpedancia'}, blob).catch(() => toast('Datos guardados, pero la captura no se ha podido subir'));
+        close(); toast(same ? 'Datos añadidos a las medidas de ese día' : 'Medidas guardadas'); render();
+      } catch(err){ ok.disabled = false; ok.textContent = 'Guardar'; toast(isNetErr(err) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido guardar: ${err.message || 'error'}`, 6000); }
+    };
+  });
 }
 /* ---------- Foto de perfil ---------- */
 const AV = {};                                   // ruta -> {u: enlace firmado, exp}
@@ -4556,16 +4665,19 @@ const ACT = {
         try { el.textContent = `Subiendo fotos ${up + 1} de ${photos.length}`; await api.uploadPhoto({id: uid(), client_id: d.client_id, date: d.date, pose}, await compressImage(f)); up++; }
         catch(e){ photoErr = isNetErr(e) ? 'sin conexión' : (e && e.message) || 'error desconocido'; }
       }
+      let biaUp = '';
+      if (S.ckBia){ try { el.textContent = 'Subiendo la captura de la báscula'; await api.uploadPhoto({id: uid(), client_id: d.client_id, date: d.date, pose: 'bascula', notes: 'Captura de bioimpedancia'}, S.ckBia); biaUp = 'Captura de la báscula: en Progreso › Fotos'; }
+        catch(e){ biaUp = `Captura de la báscula: no se ha podido subir (${isNetErr(e) ? 'sin conexión' : (e && e.message) || 'error'})`; } }
       const p = d._prev, dw = p && m.weight_kg != null ? m.weight_kg - num(p.weight_kg) : null;
       const line = (l, v, u, pv) => v == null ? null : `${l}: ${fmtNum(v)} ${u}${pv != null ? ` (${v - num(pv) === 0 ? '±0' : sign(v - num(pv))})` : ''}`;
       const body = ['Check-in',
         line('Peso', m.weight_kg, 'kg', p?.weight_kg), line('Cintura', m.waist_cm, 'cm', p?.waist_cm), line('Cadera', m.hip_cm, 'cm', p?.hip_cm),
         (bia => bia.length ? `Báscula: ${bia.join(' · ')}` : null)([['body_fat','Grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X].filter(([k]) => m[k] != null).map(([k, l, u]) => `${l} ${fmtNum(m[k])}${u ? ' ' + u : ''}`)),
         trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/5 · Sueño ${d.sleep}/5 · Estrés ${d.stress}/5 · Energía ${d.energy}/5`,
-        up ? `Fotos: ${up}` : null, photoErr ? `Fotos: no se han podido subir (${photoErr})` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
+        up ? `Fotos: ${up}` : null, biaUp || null, photoErr ? `Fotos: no se han podido subir (${photoErr})` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
       await saveOrQueue('msg', {id: uid(), client_id: d.client_id, sender_id: S.me.id, body}).catch(() => {});
       toast(photoErr ? `Check-in enviado, pero alguna foto no se ha subido (${photoErr}). Súbela luego en Progreso.` : r._pending ? 'Guardado en el móvil. Se enviará al volver la conexión.' : (dw != null && dw < 0 ? '¡Check-in enviado! Vas por buen camino' : '¡Check-in enviado!'), 4000);
-      S.ckPhotos = {}; S.stack = []; go('today', {}, false);
+      S.ckPhotos = {}; S.ckBia = null; S.stack = []; go('today', {}, false);
     } catch(e){ toast(e.message); el.disabled = false; el.textContent = 'Enviar check-in'; }
   },
   async payTransfer(){
@@ -4605,6 +4717,7 @@ const ACT = {
   async delLog(el){ if (!(await confirmBox('Borrar entreno', 'Se borrará este entreno del historial.', 'Borrar', true))) return; await api.deleteLog(el.dataset.id); toast('Entreno borrado'); render(); },
   cmpPose: el => { S.p.cmpPose = el.dataset.v; S.p.cmpA = S.p.cmpB = null; render(); },
   photoNew: () => photoModal(curCid()),
+  biaNew: () => biaModal(curCid()),
   photoView: el => {
     const p = (S.cache.photos || []).find(x => x.id === el.dataset.id); if (!p) return;
     const u = (S.cache.urls || {})[p.path];
@@ -5054,7 +5167,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 59;
+const APP_VERSION = 60;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
