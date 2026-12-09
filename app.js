@@ -1362,6 +1362,9 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
   ${nudgeHTML(ncl, nhov.links || [])}
+  <div class="sec-title">Formulario de inicio</div>
+  <div class="card row between" style="gap:12px"><div class="grow"><b>Preguntas para clientes nuevos</b><div class="small muted">${(S.settings || {}).intake_form ? 'Tu versión personalizada' : 'Versión original'} · ${IFS().length} apartados. Cambia, añade o quita apartados, preguntas y opciones.</div></div>
+    <button class="btn gold" data-act="openFormEdit">${icon('edit')} Editar</button></div>
   <div class="sec-title">Mensaje de bienvenida</div>
   <form class="card stack" id="fWelcome">
     <label class="f">Cuándo sale<select class="in" name="mode">
@@ -5044,35 +5047,37 @@ const ALERG = ['Celiaquía (sin gluten estricto)', 'Sensibilidad al gluten no ce
   'Alergia a frutos secos o cacahuete', 'Alergia al pescado o al marisco', 'Alergia a la soja', 'Intolerancia a la fructosa o al sorbitol', 'SIBO o colon irritable (dieta baja en FODMAP)', 'Otra', 'Ninguna'];
 const isMujer = a => a.sex === 'Mujer';
 const anyBut = k => a => (a[k] || []).some(x => !NONE.includes(x));
-const IF_STEPS = [
+const IF_DEFAULT = [
   {t: 'Tú y tu objetivo', f: [
     {k: 'birth_date', t: 'date', l: 'Fecha de nacimiento', req: 1},
     {k: 'sex', t: 'radio', l: 'Sexo', o: ['Mujer', 'Hombre'], req: 1},
     {k: 'phone', t: 'text', l: 'Teléfono / WhatsApp'},
     {k: 'city', t: 'text', l: 'Ciudad / País'},
     {k: 'job', t: 'text', l: 'Profesión'},
+    {k: 'instagram', t: 'text', l: 'Usuario de Instagram', ph: '@tuusuario'},
     {k: 'goals', t: 'checks', l: 'Objetivo principal (puedes marcar más de uno)', req: 1, o: ['Perder grasa / barriga', 'Ganar músculo', 'Ganar fuerza', 'Perder grasa y ganar músculo',
       'Mejorar salud o analíticas', 'Rendimiento deportivo', 'Más energía y mejores digestiones', 'Llevarme mejor con la comida', 'Otro']},
     {k: 'why', t: 'area', l: '¿Qué quieres conseguir en estos 3 meses y por qué ahora?', req: 1},
     {k: 'event', t: 'radio', l: '¿Tienes una competición o evento con fecha?', o: ['Sí', 'No'], req: 1},
-    {k: 'event_name', t: 'text', l: '¿Cuál?', ph: 'HYROX Madrid, boda, viaje...', show: a => a.event === 'Sí'},
-    {k: 'event_date', t: 'date', l: 'Fecha', show: a => a.event === 'Sí'},
+    {k: 'event_name', t: 'text', l: '¿Cuál?', ph: 'HYROX Madrid, boda, viaje...', c: {k: 'event', v: ['Sí']}},
+    {k: 'event_date', t: 'date', l: 'Fecha', c: {k: 'event', v: ['Sí']}},
     {k: 'commit', t: 'scale', l: 'Compromiso real (1 poco, 10 total)', req: 1},
     {k: 'block', t: 'area', l: '¿Qué crees que te ha frenado hasta ahora?'},
     {k: 'source', t: 'radio', l: '¿Cómo me has conocido?', o: ['Instagram', 'TikTok', 'Facebook', 'Recomendación de un cliente', 'Otro']},
+    {k: 'trainer', t: 'radio', l: '¿Entrenas ahora con alguien?', o: ['Sí, contigo', 'Sí, con otro entrenador', 'Entreno por mi cuenta', 'No entreno']},
   ]},
   {t: 'Salud y seguridad', f: [
     {t: 'info', l: 'Antes de entrenar necesito saber si hay algo que deba tener en cuenta. Contesta Sí o No a cada pregunta.'},
     ...PARQ.map((l, i) => ({k: 'parq' + i, t: 'yn', l, req: 1})),
     {k: 'pat', t: 'checks', l: 'Enfermedades diagnosticadas', req: 1, o: ['Diabetes tipo 1', 'Diabetes tipo 2', 'Hipertensión', 'Colesterol o triglicéridos altos', 'Hipotiroidismo', 'Hipertiroidismo',
       'SOP', 'Anemia', 'Enfermedad cardiovascular', 'Enfermedad renal', 'Hígado graso', 'TCA (trastorno de la conducta alimentaria)', 'Ansiedad / Depresión', 'Otra', 'Ninguna']},
-    {k: 'pat_det', t: 'area', l: 'Cuéntame un poco más (desde cuándo, si está controlada, quién te la lleva)', show: anyBut('pat')},
+    {k: 'pat_det', t: 'area', l: 'Cuéntame un poco más (desde cuándo, si está controlada, quién te la lleva)', c: {k: 'pat', any: 1}},
     {k: 'alerg', t: 'checks', l: 'Alergias, intolerancias y dietas especiales', req: 1, o: ALERG},
-    {k: 'alerg_det', t: 'area', l: '¿Qué te pasa si lo comes? (aunque sea poca cantidad)', show: anyBut('alerg')},
+    {k: 'alerg_det', t: 'area', l: '¿Qué te pasa si lo comes? (aunque sea poca cantidad)', c: {k: 'alerg', any: 1}},
     {k: 'med', t: 'checks', l: 'Medicación que tomas ahora', req: 1, o: ['Ozempic / Wegovy / Mounjaro (GLP-1)', 'Metformina', 'Tiroides (Eutirox...)', 'Tensión o betabloqueantes',
       'Antidepresivos o ansiolíticos', 'Anticonceptivos hormonales', 'Terapia hormonal (menopausia o testosterona)', 'Otra', 'Ninguna']},
     {k: 'med_det', t: 'area', l: 'Nombre y dosis de la medicación, y suplementos que tomas (proteína, creatina, vitaminas...)'},
-    {k: 'mujer', t: 'checks', l: 'Si eres mujer', o: ['Embarazo', 'Lactancia', 'Menopausia / Perimenopausia', 'Ciclo irregular', 'Reglas muy dolorosas', 'Nada de esto'], req: 1, show: isMujer},
+    {k: 'mujer', t: 'checks', l: 'Si eres mujer', o: ['Embarazo', 'Lactancia', 'Menopausia / Perimenopausia', 'Ciclo irregular', 'Reglas muy dolorosas', 'Nada de esto'], req: 1, c: {k: 'sex', v: ['Mujer']}},
     {k: 'digest', t: 'checks', l: '¿Cómo vas de digestiones? (lo que te pase a menudo)', req: 1, o: ['Bien, sin problemas', 'Hinchazón o gases', 'Estreñimiento', 'Diarrea o tránsito rápido', 'Ardor o reflujo', 'Pesadez después de comer']},
     {k: 'family', t: 'text', l: 'Enfermedades en tu familia directa (diabetes, colesterol, corazón...)'},
     {k: 'blood', t: 'radio', l: '¿Tienes una analítica de sangre del último año?', o: ['Sí, te la envío', 'No']},
@@ -5106,11 +5111,13 @@ const IF_STEPS = [
     {k: 'extra', t: 'checks', l: 'Además', o: ['Hijos pequeños a cargo', 'Viajo a menudo', 'Como fuera a menudo', 'Mucho café o té', 'Fumo']},
     {k: 'phone_os', t: 'radio', l: 'Tu móvil', o: ['iPhone', 'Android']},
     {k: 'sport', t: 'area', l: '¿Qué deporte haces ahora y cuántos días? (fuerza, HYROX, running, pádel...)', req: 1, ph: 'Si ahora no haces nada, pon "nada"'},
+    {k: 'train_days', t: 'radio', l: 'Días de entreno a la semana', o: ['Ninguno', '1-2', '3-4', '5 o más']},
+    {k: 'train_dur', t: 'radio', l: 'Duración media de cada sesión', o: ['Menos de 45 min', '45-60 min', '60-90 min', 'Más de 90 min']},
     {k: 'train_time', t: 'radio', l: '¿A qué hora sueles entrenar?', o: ['Mañana', 'Mediodía', 'Tarde', 'Noche', 'No entreno']},
     {k: 'fasted', t: 'radio', l: '¿Entrenas en ayunas?', o: ['Sí', 'No', 'A veces']},
     {k: 'exp', t: 'radio', l: 'Experiencia con pesas', o: ['Nunca he entrenado con pesas', 'Menos de 1 año', '1-3 años', 'Más de 3 años'], req: 1, tr: 1},
     {k: 'place', t: 'radio', l: '¿Dónde vas a entrenar?', o: ['Gimnasio', 'En casa', 'Los dos'], req: 1, tr: 1},
-    {k: 'material', t: 'area', l: '¿Qué material tienes en casa?', ph: 'Mancuernas de 2 a 20 kg, banco, gomas...', tr: 1, show: a => a.place && a.place !== 'Gimnasio'},
+    {k: 'material', t: 'area', l: '¿Qué material tienes en casa?', ph: 'Mancuernas de 2 a 20 kg, banco, gomas...', tr: 1, c: {k: 'place', v: ['En casa', 'Los dos']}},
     {k: 'days_av', t: 'radio', l: 'Días que puedes entrenar de verdad', o: ['2', '3', '4', '5 o más'], req: 1, tr: 1},
     {k: 'time_av', t: 'radio', l: 'Tiempo por sesión', o: ['30-45 min', '45-60 min', '60-90 min', 'Más de 90 min'], req: 1, tr: 1},
     {k: 'injuries', t: 'area', l: 'Lesiones, dolores u operaciones (ahora o antes) y movimientos que te molestan', req: 1, tr: 1, ph: 'Si no tienes, pon "ninguna"'},
@@ -5132,7 +5139,7 @@ const IF_STEPS = [
     {k: 'out_w', t: 'num', l: 'Comidas fuera de casa a la semana'},
     {k: 'water', t: 'num', l: 'Agua al día (litros)'},
     {k: 'alc', t: 'radio', l: 'Alcohol', o: ['Nunca', '1-2 veces por semana', '3-4 veces por semana', 'Casi a diario'], req: 1},
-    {k: 'alc_qty', t: 'text', l: '¿Qué y cuánto sueles beber cada vez?', ph: '2 cañas, 1 copa de vino...', show: a => a.alc && a.alc !== 'Nunca'},
+    {k: 'alc_qty', t: 'text', l: '¿Qué y cuánto sueles beber cada vez?', ph: '2 cañas, 1 copa de vino...', c: {k: 'alc', v: ['1-2 veces por semana', '3-4 veces por semana', 'Casi a diario']}},
     {k: 'coffee', t: 'num', l: 'Cafés al día'},
     {k: 'soda', t: 'num', l: 'Refrescos o zumos al día'},
     {k: 'weekend', t: 'radio', l: 'Los fines de semana', o: ['Como parecido a diario', 'Me desordeno (cañas, picoteo)', 'Depende de la semana']},
@@ -5159,16 +5166,29 @@ const IF_STEPS = [
     {k: 'diets', t: 'checks', l: 'Dietas que has hecho', o: ['Dieta hipocalórica', 'Ayuno intermitente', 'Keto / Cetogénica', 'Dieta de un nutricionista', 'Batidos / Sustitutivos', 'Otra', 'Ninguna']},
     {k: 'prev', t: 'radio', l: '¿Has trabajado antes con un nutricionista o coach?', o: ['Sí, presencial', 'Sí, online', 'No']},
     {k: 'worked', t: 'area', l: '¿Qué te funcionó, qué no y por qué crees que no funcionó?'},
+    {k: 'rev_day', t: 'radio', l: 'Día preferido para la revisión semanal', o: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']},
+    {k: 'contact', t: 'radio', l: '¿Cómo prefieres que hablemos?', o: ['WhatsApp', 'Correo', 'Llamada / Videollamada']},
     {k: 'more', t: 'area', l: '¿Algo más que deba saber?'},
     {k: 'c_true', t: 'consent', l: 'Confirmo que los datos son ciertos y te avisaré de cualquier cambio en mi salud.', req: 1},
     {k: 'c_data', t: 'consent', l: 'Autorizo a JPR Coach a usar mis datos personales y de salud solo para preparar y seguir mi plan. Puedo retirar este permiso cuando quiera.', req: 1},
     {k: 'c_social', t: 'consent', l: '(Opcional) Autorizo usar mis fotos de antes y después en redes sociales, sin mostrar mi cara.'},
   ]},
 ];
+/* El formulario que ven los clientes: el que guarde el coach en Ajustes (app_settings.intake_form) o, si no hay, el de por defecto */
+function IFS(){
+  const raw = (S.settings || {}).intake_form || '';
+  if (raw !== IFS._raw){ IFS._raw = raw; IFS._v = null;
+    try { const x = raw ? JSON.parse(raw) : null; if (Array.isArray(x) && x.length && x.every(st => st && Array.isArray(st.f))) IFS._v = x; } catch(e){} }
+  return IFS._v || IF_DEFAULT;
+}
+// "Mostrar solo si": la respuesta a otra pregunta es una de estas (o cualquier cosa menos "Ninguna")
+const ifCond = (c, a) => { if (!c || !c.k) return true; const v = a[c.k];
+  if (c.any) return Array.isArray(v) ? v.some(x => !NONE.includes(x)) : !!v && !NONE.includes(v);
+  const vs = c.v || []; if (!vs.length) return true; return Array.isArray(v) ? v.some(x => vs.includes(x)) : vs.includes(v); };
 const ifTr = () => S.draft?._cid ? trainingFor(S.draft._cid) : trainingOn();
-const ifVisible = (f, a, tr = ifTr()) => (!f.tr || tr) && (!f.show || f.show(a));
+const ifVisible = (f, a, tr = ifTr()) => (!f.tr || tr) && (!f.show || f.show(a)) && ifCond(f.c, a);
 const ifEmpty = (f, v) => f.t === 'checks' ? !(v || []).length : f.t === 'consent' ? !v : v == null || String(v).trim() === '';
-const ifMissing = (s, a) => IF_STEPS[s].f.find(f => f.k && f.req && ifVisible(f, a) && ifEmpty(f, a[f.k]));
+const ifMissing = (s, a) => IFS()[s].f.find(f => f.k && f.req && ifVisible(f, a) && ifEmpty(f, a[f.k]));
 const ifKey = () => 'jpr-intake-' + (S.me?.id || '');
 const intakeModeAll = () => { try { return JSON.parse((S.settings || {}).intake_mode || '{}') || {}; } catch(e){ return {}; } };
 
@@ -5214,8 +5234,8 @@ function ifFieldHTML(f, a){
     case 'text': case 'num': case 'date': case 'time':
       return `<label class="f iq" data-q="${f.k}">${esc(f.l)}${req}<input class="in" ${f.t === 'num' ? 'inputmode="decimal"' : `type="${f.t}"`} data-iq="${f.k}" value="${esc(v ?? '')}" placeholder="${esc(f.ph || '')}"></label>`;
     case 'area': return `<label class="f iq" data-q="${f.k}">${esc(f.l)}${req}<textarea class="in" rows="2" data-iq="${f.k}" placeholder="${esc(f.ph || '')}">${esc(v ?? '')}</textarea></label>`;
-    case 'radio': return `<div class="iq" data-q="${f.k}">${head}<div class="iq-chips">${f.o.map(o => chip(o, v === o, 'iqPick')).join('')}</div></div>`;
-    case 'checks': return `<div class="iq" data-q="${f.k}">${head}<div class="iq-chips">${f.o.map(o => chip(o, (v || []).includes(o), 'iqToggle')).join('')}</div></div>`;
+    case 'radio': return `<div class="iq" data-q="${f.k}">${head}<div class="iq-chips">${(f.o || []).map(o => chip(o, v === o, 'iqPick')).join('')}</div></div>`;
+    case 'checks': return `<div class="iq" data-q="${f.k}">${head}<div class="iq-chips">${(f.o || []).map(o => chip(o, (v || []).includes(o), 'iqToggle')).join('')}</div></div>`;
     case 'scale': return `<div class="iq" data-q="${f.k}">${head}<div class="scale s10">${[1,2,3,4,5,6,7,8,9,10].map(n => `<button type="button" class="${+v === n ? 'on' : ''}" data-act="iqPick" data-k="${f.k}" data-v="${n}">${n}</button>`).join('')}</div></div>`;
     case 'yn': return `<div class="iq yn" data-q="${f.k}"><div class="small">${esc(f.l)}${req}</div><div class="iq-chips">${['Sí', 'No'].map(o => chip(o, v === o, 'iqPick')).join('')}</div></div>`;
     case 'consent': return `<label class="check iq" data-q="${f.k}"><input type="checkbox" data-iq="${f.k}" ${v ? 'checked' : ''}><span>${esc(f.l)}${req}</span></label>`;
@@ -5246,9 +5266,10 @@ VIEWS.intake = async () => {
     if (a.phone == null && S.me.phone) a.phone = S.me.phone;
     if (a.birth_date == null && S.me.birth_date) a.birth_date = S.me.birth_date;
     if (a.height_cm == null && S.me.height_cm) a.height_cm = String(S.me.height_cm);
-    S.draft = {_intake: true, a, step: sub ? 0 : Math.min(base.step || 0, IF_STEPS.length - 1), _sub: sub, _subAt: f?.submitted_at || null, _orig: JSON.parse(JSON.stringify(a))};
+    S.draft = {_intake: true, a, step: sub ? 0 : Math.min(base.step || 0, IFS().length - 1), _sub: sub, _subAt: f?.submitted_at || null, _orig: JSON.parse(JSON.stringify(a))};
   }
-  const d = S.draft, st = IF_STEPS[d.step], n = IF_STEPS.length, last = d.step === n - 1, free = !S.intakeReq;
+  if (S.draft.step >= IFS().length) S.draft.step = IFS().length - 1;
+  const d = S.draft, st = IFS()[d.step], n = IFS().length, last = d.step === n - 1, free = !S.intakeReq;
   const navBtns = d._sub
     ? `<div class="grid2" style="margin-top:14px"><button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button><button class="btn light" data-act="iqNext" ${last ? 'disabled' : ''}>Siguiente</button></div>
       <button class="btn gold block" data-act="iqUpdate" style="margin-top:10px">${icon('check')} Guardar cambios</button>`
@@ -5317,7 +5338,7 @@ const intakeActs = {
   iqBack(){ const d = S.draft; if (d.step > 0){ d.step--; ifSaveSoon(true); S.nav = true; window.scrollTo(0, 0); render(); } },
   async iqSend(el){
     const d = S.draft, a = d.a, id = S.me.id;
-    for (let s = 0; s < IF_STEPS.length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
+    for (let s = 0; s < IFS().length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
     el.disabled = true; el.textContent = 'Enviando...'; clearTimeout(ifTimer);
     const wasReq = S.intakeReq; a._metric_id = a._metric_id || uid(); a._metric_date = a._metric_date || today();
     try {
@@ -5341,9 +5362,9 @@ const intakeActs = {
   async iqUpdate(el){
     const d = S.draft, a = d.a, id = d._cid || S.me.id;
     if (d._coach) return intakeCoachSave(el);
-    for (let s = 0; s < IF_STEPS.length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
+    for (let s = 0; s < IFS().length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
     const tr = ifTr(), ch = [];
-    IF_STEPS.forEach(st => st.f.forEach(f => { if (!f.k || f.t === 'photos' || !ifVisible(f, a, tr)) return;
+    IFS().forEach(st => st.f.forEach(f => { if (!f.k || f.t === 'photos' || !ifVisible(f, a, tr)) return;
       const o = ifVal(f, d._orig[f.k]), n = ifVal(f, a[f.k]); if (o !== n) ch.push(`• ${f.l.replace(/\s*\(.*$/, '')}: ${o || '(vacío)'} → ${n || '(vacío)'}`); }));
     if (JSON.stringify(a.photos || {}) !== JSON.stringify(d._orig.photos || {})) ch.push('• Ha subido fotos de partida nuevas');
     if (!ch.length){ toast('No has cambiado nada'); return; }
@@ -5391,7 +5412,7 @@ const startMetric = mets => mets.find(m => /medidas de (inicio|partida)|formular
 function intakeCoachCardHTML(c, f){
   const mode = intakeModeAll()[c.id] || 'auto', fl = f?.status === 'submitted' ? intakeFlags(f.answers || {}) : [];
   const st = f?.status === 'submitted' ? `<span class="ck-tag ok">Enviado ${esc(relDate((f.submitted_at || '').slice(0, 10)))}</span>`
-    : f ? `<span class="ck-tag">A medias · paso ${(f.step || 0) + 1} de ${IF_STEPS.length}</span>` : `<span class="ck-tag">Sin empezar</span>`;
+    : f ? `<span class="ck-tag">A medias · paso ${(f.step || 0) + 1} de ${IFS().length}</span>` : `<span class="ck-tag">Sin empezar</span>`;
   const how = mode === 'ask' ? 'Se lo pides tú: no puede usar la app hasta enviarlo.' : mode === 'skip' ? 'No se le pide.' : 'Automático: se le pide al entrar mientras no tenga un plan activo.';
   return `<div class="sec-title">Formulario de inicio</div><div class="card stack">
     <div class="row between"><b>Formulario de inicio</b>${st}</div>
@@ -5404,6 +5425,98 @@ function intakeCoachCardHTML(c, f){
   </div>`;
 }
 const ifVal = (f, v) => f.t === 'checks' ? (v || []).join(', ') : f.t === 'consent' ? (v ? 'Sí' : 'No') : f.t === 'photos' ? Object.keys(v || {}).join(', ') + ' (en Progreso)' : f.t === 'date' && v ? fmtDate(v, {day: 'numeric', month: 'long', year: 'numeric'}) : String(v ?? '');
+/* ---------- Coach: editar el formulario de inicio ---------- */
+const FE_TYPES = [['text', 'Texto corto'], ['area', 'Texto largo'], ['num', 'Número'], ['date', 'Fecha'], ['time', 'Hora'], ['radio', 'Una opción'], ['checks', 'Varias opciones'],
+  ['scale', 'Escala 1 a 10'], ['yn', 'Sí / No'], ['consent', 'Casilla de aceptar'], ['photos', 'Fotos (frente, perfil, espalda)'], ['info', 'Texto informativo']];
+const FE_CHOICE = ['radio', 'checks'];
+// Respuestas que la app usa por su nombre (ficha, medidas de inicio, avisos de salud)
+const FE_LINKED = {birth_date: 'ficha', phone: 'ficha', height_cm: 'ficha y medidas', weight: 'medidas de inicio', waist: 'medidas de inicio', hip: 'medidas de inicio', body_fat: 'medidas de inicio',
+  visceral: 'medidas de inicio', goals: 'ficha', sex: 'ficha', pat: 'avisos de salud', alerg: 'avisos e intolerancias', med: 'avisos de salud', mujer: 'avisos de salud', event: 'competición',
+  event_date: 'competición', event_name: 'competición', photos: 'fotos de progreso', c_true: 'consentimiento', c_data: 'consentimiento'};
+VIEWS.formEdit = async () => {
+  if (!S.draft){ await refreshSettings(); S.draft = JSON.parse(JSON.stringify(IFS())); }
+  const F = S.draft, custom = !!(S.settings || {}).intake_form;
+  const qHTML = (q, si, qi, prev) => {
+    const choice = FE_CHOICE.includes(q.t), info = q.t === 'info', p = `${si}.f.${qi}`;
+    const condQ = q.c && prev.find(x => x.k === q.c.k);
+    if (S.feOpen !== `${si}.${qi}`) return `<button type="button" class="fe-row ${info ? 'info' : ''}" data-act="feOpen" data-v="${si}.${qi}">
+      <span class="grow">${esc((q.l || (q.t === 'photos' ? 'Fotos' : 'Sin texto')).slice(0, 90))}${q.req ? '<i class="req">*</i>' : ''}</span>
+      <small>${esc((FE_TYPES.find(x => x[0] === q.t) || [, q.t])[1])}${FE_CHOICE.includes(q.t) ? ` · ${(q.o || []).length}` : ''}${q.c ? ' · condicional' : ''}${q.tr ? ' · entreno' : ''}</small></button>`;
+    return `<div class="fe-q ${info ? 'info' : ''}">
+      <div class="row" style="gap:6px"><select class="in grow" data-path="${p}.t" data-rr>${FE_TYPES.map(([v, l]) => `<option value="${v}" ${q.t === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <button class="mini" data-act="feQMove" data-s="${si}" data-q="${qi}" data-d="-1" aria-label="Subir">▲</button><button class="mini" data-act="feQMove" data-s="${si}" data-q="${qi}" data-d="1" aria-label="Bajar">▼</button>
+        <button class="mini bad" data-act="feQDel" data-s="${si}" data-q="${qi}" aria-label="Quitar">${icon('x')}</button></div>
+      <textarea class="in" rows="${info ? 3 : 1}" data-path="${p}.l" placeholder="${info ? 'Texto que verá el cliente' : 'Pregunta'}">${esc(q.l || '')}</textarea>
+      ${choice ? `<label class="f">Opciones (una por línea)<textarea class="in" rows="${Math.min(10, Math.max(3, (q.o || []).length + 1))}" data-opts="${si}.${qi}">${esc((q.o || []).join('\n'))}</textarea></label>` : ''}
+      ${['text', 'area', 'num'].includes(q.t) ? `<input class="in" data-path="${p}.ph" value="${esc(q.ph || '')}" placeholder="Ejemplo dentro de la casilla (opcional)">` : ''}
+      ${info ? '' : `<div class="row" style="gap:14px;flex-wrap:wrap"><label class="check"><input type="checkbox" data-path="${p}.req" ${q.req ? 'checked' : ''}><span>Obligatoria</span></label>
+        <label class="check"><input type="checkbox" data-path="${p}.tr" ${q.tr ? 'checked' : ''}><span>Solo clientes con entreno</span></label></div>`}
+      <label class="f">Mostrar<select class="in" data-ck="${si}.${qi}"><option value="">Siempre</option>${prev.map(x => `<option value="${esc(x.k)}" ${q.c?.k === x.k ? 'selected' : ''}>Solo si en «${esc((x.l || x.k).slice(0, 50))}» contesta…</option>`).join('')}</select></label>
+      ${condQ ? `<div class="iq-chips">${condQ.t === 'checks' ? `<label class="check"><input type="checkbox" data-cany="${si}.${qi}" ${q.c.any ? 'checked' : ''}><span>Cualquier cosa menos "Ninguna"</span></label>` : ''}
+        ${q.c.any ? '' : (condQ.t === 'yn' ? ['Sí', 'No'] : condQ.t === 'consent' ? ['true'] : condQ.o || []).map(o => `<label class="check"><input type="checkbox" data-cv="${si}.${qi}" value="${esc(o)}" ${(q.c.v || []).includes(o) ? 'checked' : ''}><span>${esc(o === 'true' ? 'Marcada' : o)}</span></label>`).join('')}</div>` : ''}
+      <div class="row between"><span class="tiny muted">Código: ${esc(q.k || '-')}${FE_LINKED[q.k] ? ` · se usa en ${FE_LINKED[q.k]}` : ''}</span><button class="btn light sm" data-act="feOpen" data-v="">Hecho</button></div>
+    </div>`;
+  };
+  let prev = [];
+  const secs = F.map((st, si) => { const open = S.feSec === si;
+    if (!open){ st.f.forEach(q => { if (q.k && ['radio', 'checks', 'yn', 'consent'].includes(q.t)) prev.push(q); });
+      return `<button type="button" class="card fe-sec fe-shut" data-act="feSec" data-s="${si}"><span class="fe-n">${si + 1}</span><b class="grow">${esc(st.t || 'Sin nombre')}</b><small class="muted">${st.f.filter(q => q.t !== 'info').length} preguntas</small>${icon('edit')}</button>`; }
+    const html = `<div class="card fe-sec">
+      <div class="row" style="gap:6px"><span class="fe-n">${si + 1}</span><input class="in grow fe-t" data-path="${si}.t" value="${esc(st.t || '')}" placeholder="Nombre del apartado">
+        <button class="mini" data-act="feSMove" data-s="${si}" data-d="-1" aria-label="Subir">▲</button><button class="mini" data-act="feSMove" data-s="${si}" data-d="1" aria-label="Bajar">▼</button>
+        <button class="mini bad" data-act="feSDel" data-s="${si}" aria-label="Quitar apartado">${icon('x')}</button></div>
+      <div class="stack" style="margin-top:10px">${st.f.map((q, qi) => { const h = qHTML(q, si, qi, prev.slice()); if (q.k && ['radio', 'checks', 'yn', 'consent'].includes(q.t)) prev.push(q); return h; }).join('')}</div>
+      <div class="grid2" style="margin-top:10px"><button class="btn light" data-act="feQAdd" data-s="${si}">${icon('plus')} Pregunta</button><button class="btn light" data-act="feQAdd" data-s="${si}" data-t="info">${icon('plus')} Texto</button></div>
+      <button class="btn light block sm" style="margin-top:8px" data-act="feSec" data-s="-1">Cerrar apartado</button>
+    </div>`; return html; }).join('');
+  return shell('Formulario de inicio', `
+    <p class="small" style="margin:0 2px 12px">Es lo que rellenan los clientes nuevos al entrar en la app. Cambia, añade o quita apartados, preguntas y opciones, y pulsa Guardar: lo verán al momento. Las respuestas que ya te han enviado no se pierden.</p>
+    <div class="stack">${secs}</div>
+    <div class="stack" style="margin-top:12px">
+      <button class="btn light block" data-act="feSAdd">${icon('plus')} Añadir apartado</button>
+      <button class="btn gold block" data-act="feSave">${icon('check')} Guardar formulario</button>
+      ${custom ? `<button class="btn light block" data-act="feReset">Volver al formulario original</button>` : ''}
+    </div>`, {backBtn: true, sub: `${F.length} apartados · ${F.reduce((n, st) => n + st.f.filter(q => q.t !== 'info').length, 0)} preguntas`});
+};
+VIEWS.formEdit.mount = () => {
+  bindDraft();
+  const Q = p => { const [si, qi] = p.split('.').map(Number); return S.draft[si].f[qi]; };
+  document.querySelectorAll('[data-rr]').forEach(el => el.addEventListener('change', () => { const q = Q(el.dataset.path.split('.').filter((_, i) => i === 0 || i === 2).join('.'));
+    if (FE_CHOICE.includes(q.t) && !(q.o || []).length) q.o = ['Opción 1', 'Opción 2']; if (q.t !== 'info' && !q.k) q.k = 'q' + Date.now().toString(36); render(); }));
+  document.querySelectorAll('[data-opts]').forEach(el => el.addEventListener('input', () => { Q(el.dataset.opts).o = el.value.split('\n').map(x => x.trim()).filter(Boolean); }));
+  document.querySelectorAll('[data-ck]').forEach(el => el.addEventListener('change', () => { const q = Q(el.dataset.ck); if (el.value) q.c = {k: el.value, v: []}; else delete q.c; render(); }));
+  document.querySelectorAll('[data-cany]').forEach(el => el.addEventListener('change', () => { const q = Q(el.dataset.cany); q.c.any = el.checked ? 1 : 0; if (!el.checked) delete q.c.any; render(); }));
+  document.querySelectorAll('[data-cv]').forEach(el => el.addEventListener('change', () => { const q = Q(el.dataset.cv), v = el.value === 'true' ? true : el.value;
+    q.c.v = (q.c.v || []).filter(x => x !== v); if (el.checked) q.c.v.push(v); }));
+};
+Object.assign(ACT, {
+  openFormEdit: () => { S.feSec = -1; S.feOpen = ''; go('formEdit'); },
+  feSec: el => { S.feSec = +el.dataset.s; S.feOpen = ''; render(); },
+  feOpen: el => { S.feOpen = el.dataset.v; render(); },
+  feSAdd: () => { S.draft.push({t: 'Nuevo apartado', f: [{k: 'q' + Date.now().toString(36), t: 'text', l: ''}]}); S.feSec = S.draft.length - 1; S.feOpen = `${S.feSec}.0`; render(); },
+  feSMove: el => { const i = +el.dataset.s, j = i + +el.dataset.d, F = S.draft; if (j < 0 || j >= F.length) return; [F[i], F[j]] = [F[j], F[i]]; S.feSec = j; S.feOpen = ''; render(); },
+  async feSDel(el){ const st = S.draft[+el.dataset.s]; if (!(await confirmBox('Quitar apartado', `Se quita "${st.t}" con sus ${st.f.length} preguntas. No se guarda hasta que pulses Guardar.`, 'Quitar', true))) return;
+    S.draft.splice(+el.dataset.s, 1); S.feSec = -1; render(); },
+  feQAdd: el => { const st = S.draft[+el.dataset.s]; st.f.push(el.dataset.t === 'info' ? {t: 'info', l: ''} : {k: 'q' + Date.now().toString(36), t: 'text', l: ''}); S.feOpen = `${el.dataset.s}.${st.f.length - 1}`; render();
+    setTimeout(() => { const t = [...document.querySelectorAll(`[data-path^="${el.dataset.s}.f."][data-path$=".l"]`)].at(-1); t?.focus(); }, 60); },
+  feQMove: el => { const f = S.draft[+el.dataset.s].f, i = +el.dataset.q, j = i + +el.dataset.d; if (j < 0 || j >= f.length) return; [f[i], f[j]] = [f[j], f[i]]; S.feOpen = `${el.dataset.s}.${j}`; render(); },
+  async feQDel(el){ const q = S.draft[+el.dataset.s].f[+el.dataset.q];
+    if (FE_LINKED[q.k] && !(await confirmBox('Quitar pregunta', `Esta respuesta se usa en ${FE_LINKED[q.k]}. Si la quitas, eso dejará de rellenarse solo. ¿Seguro?`, 'Quitar', true))) return;
+    S.draft[+el.dataset.s].f.splice(+el.dataset.q, 1); S.feOpen = ''; render(); },
+  async feSave(el){
+    const F = S.draft.filter(st => st.f.length);
+    for (const st of F){ if (!String(st.t || '').trim()) return toast('Pon nombre a todos los apartados');
+      for (const q of st.f){ q.l = String(q.l || '').trim(); if (!q.l && q.t !== 'photos') return toast(`Hay una pregunta sin texto en "${st.t}"`);
+        if (FE_CHOICE.includes(q.t) && !(q.o || []).length) return toast(`"${q.l.slice(0, 40)}" necesita al menos una opción`);
+        if (!FE_CHOICE.includes(q.t)) delete q.o; if (q.t !== 'info' && !q.k) q.k = 'q' + Math.random().toString(36).slice(2, 8);
+        if (!q.req) delete q.req; if (!q.tr) delete q.tr; if (!q.ph) delete q.ph; if (q.c && !q.c.any && !(q.c.v || []).length) delete q.c; } }
+    if (!F.length) return toast('El formulario necesita al menos un apartado');
+    el.disabled = true; try { await api.saveSetting('intake_form', JSON.stringify(F)); await refreshSettings(); S.draft = null; toast('Formulario guardado. Los clientes ya lo ven así.', 4000); render(); }
+    catch(e){ toast(e.message); } el.disabled = false;
+  },
+  async feReset(){ if (!(await confirmBox('Volver al original', 'Se borran tus cambios y vuelve el formulario de inicio original.', 'Volver al original', true))) return;
+    await api.saveSetting('intake_form', ''); await refreshSettings(); S.draft = null; toast('Formulario original recuperado'); render(); },
+});
 VIEWS.intakeView = async () => {
   const [c, f] = await Promise.all([api.profile(S.p.id), api.intake(S.p.id)]);
   if (!f) return shell('Formulario de inicio', empty('Todavía no lo ha empezado', 'Cuando lo rellene, aquí verás todas sus respuestas.'), {backBtn: true});
@@ -5412,12 +5525,16 @@ VIEWS.intakeView = async () => {
   const canApply = (a.alerg || []).some(x => /^Celiaqu|lactosa/.test(x)) || (a.event === 'Sí' && a.event_date);
   return shell(c.full_name || 'Formulario', `
     <div class="card stack">
-      <div class="row between"><b>${f.status === 'submitted' ? 'Enviado ' + esc(relDate((f.submitted_at || '').slice(0, 10))) + (a._edited_at ? ` · corregido ${esc(relDate(a._edited_at.slice(0, 10)))}` : '') : `A medias · paso ${(f.step || 0) + 1} de ${IF_STEPS.length}`}</b>${age != null ? `<span class="small muted">${age} años${a.sex ? ' · ' + esc(a.sex) : ''}</span>` : ''}</div>
+      <div class="row between"><b>${f.status === 'submitted' ? 'Enviado ' + esc(relDate((f.submitted_at || '').slice(0, 10))) + (a._edited_at ? ` · corregido ${esc(relDate(a._edited_at.slice(0, 10)))}` : '') : `A medias · paso ${(f.step || 0) + 1} de ${IFS().length}`}</b>${age != null ? `<span class="small muted">${age} años${a.sex ? ' · ' + esc(a.sex) : ''}</span>` : ''}</div>
       ${fl.length ? flagsHTML(fl) : '<div class="small muted">Sin avisos de salud.</div>'}
       ${canApply ? `<button class="btn" data-act="iqApply" data-id="${esc(c.id)}">${icon('check')} Pasar intolerancias y competición a la Ficha</button>` : ''}
     </div>
-    ${IF_STEPS.map(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
+    ${IFS().map(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
       return rows.length ? `<div class="sec-title">${esc(st.t)}</div><div class="card iq-ans">${rows.map(x => `<div><small>${esc(x.l)}</small><div>${esc(ifVal(x, a[x.k])).replace(/\n/g, '<br>')}</div></div>`).join('')}</div>` : ''; }).join('')}
+    ${(() => { const now = new Set(IFS().flatMap(st => st.f.map(x => x.k))), old = IF_DEFAULT.flatMap(st => st.f);
+      const rest = Object.keys(a).filter(k => !k.startsWith('_') && !now.has(k) && (Array.isArray(a[k]) ? a[k].length : a[k] != null && typeof a[k] !== 'object' && String(a[k]).trim() !== ''));
+      return rest.length ? `<div class="sec-title">Otras respuestas</div><div class="card iq-ans">${rest.map(k => { const x = old.find(y => y.k === k) || {k, l: k, t: Array.isArray(a[k]) ? 'checks' : 'text'};
+        return `<div><small>${esc(x.l)}</small><div>${esc(ifVal(x, a[k])).replace(/\n/g, '<br>')}</div></div>`; }).join('')}</div>` : ''; })()}
   `, {backBtn: true, sub: 'Formulario de inicio'});
 };
 Object.assign(intakeActs, {
@@ -5466,7 +5583,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 70;
+const APP_VERSION = 71;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
