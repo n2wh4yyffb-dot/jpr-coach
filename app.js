@@ -271,7 +271,7 @@ const TABLES = {
   nutrition_plans: ['id','client_id','name','kcal','protein_g','carbs_g','fat_g','water_l','meals','guidelines','active'],
   workout_logs: ['id','client_id','plan_id','day_name','date','entries','rpe','notes','duration_min'],
   body_metrics: ['id','client_id','date','weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg','bmi','subcut_fat','skeletal_pct','bone_kg','lean_kg','metabolic_age','bmr_kcal','water_pct','protein_pct','sleep','stress','energy','notes'],
-  messages: ['id','client_id','sender_id','body'],
+  messages: ['id','client_id','sender_id','body','image_path'],
   progress_photos: ['id','client_id','date','pose','path','notes'],
   documents: ['id','client_id','name','kind','path','size_bytes'],
   billing: ['client_id','plan_name','amount_cents','currency','period','manual_until'],
@@ -361,6 +361,7 @@ function SupabaseAPI(){
     photos: cid => list('progress_photos', cid, 'date', false),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; ok(await sb.storage.from('jpr').upload(path, blob, {contentType:'image/jpeg', upsert:true})); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
+    async uploadChatImg(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg', upsert: true})); return path; },
     // Foto de perfil: un archivo nuevo cada vez (sin sobrescribir) y se borra el anterior
     async setAvatar(blob){
       const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.jpg` : null;
@@ -491,6 +492,7 @@ function DemoAPI(){
     photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
+    async uploadChatImg(path, blob){ await putFile(path, blob); return path; },
     async setAvatar(blob){ const p = db.profiles.find(x => x.id === sess), old = p.avatar_path, path = blob ? `${sess}/photos/avatar-${Date.now()}.jpg` : null;
       if (blob) await putFile(path, blob); if (old) delFile(old); p.avatar_path = path; save(); return wait({...p}); },
     async fileUrls(paths){ const m = {}; paths.forEach(p => { const u = getFile(p); if (u) m[p] = u; }); return m; },
@@ -2966,8 +2968,7 @@ VIEWS.checkin = async () => {
       <div class="grid2">${f('weight_kg', 'Peso', 'kg', prev ? fmtNum(num(prev.weight_kg)) : '')}${f('waist_cm', 'Cintura', 'cm', prev?.waist_cm != null ? fmtNum(num(prev.waist_cm)) : '')}</div>
       ${f('hip_cm', 'Cadera', 'cm', prev?.hip_cm != null ? fmtNum(num(prev.hip_cm)) : '')}
       ${prev ? `<p class="tiny muted" style="margin:-4px 0 0">En gris, lo que apuntaste la última vez (${esc(relDate(prev.date))}).</p>` : ''}
-      <label class="upl bia-up"><input type="file" accept="image/*" data-bia hidden><span class="upl-box ${S.ckBia ? 'has' : ''}" data-prev="bia" ${S.ckBia ? `style="background-image:url('${URL.createObjectURL(S.ckBia)}')"` : ''}>${icon('camera')}<b>${S.ckBia ? 'Captura añadida' : 'Subir captura de la báscula'}</b><small>Toca aquí</small></span></label>
-        <p class="tiny muted" style="margin:-4px 0 0">Si tu báscula tiene app, sube una captura de la pantalla con todos los datos: los relleno yo y le llega a tu coach.</p>
+      <p class="tiny muted" style="margin:0">¿Tu báscula tiene app? Envía la captura con todos los datos por el chat y ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} la pasa a tus medidas.</p>
       <details${BIA_K.some(k => m[k] !== '' && m[k] != null) ? ' open' : ''}><summary class="small">Más medidas (báscula de bioimpedancia, perímetros)</summary>
         <div class="stack" style="margin-top:10px">
         <div class="grid3">${f('body_fat','Grasa','%')}${f('visceral_fat','Visceral','nivel')}${f('muscle_kg','Músculo','kg')}</div>
@@ -3321,7 +3322,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
   const MET = [['weight_kg','Peso','kg'],['waist_cm','Cintura','cm'],['hip_cm','Cadera','cm'],['body_fat','% grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Músculo','kg']];
   const mPts = mets.filter(m => m[metric] != null).map(m => ({x: m.date, y: num(m[metric])}));
   return `
-    ${asCoach ? `<button class="btn light block" data-act="biaNew">${icon('camera')} Añadir captura de bioimpedancia</button>` : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
+    ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
     ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
     <div class="card">
@@ -3551,15 +3552,27 @@ function bubble(m){
   const mine = m.sender_id === S.me.id;
   S.msgById[m.id] = m;
   const canEdit = mine && !m._pending;
-  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}><div class="bt">${esc(m.body)}</div>
+  const img = m.image_path || m._localImg ? `<img class="bimg" alt="Foto" data-act="imgView" data-img="${esc(m.image_path || '')}" ${m._localImg || CHATIMG[m.image_path] ? `src="${esc(m._localImg || CHATIMG[m.image_path])}"` : ''}>` : '';
+  const txt = m.image_path && (m.body === 'Foto' || !m.body) ? '' : `<div class="bt">${esc(m.body)}</div>`;
+  const bia = img && !mine && S.me.role === 'coach' && m.image_path ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
+  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${txt}${bia}
     <div class="bm">${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
+}
+/* Fotos del chat: enlaces firmados en caché (duran 1 h) */
+const CHATIMG = {};
+async function chatImgs(root = document){
+  const els = [...root.querySelectorAll('img.bimg[data-img]')].filter(e => e.dataset.img && !e.getAttribute('src'));
+  const need = [...new Set(els.map(e => e.dataset.img))]; if (!need.length) return;
+  const m = await api.fileUrls(need).catch(() => ({})); Object.assign(CHATIMG, m);
+  const last = els.at(-1); if (last) last.addEventListener('load', chatScroll, {once: true});
+  els.forEach(e => { if (m[e.dataset.img]) e.src = m[e.dataset.img]; });
 }
 function chatHTML(msgs){
   let last = '';
   const inner = msgs.map(m => { const d = m.created_at ? localDay(m.created_at) : ''; const sep = d && d !== last ? daySep(d) : ''; if (d) last = d; return sep + bubble(m); }).join('');
   const who = S.me.role === 'coach' ? 'tu cliente' : (firstName(CFG.COACH_NAME) || 'tu coach');
   return `<div class="chat" id="chat" data-last="${last}">${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat"><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
+    <form class="composer" id="fChat"><label class="btn light att" aria-label="Enviar una foto">${icon('camera')}<input type="file" accept="image/*" hidden id="chatImg"></label><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
 function appendMsg(m){
@@ -3570,14 +3583,27 @@ function appendMsg(m){
   const d = m.created_at ? localDay(m.created_at) : '';
   if (d && d !== chat.dataset.last){ chat.insertAdjacentHTML('beforeend', daySep(d)); chat.dataset.last = d; }
   chat.insertAdjacentHTML('beforeend', bubble(m));
-  chatScroll();
+  chat.lastElementChild?.querySelector('img.bimg')?.addEventListener('load', chatScroll, {once: true});
+  chatImgs(chat); chatScroll();
 }
 const chatScroll = () => { const box = $('#ckBody'); if (box) box.scrollTop = box.scrollHeight; else window.scrollTo(0, document.body.scrollHeight); };
 function mountChat(cid){
   const f = $('#fChat'); if (!f) return;
   const ta = f.querySelector('textarea');
   if (S.chatPrefill){ ta.value = S.chatPrefill; S.chatPrefill = null; setTimeout(() => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; ta.focus(); ta.setSelectionRange(ta.value.indexOf('Lo que veo: ') + 12, ta.value.indexOf('Lo que veo: ') + 12); }, 50); }
-  chatScroll();
+  chatImgs(document); chatScroll();
+  // Enviar una foto (por ejemplo, la captura de la báscula)
+  const fi = f.querySelector('#chatImg');
+  if (fi) fi.onchange = async () => {
+    const file = fi.files && fi.files[0]; fi.value = ''; if (!file) return;
+    if (!navigator.onLine) return toast('Sin conexión. Las fotos necesitan internet.');
+    let blob; try { blob = await compressImage(file, 2000, .85); } catch(e){ return toast(e.message || 'No se ha podido leer esa foto'); }
+    const id = uid(), path = `${cid}/photos/chat-${id}.jpg`, body = ta.value.trim() || 'Foto', local = URL.createObjectURL(blob);
+    ta.value = ''; grow();
+    appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
+    try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, ...r}); }
+    catch(err){ toast(isNetErr(err) ? 'Sin conexión. Vuelve a enviar la foto.' : `No se ha podido enviar la foto: ${err.message || 'error'}`, 6000); $(`[data-mid="${id}"]`)?.remove(); }
+  };
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
   ta.addEventListener('input', grow);
   if (S.p.prefill){ ta.value = S.p.prefill; S.p.prefill = null; grow(); ta.focus(); }
@@ -3757,11 +3783,11 @@ async function biaFromImage(blob){
 }
 const biaSummary = vals => BIA_ALL.filter(([k]) => vals[k] != null).map(([k, l, u]) => `${l} ${fmtNum(vals[k])}${u ? ' ' + u : ''}`).join(' · ');
 /* Coach: añadir una captura de bioimpedancia al registro del cliente */
-function biaModal(cid){
+function biaModal(cid, preBlob = null, preDate = null){
   let blob = null, vals = {};
   modal(`<h2>Captura de bioimpedancia</h2><p class="small muted">Sube la captura de la app de la báscula. Leo los datos y los añado a las medidas de ese día.</p>
-    <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="biaDate" value="${today()}"></label>
-    <label class="upl" style="display:block"><input type="file" accept="image/*" id="biaFile" hidden><span class="upl-box" data-prev="bia" style="aspect-ratio:auto;min-height:120px">${icon('camera')}<b>Elegir captura</b><small>Toca aquí</small></span></label>
+    <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="biaDate" value="${preDate || today()}"></label>
+    <label class="upl" style="display:block${preBlob ? ';pointer-events:none' : ''}"><input type="file" accept="image/*" id="biaFile" hidden><span class="upl-box" data-prev="bia" style="aspect-ratio:auto;min-height:120px">${icon('camera')}<b>Elegir captura</b><small>Toca aquí</small></span></label>
     <div id="biaVals" class="stack" style="margin-top:12px"></div>
     <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok" disabled>Guardar</button></div>`, (m, close) => {
     const box = m.querySelector('#biaVals'), ok = m.querySelector('[data-x=ok]');
@@ -3774,6 +3800,9 @@ function biaModal(cid){
       draw();
     };
     m.querySelector('[data-x=no]').onclick = close;
+    if (preBlob){ const pb = m.querySelector('[data-prev=bia]'); pb.style.backgroundImage = `url("${URL.createObjectURL(preBlob)}")`; pb.classList.add('has');
+      box.innerHTML = '<div class="small muted">Leyendo la captura… (la primera vez tarda unos segundos)</div>';
+      biaFromImage(preBlob).then(v => { vals = v; }).catch(err => { vals = {}; toast(err.message || 'No he podido leer la captura', 5000); }).then(draw); }
     ok.onclick = async () => {
       m.querySelectorAll('[data-bk]').forEach(i => { const v = num(i.value); if (v == null) delete vals[i.dataset.bk]; else vals[i.dataset.bk] = v; });
       if (!Object.keys(vals).length) return toast('No hay datos que guardar');
@@ -4718,6 +4747,14 @@ const ACT = {
   cmpPose: el => { S.p.cmpPose = el.dataset.v; S.p.cmpA = S.p.cmpB = null; render(); },
   photoNew: () => photoModal(curCid()),
   biaNew: () => biaModal(curCid()),
+  imgView(el){ const u = el.getAttribute('src'); if (!u) return; modal(`<img src="${esc(u)}" alt="Foto" style="width:100%;border-radius:10px;display:block"><div class="grid2" style="margin-top:12px"><a class="btn light" href="${esc(u)}" target="_blank" rel="noopener">Abrir original</a><button class="btn gold" data-x="no">Cerrar</button></div>`, (m, close) => { m.querySelector('[data-x=no]').onclick = close; }); },
+  async biaFromMsg(el){
+    const m = S.msgById[el.dataset.id]; if (!m || !m.image_path) return;
+    const url = CHATIMG[m.image_path] || (await api.fileUrls([m.image_path]).catch(() => ({})))[m.image_path];
+    if (!url) return toast('No se ha podido abrir la foto');
+    try { const blob = await (await fetch(url)).blob(); biaModal(m.client_id, blob, (m.created_at || '').slice(0, 10) || today()); }
+    catch(e){ toast('No se ha podido abrir la foto'); }
+  },
   photoView: el => {
     const p = (S.cache.photos || []).find(x => x.id === el.dataset.id); if (!p) return;
     const u = (S.cache.urls || {})[p.path];
@@ -5193,7 +5230,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 61;
+const APP_VERSION = 62;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
