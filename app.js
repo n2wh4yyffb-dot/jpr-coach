@@ -3779,7 +3779,9 @@ async function compressImage(file, max = 1280, q = .8){
     try { src = await createImageBitmap(file); }
     catch(e2){ src = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.')); img.src = URL.createObjectURL(file); }); }
   }
-  const k = Math.min(1, max / Math.max(src.width, src.height));
+  let k = Math.min(1, max / Math.max(src.width, src.height));
+  // Capturas largas (apps de báscula): se mantiene el ancho para que el texto siga siendo legible
+  if (src.height > 2 * src.width) k = Math.min(1, Math.max(k, Math.min(1170 / src.width, 9000 / src.height)));
   const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
   c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
   const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', q));
@@ -3808,7 +3810,7 @@ const BIA_RULES = [
   ['visceral_fat', /visceral/],
   ['skeletal_pct', /esque|skelet/],
   ['bone_kg', /[oóeé]sea|[oóeé]seo|bone/],
-  ['metabolic_age', /edad|age/],
+  ['metabolic_age', /edad|\bage\b/],
   ['bmr_kcal', /basal|bmr|tmb|metab[oó]lica\b(?!.*edad)/],
   ['water_pct', /agua|water|h[ií]drica/],
   ['protein_pct', /prote/],
@@ -3819,31 +3821,61 @@ const BIA_RULES = [
 ];
 const BIA_RANGE = {weight_kg:[25,300], bmi:[10,70], body_fat:[2,70], subcut_fat:[1,70], visceral_fat:[1,40], muscle_kg:[10,150], skeletal_pct:[15,80],
   bone_kg:[0.5,10], lean_kg:[15,200], metabolic_age:[10,110], bmr_kcal:[600,5000], water_pct:[20,85], protein_pct:[3,35]};
-const BIA_BADGE = /^(promedio|excelente|bueno|buena|normal|alto|alta|bajo|baja|est[aá]ndar|por|encim\S*|debajo|ideal|insuficiente|excesivo|elevado|ok)$/i;
+const BIA_PCT = ['body_fat','subcut_fat','skeletal_pct','water_pct','protein_pct'], BIA_KGU = ['weight_kg','muscle_kg','bone_kg','lean_kg'];
+const BIA_BADGE = /^(promedio|excelente|bueno|buena|normal|alto|alta|bajo|baja|est[aá]ndar|por|encim\S*|debajo|del|ideal|insuficiente|excesivo|elevado|ok|genial|meta|alcanzada|saludable|[oó]ptimo|[oó]ptima)$/i;
 function biaParse(words, W){
-  const ws = words.map(w => ({...w, t: String(w.t || '').trim(), cx: (w.x0 + w.x1) / 2, h: w.y1 - w.y0})).filter(w => w.t);
+  const ws = words.map(w => ({...w, t: String(w.t || '').trim(), cx: (w.x0 + w.x1) / 2, cy: (w.y0 + w.y1) / 2, h: w.y1 - w.y0})).filter(w => w.t);
+  W = W || Math.max(...ws.map(w => w.x1));
   const numRe = /^(\d{1,4}(?:[.,]\d{1,2})?)(%|kg|kcal)?$/i;
-  const nums = ws.map((w, i) => { const m = w.t.replace(/[^\d.,%a-z]/gi, '').match(numRe); return m ? {...w, i, v: parseFloat(m[1].replace(',', '.')), u: (m[2] || '').toLowerCase()} : null; }).filter(Boolean);
-  nums.forEach(n => { const nx = ws[n.i + 1]; if (!n.u && nx && Math.abs(nx.y0 - n.y0) < n.h && /^(%|kg|1g|kcal|lb)$/i.test(nx.t)) n.u = nx.t.replace(/^1g$/i, 'kg').toLowerCase(); });
-  const isLabel = w => /[a-záéíóúñ]{2,}/i.test(w.t) && !BIA_BADGE.test(w.t) && !numRe.test(w.t);
-  const out = {}, src = {};
-  for (const n of nums){
-    // 1) Diseño en tarjetas: la etiqueta está encima, centrada en la misma columna
-    let lab = ws.filter(w => isLabel(w) && w.y1 <= n.y0 + 4 && w.y0 >= n.y0 - 4.6 * n.h && Math.abs(w.cx - n.cx) < 0.16 * W);
-    // 2) Diseño en lista: la etiqueta está a la izquierda, en la misma fila
-    if (!lab.length) lab = ws.filter(w => isLabel(w) && w.x1 < n.x0 && Math.abs((w.y0 + w.y1) / 2 - (n.y0 + n.y1) / 2) < n.h * 0.7);
-    if (!lab.length) continue;
-    // nos quedamos con las líneas de etiqueta más cercanas (máx. 3 líneas)
-    lab.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
-    const text = lab.map(w => w.t).join(' ').toLowerCase().replace(/\.{2,}|…/g, ' ');
-    const rule = BIA_RULES.find(([, re]) => re.test(text)); if (!rule) continue;
-    const k = rule[0]; let v = n.v;
-    if (k === 'muscle_kg' && n.u === '%') continue;
-    if (k === 'skeletal_pct' && n.u === 'kg') continue;
-    if (k === 'body_fat' && n.u === 'kg') continue;
+  let nums = ws.map((w, i) => { const m = w.t.replace(/[^\d.,%a-z]/gi, '').match(numRe); return m ? {...w, i, raw: m[1], v: parseFloat(m[1].replace(',', '.')), u: (m[2] || '').toLowerCase()} : null; }).filter(Boolean);
+  nums.forEach(n => { const nx = ws[n.i + 1]; if (!n.u && nx && Math.abs(nx.cy - n.cy) < n.h * .6 && nx.x0 - n.x1 < 2 * n.h && /^(%|kg|1g|kcal|lb)$/i.test(nx.t)) n.u = nx.t.replace(/^1g$/i, 'kg').toLowerCase(); });
+  // fuera números fantasma que se solapan con otro número más largo
+  nums = nums.filter(n => !nums.some(o => o !== n && o.raw.length > n.raw.length && o.x0 < n.x1 && n.x0 < o.x1 && o.y0 < n.y1 && n.y0 < o.y1));
+  const isLabel = w => /[a-záéíóúñ]{2,}/i.test(w.t) && !BIA_BADGE.test(w.t.replace(/[^\wáéíóúñ]/gi, '')) && !numRe.test(w.t);
+  const labs = ws.filter(isLabel);
+  const lines = arr => { const s = [...arr].sort((a, b) => a.cy - b.cy), L = [];
+    s.forEach(w => { const l = L.at(-1); if (l && Math.abs(w.cy - l[0].cy) < .5 * Math.max(w.h, l[0].h)) l.push(w); else L.push([w]); });
+    return L.flatMap(l => l.sort((a, b) => a.x0 - b.x0)); };
+  const fix = (k, n) => {
+    let v = n.v; const [lo, hi] = BIA_RANGE[k];
     if (k === 'weight_kg' && n.u === 'lb') v = Math.round(v * 0.4536 * 100) / 100;
-    const [lo, hi] = BIA_RANGE[k]; if (v < lo || v > hi) continue;
-    if (out[k] == null || (src[k] && src[k].dist > Math.abs(lab.at(-1).y1 - n.y0))) { out[k] = v; src[k] = {dist: Math.abs(lab.at(-1).y1 - n.y0)}; }
+    // decimal perdido por el OCR: 373% -> 37,3
+    if ((v < lo || v > hi) && /^\d{3,4}$/.test(n.raw)) for (const d of [10, 100]) { const x = v / d; if (x >= lo && x <= hi){ v = Math.round(x * 100) / 100; break; } }
+    return v >= lo && v <= hi ? v : null;
+  };
+  const out = {}, score = {};
+  // si un número no da un dato válido (basura del OCR), se quita y sus etiquetas pasan al siguiente más cercano
+  for (let pass = 0; pass < 3; pass++){
+    const bad = [];
+    // Cada palabra de etiqueta va al número más cercano: a su derecha en la misma fila (lista, etiquetas de 1-2 líneas)
+    // o justo debajo en la misma columna (tarjetas)
+    const lab4 = new Map(nums.map(n => [n, []]));
+    labs.forEach(w => {
+      let best = null, bd = Infinity;
+      nums.forEach(n => {
+        let d = Infinity;
+        if (w.x1 < n.x0 && Math.abs(w.cy - n.cy) < 2.2 * n.h) d = Math.abs(w.cy - n.cy);
+        if (w.y1 <= n.y0 + 4 && w.y0 >= n.y0 - 4.6 * n.h && Math.abs(w.cx - n.cx) < 0.16 * W) d = Math.min(d, n.cy - w.cy);
+        if (d < bd){ bd = d; best = n; }
+      });
+      if (best) lab4.get(best).push(w);
+    });
+    for (const n of nums){
+      const lab = lines(lab4.get(n)); if (!lab.length) continue;
+      const text = lab.map(w => w.t).join(' ').toLowerCase().replace(/\.{2,}|…/g, ' ');
+      const rule = BIA_RULES.find(([, re]) => re.test(text)); if (!rule){ bad.push(n); continue; }
+      const k = rule[0];
+      if (BIA_PCT.includes(k) && n.u === 'kg') continue;
+      if (BIA_KGU.includes(k) && n.u === '%') continue;
+      if (k === 'visceral_fat' && n.u) continue;
+      const v = fix(k, n); if (v == null){ bad.push(n); continue; }
+      // preferimos el dato con su unidad correcta y la etiqueta más cerca
+      const want = BIA_PCT.includes(k) ? '%' : BIA_KGU.includes(k) ? 'kg' : k === 'bmr_kcal' ? 'kcal' : '';
+      const sc = (want && n.u === want ? 100 : 0) - Math.min(...lab.map(w => Math.abs(w.cy - n.cy))) / n.h;
+      if (out[k] == null || sc > score[k]){ out[k] = v; score[k] = sc; }
+    }
+    if (!bad.length) break;
+    nums = nums.filter(n => !bad.includes(n));
   }
   return out;
 }
@@ -3860,9 +3892,15 @@ async function biaFromImage(blob){
   const T = await loadTesseract();
   const w = await T.createWorker('spa');
   try {
-    const {data} = await w.recognize(blob, {}, {blocks: true});
+    // Las capturas pequeñas o muy largas se leen mal: se amplían hasta unos 1200 px de ancho antes de leerlas
+    const bmp = await createImageBitmap(blob); let k = Math.min(3, Math.max(1, 1200 / bmp.width)); if (bmp.height * k > 16000) k = Math.max(1, 16000 / bmp.height);
+    let img = blob, W = bmp.width;
+    if (k > 1.05){ const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(bmp, 0, 0, c.width, c.height);
+      img = await new Promise(r => c.toBlob(r, 'image/png')) || blob; W = c.width; }
+    bmp.close && bmp.close();
+    const {data} = await w.recognize(img, {}, {blocks: true});
     const words = []; (data.blocks || []).forEach(b => b.paragraphs.forEach(p => p.lines.forEach(l => l.words.forEach(x => words.push({t: x.text, x0: x.bbox.x0, y0: x.bbox.y0, x1: x.bbox.x1, y1: x.bbox.y1})))));
-    const bmp = await createImageBitmap(blob); const W = bmp.width; bmp.close && bmp.close();
     return biaParse(words, W);
   } finally { w.terminate(); }
 }
@@ -3879,9 +3917,9 @@ function biaModal(cid, preBlob = null, preDate = null){
     const draw = () => { box.innerHTML = `<div class="small muted">${Object.keys(vals).length ? `He leído ${Object.keys(vals).length} datos. Revísalos antes de guardar:` : 'No he encontrado datos. Escríbelos a mano:'}</div>
       <div class="grid2">${BIA_ALL.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-bk="${k}" value="${vals[k] != null ? esc(String(vals[k]).replace('.', ',')) : ''}"></label>`).join('')}</div>`; ok.disabled = false; };
     m.querySelector('#biaFile').onchange = async e => {
-      const inp = e.target; blob = await pickPhoto(inp, m.querySelector('[data-prev=bia]'), 2000); if (!blob) return;
+      const inp = e.target, orig = inp.files && inp.files[0]; blob = await pickPhoto(inp, m.querySelector('[data-prev=bia]'), 2000); if (!blob) return;
       box.innerHTML = '<div class="small muted">Leyendo la captura… (la primera vez tarda unos segundos)</div>';
-      try { vals = await biaFromImage(blob); } catch(err){ vals = {}; toast(err.message || 'No he podido leer la captura', 5000); }
+      try { vals = await biaFromImage(orig || blob).catch(() => biaFromImage(blob)); } catch(err){ vals = {}; toast(err.message || 'No he podido leer la captura', 5000); }
       draw();
     };
     m.querySelector('[data-x=no]').onclick = close;
@@ -5373,7 +5411,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 66;
+const APP_VERSION = 67;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
