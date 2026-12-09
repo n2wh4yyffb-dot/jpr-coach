@@ -4972,7 +4972,8 @@ const IF_STEPS = [
     {k: 'c_social', t: 'consent', l: '(Opcional) Autorizo usar mis fotos de antes y después en redes sociales, sin mostrar mi cara.'},
   ]},
 ];
-const ifVisible = (f, a, tr = trainingOn()) => (!f.tr || tr) && (!f.show || f.show(a));
+const ifTr = () => S.draft?._cid ? trainingFor(S.draft._cid) : trainingOn();
+const ifVisible = (f, a, tr = ifTr()) => (!f.tr || tr) && (!f.show || f.show(a));
 const ifEmpty = (f, v) => f.t === 'checks' ? !(v || []).length : f.t === 'consent' ? !v : v == null || String(v).trim() === '';
 const ifMissing = (s, a) => IF_STEPS[s].f.find(f => f.k && f.req && ifVisible(f, a) && ifEmpty(f, a[f.k]));
 const ifKey = () => 'jpr-intake-' + (S.me?.id || '');
@@ -5031,6 +5032,19 @@ function ifFieldHTML(f, a){
   return '';
 }
 VIEWS.intake = async () => {
+  if (S.p.cid && (!S.draft || !S.draft._intake)){
+    // Coach: rellena o corrige los datos de inicio de un cliente (clientes antiguos, datos que faltan)
+    const cid = S.p.cid; const [f, c, mets] = await Promise.all([api.intake(cid).catch(() => null), api.profile(cid), api.metrics(cid).catch(() => [])]);
+    const a = {...(f?.answers || {})};
+    if (a.phone == null && c.phone) a.phone = c.phone;
+    if (a.birth_date == null && c.birth_date) a.birth_date = c.birth_date;
+    if (a.height_cm == null && c.height_cm) a.height_cm = String(c.height_cm);
+    const st0 = (a._metric_id && mets.find(m => m.id === a._metric_id)) || mets.find(m => /formulario de inicio|datos de inicio/i.test(m.notes || ''));
+    if (st0){ a._metric_id = st0.id; a._metric_date = st0.date;
+      [['weight','weight_kg'],['waist','waist_cm'],['hip','hip_cm'],['body_fat','body_fat'],['visceral','visceral_fat']].forEach(([k, mk]) => { if ((a[k] == null || a[k] === '') && st0[mk] != null) a[k] = String(st0[mk]).replace('.', ','); }); }
+    if (!a._metric_date) a._metric_date = mets.map(m => m.date).sort()[0] || (c.created_at || '').slice(0, 10) || today();
+    S.draft = {_intake: true, _cid: cid, _cname: c.full_name, a, step: 0, _sub: true, _coach: true, _subAt: f?.submitted_at || null, _orig: JSON.parse(JSON.stringify(a))};
+  }
   if (!S.draft || !S.draft._intake){
     let f = S.intake; try { f = await api.intake(S.me.id); } catch(e){}
     let ls = null; try { ls = JSON.parse(localStorage.getItem(ifKey())); } catch(e){}
@@ -5047,6 +5061,13 @@ VIEWS.intake = async () => {
       <button class="btn gold block" data-act="iqUpdate" style="margin-top:10px">${icon('check')} Guardar cambios</button>`
     : `<div class="grid2" style="margin-top:14px"><button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button>
       ${last ? `<button class="btn gold" data-act="iqSend">${icon('send')} Enviar</button>` : `<button class="btn gold" data-act="iqNext">Siguiente</button>`}</div>`;
+  if (d._coach) return shell('Datos de inicio', `
+    ${d.step === 0 ? `<div class="card cream small stack" style="margin-bottom:12px"><div>Rellena o corrige los datos de inicio de <b>${esc(d._cname || 'este cliente')}</b>. No hace falta completarlo todo: guarda lo que tengas.</div>
+      <label class="f">Fecha de inicio (la de sus medidas de partida)<input class="in" type="date" data-iq="_metric_date" value="${esc(d.a._metric_date || '')}"></label></div>` : ''}
+    <div class="iq-prog"><div style="width:${Math.round((d.step + 1) / n * 100)}%"></div></div>
+    <div class="ck-step"><span>${d.step + 1}</span>${esc(st.t)}<small class="muted" style="margin-left:auto;font-weight:600;font-size:13px">Paso ${d.step + 1} de ${n}</small></div>
+    <div class="card stack">${st.f.map(f => ifFieldHTML(f, d.a)).join('')}</div>
+    ${navBtns}`, {backBtn: true, sub: d._cname || 'Cliente'});
   return shell(d._sub ? 'Mis datos de inicio' : 'Formulario de inicio', `
     ${d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Aquí tienes lo que contestaste al empezar. Si algo está mal o ha cambiado, corrígelo y pulsa <b>Guardar cambios</b> (puedes hacerlo desde cualquier paso). A ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} le llega un aviso con lo que has cambiado.</div>` : ''}
     ${!d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Para hacerte un plan que puedas seguir de verdad, primero necesito conocerte: cómo comes ahora, tus horarios, tu salud y lo que te gusta. Contesta con sinceridad, aquí no hay respuestas buenas ni malas. Son unos 10 minutos y se guarda solo: si lo dejas a medias, sigues luego donde lo dejaste.</div>` : ''}
@@ -5076,7 +5097,7 @@ VIEWS.intake.mount = () => {
     const blob = await pickPhoto(inp, box); if (!blob) return;
     box.classList.add('busy');
     try {
-      await api.uploadPhoto({id: uid(), client_id: S.me.id, date: today(), pose: inp.dataset.pose, notes: 'Foto de partida'}, blob);
+      await api.uploadPhoto({id: uid(), client_id: S.draft._cid || S.me.id, date: S.draft._coach ? (S.draft.a._metric_date || today()) : today(), pose: inp.dataset.pose, notes: 'Foto de partida'}, blob);
       S.draft.a.photos = {...(S.draft.a.photos || {}), [inp.dataset.pose]: true};
       S.ifPrev = {...(S.ifPrev || {}), [inp.dataset.pose]: URL.createObjectURL(blob)};
       box.querySelector('small').textContent = 'Subida ✓'; ifSaveSoon(true);
@@ -5097,7 +5118,7 @@ const intakeActs = {
     d.a[k] = cur; ifSaveSoon(); render();
   },
   iqNext(){
-    const d = S.draft, miss = ifMissing(d.step, d.a); if (miss) return ifGoMissing(miss);
+    const d = S.draft, miss = !d._coach && ifMissing(d.step, d.a); if (miss) return ifGoMissing(miss);
     d.step++; ifSaveSoon(true); S.nav = true; window.scrollTo(0, 0); render();
   },
   iqBack(){ const d = S.draft; if (d.step > 0){ d.step--; ifSaveSoon(true); S.nav = true; window.scrollTo(0, 0); render(); } },
@@ -5125,9 +5146,10 @@ const intakeActs = {
     } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Tus respuestas están guardadas: inténtalo otra vez en un momento.' : e.message, 5000); el.disabled = false; el.innerHTML = `${icon('send')} Enviar`; }
   },
   async iqUpdate(el){
-    const d = S.draft, a = d.a, id = S.me.id;
+    const d = S.draft, a = d.a, id = d._cid || S.me.id;
+    if (d._coach) return intakeCoachSave(el);
     for (let s = 0; s < IF_STEPS.length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
-    const tr = trainingOn(), ch = [];
+    const tr = ifTr(), ch = [];
     IF_STEPS.forEach(st => st.f.forEach(f => { if (!f.k || f.t === 'photos' || !ifVisible(f, a, tr)) return;
       const o = ifVal(f, d._orig[f.k]), n = ifVal(f, a[f.k]); if (o !== n) ch.push(`• ${f.l.replace(/\s*\(.*$/, '')}: ${o || '(vacío)'} → ${n || '(vacío)'}`); }));
     if (JSON.stringify(a.photos || {}) !== JSON.stringify(d._orig.photos || {})) ch.push('• Ha subido fotos de partida nuevas');
@@ -5154,6 +5176,24 @@ const intakeActs = {
 };
 
 /* ---------- Coach: estado en la Ficha y respuestas ---------- */
+async function intakeCoachSave(el){
+  const d = S.draft, a = d.a, id = d._cid;
+  el.disabled = true; el.textContent = 'Guardando...';
+  try {
+    a._metric_id = a._metric_id || uid(); a._metric_date = a._metric_date || today(); a._edited_at = new Date().toISOString(); a._by_coach = true;
+    await api.intakeSave({client_id: id, answers: a, step: 0, status: 'submitted', submitted_at: d._subAt || new Date(a._metric_date + 'T12:00:00').toISOString()});
+    const patch = {}; if (a.birth_date) patch.birth_date = a.birth_date; if (a.phone) patch.phone = a.phone; if (num(a.height_cm)) patch.height_cm = num(a.height_cm);
+    if ((a.goals || []).length) patch.goal = a.goals.join(', ');
+    if (Object.keys(patch).length) await api.updateProfile(id, patch, true).catch(e => console.warn(e));
+    const m = {id: a._metric_id, client_id: id, date: a._metric_date, weight_kg: num(a.weight), height_cm: num(a.height_cm), waist_cm: num(a.waist), hip_cm: num(a.hip),
+      body_fat: num(a.body_fat), visceral_fat: num(a.visceral), notes: 'Medidas de partida (datos de inicio)'};
+    if ([m.weight_kg, m.waist_cm, m.hip_cm, m.body_fat, m.visceral_fat].some(v => v != null)){
+      const old = (await api.metrics(id).catch(() => [])).find(x => x.id === m.id);
+      await api.saveMetric(old ? {...old, ...m} : m);
+    }
+    S.draft = null; toast('Datos de inicio guardados', 3500); back();
+  } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo otra vez en un momento.' : e.message, 5000); el.disabled = false; el.innerHTML = `${icon('check')} Guardar cambios`; }
+}
 function intakeCoachCardHTML(c, f){
   const mode = intakeModeAll()[c.id] || 'auto', fl = f?.status === 'submitted' ? intakeFlags(f.answers || {}) : [];
   const st = f?.status === 'submitted' ? `<span class="ck-tag ok">Enviado ${esc(relDate((f.submitted_at || '').slice(0, 10)))}</span>`
@@ -5165,6 +5205,7 @@ function intakeCoachCardHTML(c, f){
     ${f?.status !== 'submitted' ? `<p class="tiny muted" style="margin:0">${esc(how)}</p>
       <div class="row wrap" style="gap:6px">${[['auto', 'Automático'], ['ask', 'Pedírselo ya'], ['skip', 'No pedir']].map(([k, l]) => `<button class="btn sm ${mode === k ? '' : 'light'}" data-act="iqMode" data-id="${esc(c.id)}" data-v="${k}">${l}</button>`).join('')}</div>` : ''}
     ${f ? `<button class="btn gold" data-act="iqOpen" data-id="${esc(c.id)}">${f.status === 'submitted' ? 'Ver respuestas' : 'Ver lo que lleva'}</button>` : ''}
+    <button class="btn light" data-act="iqCoachEdit" data-id="${esc(c.id)}">${icon('edit')} ${f ? 'Editar sus datos de inicio' : 'Rellenar sus datos de inicio'}</button>
     ${f?.status === 'submitted' ? `<button class="btn light sm" data-act="iqAgain" data-id="${esc(c.id)}">Pedírselo otra vez</button>` : ''}
   </div>`;
 }
@@ -5187,6 +5228,7 @@ VIEWS.intakeView = async () => {
 };
 Object.assign(intakeActs, {
   iqOpen: el => go('intakeView', {id: el.dataset.id}),
+  iqCoachEdit: el => { S.draft = null; go('intake', {cid: el.dataset.id}); },
   async iqMode(el){ try { await refreshSettings(); const all = intakeModeAll(); if (el.dataset.v === 'auto') delete all[el.dataset.id]; else all[el.dataset.id] = el.dataset.v;
     await api.saveSetting('intake_mode', JSON.stringify(all)); await refreshSettings(); toast('Guardado'); render(); } catch(e){ toast(e.message); } },
   async iqAgain(el){
@@ -5230,7 +5272,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 62;
+const APP_VERSION = 63;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
