@@ -696,24 +696,107 @@ const empty = (t, s, btn = '') => `<div class="card empty"><b>${esc(t)}</b>${esc
 const statusBadge = s => s === 'active' ? '<span class="badge ok">Activo</span>' : s === 'paused' ? '<span class="badge warn">En pausa</span>' : '<span class="badge gold">Pendiente</span>';
 
 /* ---------- Gráfica de línea ---------- */
-function lineChart(points, {unit = '', decimals = 1} = {}){
-  const pts = points.filter(p => p.y != null);
+/* Gráfica moderna: cifra actual y cambio arriba, curva suave con degradado, línea de inicio,
+   máximo/mínimo, rangos (1M, 3M, 6M, Todo) y lectura de cada punto al tocar o arrastrar. */
+let lcSeq = 0;
+function lineChart(points, {unit = '', decimals = 1, good = 0, label = ''} = {}){
+  const pts = points.filter(p => p.y != null).map(p => ({x: String(p.x).slice(0, 10), y: +p.y})).sort((a, b) => a.x.localeCompare(b.x));
   if (pts.length < 2) return `<p class="muted small center" style="margin:10px 0">Con 2 registros o más verás aquí la gráfica.</p>`;
-  const W = 600, H = 190, L = 40, R = 14, T = 14, B = 26;
+  const cfg = {pts, unit, decimals, good, label};
+  return `<div class="lc" data-lc="${esc(JSON.stringify(cfg))}">${lcInner(cfg, 'all')}</div>`;
+}
+function lcSlice(pts, r){
+  if (r === 'all') return pts;
+  const end = parseDate(pts.at(-1).x); end.setMonth(end.getMonth() - (+r));
+  const cut = end.toISOString().slice(0, 10), out = pts.filter(p => p.x >= cut);
+  return out.length >= 2 ? out : pts.slice(-2);
+}
+function lcSmooth(P){
+  // Curva monótona (no se pasa por encima ni por debajo de los datos)
+  const n = P.length; if (n < 3) return P.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('');
+  const dx = [], m = [], t = [];
+  for (let i = 0; i < n - 1; i++){ dx[i] = P[i + 1][0] - P[i][0] || 1e-6; m[i] = (P[i + 1][1] - P[i][1]) / dx[i]; }
+  t[0] = m[0]; t[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : 3 * (dx[i - 1] + dx[i]) / ((2 * dx[i] + dx[i - 1]) / m[i - 1] + (dx[i] + 2 * dx[i - 1]) / m[i]);
+  let d = `M${P[0][0].toFixed(1)},${P[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++){ const h = dx[i] / 3;
+    d += `C${(P[i][0] + h).toFixed(1)},${(P[i][1] + t[i] * h).toFixed(1)} ${(P[i + 1][0] - h).toFixed(1)},${(P[i + 1][1] - t[i + 1] * h).toFixed(1)} ${P[i + 1][0].toFixed(1)},${P[i + 1][1].toFixed(1)}`; }
+  return d;
+}
+function lcInner(cfg, r){
+  const {unit, decimals, good} = cfg, all = cfg.pts, pts = lcSlice(all, r), id = 'lc' + (++lcSeq);
+  const W = 600, H = 220, L = 10, R = 16, T = 24, B = 30;
   const xs = pts.map(p => parseDate(p.x).getTime()), ys = pts.map(p => p.y);
   let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) x1 = x0 + 1;
-  let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * .15 || 1; y0 -= pad; y1 += pad;
+  let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * .22 || 1; y0 -= pad; y1 += pad * .8;
   const X = x => L + (x - x0) / (x1 - x0) * (W - L - R), Y = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
-  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${X(xs[i]).toFixed(1)},${Y(p.y).toFixed(1)}`).join('');
-  const area = d + `L${X(xs.at(-1)).toFixed(1)},${H - B}L${X(xs[0]).toFixed(1)},${H - B}Z`;
-  const grid = [0, .5, 1].map(f => { const v = y0 + (y1 - y0) * f; return `<line class="gl" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${fmtNum(v, decimals)}</text>`; }).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfica">
-    <defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9c7a3c" stop-opacity=".22"/><stop offset="1" stop-color="#9c7a3c" stop-opacity="0"/></linearGradient></defs>
-    ${grid}<path class="ar" d="${area}"/><path class="ln" d="${d}"/>
-    ${pts.map((p, i) => `<circle class="dt ${i === pts.length - 1 ? 'last' : ''}" cx="${X(xs[i]).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="${i === pts.length - 1 ? 5 : 3.2}"/>`).join('')}
-    <text x="${L}" y="${H - 6}">${fmtDate(pts[0].x)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${fmtDate(pts.at(-1).x)}</text>
-  </svg>`;
+  const P = pts.map((p, i) => [X(xs[i]), Y(p.y)]);
+  const d = lcSmooth(P), area = d + `L${P.at(-1)[0].toFixed(1)},${H - B}L${P[0][0].toFixed(1)},${H - B}Z`;
+  const first = pts[0].y, last = pts.at(-1).y, ch = last - first;
+  const tone = !good || Math.abs(ch) < 1e-9 ? 'neu' : Math.sign(ch) === good ? 'ok' : 'bad';
+  const arrow = ch > 0 ? '▲' : ch < 0 ? '▼' : '•';
+  const pct = first ? Math.abs(ch / first * 100) : null;
+  const iMax = ys.indexOf(Math.max(...ys)), iMin = ys.indexOf(Math.min(...ys));
+  const grid = [.25, .5, .75].map(f => `<line class="gl" x1="${L}" x2="${W - R}" y1="${(T + f * (H - T - B)).toFixed(1)}" y2="${(T + f * (H - T - B)).toFixed(1)}"/>`).join('');
+  const ranges = [['1', '1M'], ['3', '3M'], ['6', '6M'], ['all', 'Todo']].filter(([k]) => k === 'all' || all.some(p => p.x < lcSlice(all, k)[0].x));
+  const tag = (i, cls) => { const [x, y] = P[i], up = cls === 'mx'; return `<g class="lc-tag ${cls}"><text x="${Math.min(Math.max(x, 30), W - 30).toFixed(1)}" y="${(up ? y - 10 : y + 18).toFixed(1)}" text-anchor="middle">${fmtNum(pts[i].y, decimals)}</text></g>`; };
+  return `
+    <div class="lc-head">
+      <div><div class="lc-v">${fmtNum(last, decimals)}<small>${esc(unit)}</small></div>
+        <div class="lc-sub">${fmtDate(pts.at(-1).x, {day: 'numeric', month: 'short', year: 'numeric'})}</div></div>
+      <div class="lc-ch ${tone}"><b>${arrow} ${fmtNum(Math.abs(ch), decimals)}${unit ? ' ' + esc(unit) : ''}</b>${pct != null && pct >= .05 ? `<span>${fmtNum(pct, 1)}%</span>` : ''}<i>desde ${fmtDate(pts[0].x)}</i></div>
+    </div>
+    ${ranges.length > 1 ? `<div class="lc-rng">${ranges.map(([k, l]) => `<button type="button" class="${k === r ? 'on' : ''}" data-lcr="${k}">${l}</button>`).join('')}</div>` : ''}
+    <div class="lc-plot">
+    <svg class="chart lc-svg ${tone}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfica">
+      <defs>
+        <linearGradient id="${id}a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s1" stop-opacity=".30"/><stop offset=".7" class="s1" stop-opacity=".06"/><stop offset="1" class="s1" stop-opacity="0"/></linearGradient>
+        <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient>
+      </defs>
+      ${grid}
+      <line class="base" x1="${L}" x2="${W - R}" y1="${Y(first).toFixed(1)}" y2="${Y(first).toFixed(1)}"/>
+      <text class="base-t" x="${W - R}" y="${(Y(first) + (Y(first) > H - B - 14 ? -6 : 14)).toFixed(1)}" text-anchor="end">inicio ${fmtNum(first, decimals)}</text>
+      <path d="${area}" fill="url(#${id}a)"/>
+      <path class="ln" d="${d}" style="stroke:url(#${id}l)"/>
+      ${P.length <= 40 ? P.slice(0, -1).map(([x, y]) => `<circle class="dt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3"/>`).join('') : ''}
+      ${pts.length > 2 && iMax > 0 && iMax !== pts.length - 1 ? tag(iMax, 'mx') : ''}${pts.length > 2 && iMin > 0 && iMin !== pts.length - 1 && iMin !== iMax ? tag(iMin, 'mn') : ''}
+      <circle class="pulse" cx="${P.at(-1)[0].toFixed(1)}" cy="${P.at(-1)[1].toFixed(1)}" r="6"/>
+      <circle class="dt last" cx="${P.at(-1)[0].toFixed(1)}" cy="${P.at(-1)[1].toFixed(1)}" r="5.5"/>
+      <g class="lc-cur" style="display:none"><line class="cl" y1="${T - 10}" y2="${H - B}"/><circle class="cd" r="6"/></g>
+      <text class="ax" x="${L}" y="${H - 6}">${fmtDate(pts[0].x)}</text><text class="ax" x="${W - R}" y="${H - 6}" text-anchor="end">${fmtDate(pts.at(-1).x)}</text>
+    </svg>
+    <div class="lc-tip" style="display:none"></div>
+    </div>`;
 }
+function lcBind(){
+  if (window._lcBound) return; window._lcBound = true;
+  document.addEventListener('click', e => {
+    const b = e.target.closest('.lc [data-lcr]'); if (!b) return;
+    const box = b.closest('.lc'); box.innerHTML = lcInner(JSON.parse(box.dataset.lc), b.dataset.lcr);
+  });
+  const move = e => {
+    const svg = e.target.closest?.('.lc-svg'); if (!svg) return;
+    const box = svg.closest('.lc'), cfg = JSON.parse(box.dataset.lc), r = box.querySelector('[data-lcr].on')?.dataset.lcr || 'all';
+    const pts = lcSlice(cfg.pts, r), rc = svg.getBoundingClientRect(), vx = (e.clientX - rc.left) / rc.width * 600;
+    const W = 600, H = 220, L = 10, R = 16, T = 24, B = 30, xs = pts.map(p => parseDate(p.x).getTime()), ys = pts.map(p => p.y);
+    let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) x1 = x0 + 1;
+    let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * .22 || 1; y0 -= pad; y1 += pad * .8;
+    const X = x => L + (x - x0) / (x1 - x0) * (W - L - R), Y = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
+    let k = 0; xs.forEach((x, i) => { if (Math.abs(X(x) - vx) < Math.abs(X(xs[k]) - vx)) k = i; });
+    const cx = X(xs[k]), cy = Y(ys[k]), g = svg.querySelector('.lc-cur'), tip = box.querySelector('.lc-tip');
+    g.style.display = ''; g.querySelector('.cl').setAttribute('x1', cx); g.querySelector('.cl').setAttribute('x2', cx);
+    g.querySelector('.cd').setAttribute('cx', cx); g.querySelector('.cd').setAttribute('cy', cy);
+    const dv = k ? ys[k] - ys[k - 1] : null;
+    tip.innerHTML = `<b>${fmtNum(ys[k], cfg.decimals)}${cfg.unit ? ' ' + esc(cfg.unit) : ''}</b><span>${fmtDate(pts[k].x, {day: 'numeric', month: 'short', year: '2-digit'})}${dv != null && Math.abs(dv) > 1e-9 ? ` · ${dv > 0 ? '+' : '−'}${fmtNum(Math.abs(dv), cfg.decimals)}` : ''}</span>`;
+    tip.style.display = ''; const px = cx / 600 * rc.width, tw = tip.offsetWidth;
+    tip.style.left = Math.min(Math.max(px - tw / 2, 0), rc.width - tw) + 'px'; tip.style.top = Math.max(cy / 220 * rc.height - 52, -6) + 'px';
+  };
+  const hide = e => { const svg = e.target.closest?.('.lc-svg'); if (!svg) return; const box = svg.closest('.lc');
+    svg.querySelector('.lc-cur').style.display = 'none'; box.querySelector('.lc-tip').style.display = 'none'; };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerdown', move);
+  document.addEventListener('pointerleave', hide, true); document.addEventListener('pointercancel', hide, true);
+}
+lcBind();
 
 /* ---------- Cálculos ---------- */
 const bestSet = sets => sets.reduce((b, s) => { const kg = num(s.kg), r = num(s.reps); if (kg == null) return b; if (!b || kg > b.kg || (kg === b.kg && (r || 0) > (b.reps || 0))) return {kg, reps: r}; return b; }, null);
@@ -1464,7 +1547,7 @@ function summaryHTML(c, plans, nuts, logs, mets){
       <div class="stat"><small>Servicio</small><b style="font-size:16px">Solo nutrición</b></div>`}
     </div>
     <div class="sec-title">Peso</div>
-    <div class="card">${lineChart(ws.map(m => ({x: m.date, y: num(m.weight_kg)})))}</div>
+    <div class="card">${lineChart(ws.map(m => ({x: m.date, y: num(m.weight_kg)})), {unit: 'kg'})}</div>
     <div class="sec-title">Planes activos</div>
     <div class="list">
       ${tr ? `<div class="card tap item" data-act="ctab" data-v="train"><span class="mini ic-train">${icon('dumbbell')}</span><div class="grow"><b>${activePlan ? esc(activePlan.name) : 'Sin plan de entreno'}</b><div class="small muted">${activePlan ? `${activePlan.days.length} días, actualizado ${relDate((activePlan.updated_at || activePlan.created_at || '').slice(0,10))}` : 'Toca para crear uno'}</div></div><span class="chev">›</span></div>` : ''}
@@ -3319,7 +3402,8 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
   const ex = S.p.ex && exNames.includes(S.p.ex) ? S.p.ex : exNames[0];
   const exPts = ex ? logs.slice().reverse().map(l => { const e = (l.entries || []).find(x => x.exercise === ex); const b = e && bestSet(e.sets || []); return b ? {x: l.date, y: b.kg, r: b.reps} : null; }).filter(Boolean) : [];
   const metric = S.p.metric || 'weight_kg';
-  const MET = [['weight_kg','Peso','kg'],['waist_cm','Cintura','cm'],['hip_cm','Cadera','cm'],['body_fat','% grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Músculo','kg']];
+  const MET = [['weight_kg','Peso','kg',0],['waist_cm','Cintura','cm',-1],['hip_cm','Cadera','cm',-1],['body_fat','% grasa','%',-1],['visceral_fat','Visceral','',-1],['muscle_kg','Músculo','kg',1]];
+  const MD = MET.find(m => m[0] === metric) || MET[0];
   const mPts = mets.filter(m => m[metric] != null).map(m => ({x: m.date, y: num(m[metric])}));
   return `
     ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
@@ -3328,8 +3412,8 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     ${asCoach ? `<button class="btn light block" style="margin-bottom:10px" data-act="iqCoachEdit" data-id="${esc(c.id)}">${icon('edit')} ${mets.some(m => /formulario de inicio|datos de inicio/i.test(m.notes || '')) ? 'Editar datos de inicio' : 'Añadir datos de inicio'}</button>` : ''}
     <div class="card">
       <div class="seg" style="margin-bottom:8px">${MET.map(([k,l]) => `<button class="${metric === k ? 'on' : ''}" data-act="pmetric" data-v="${k}">${l}</button>`).join('')}</div>
-      ${lineChart(mPts)}
-      ${mPts.length ? `<div class="row between small"><span class="muted">Primero: ${fmtNum(mPts[0].y)}</span><b>Ahora: ${fmtNum(mPts.at(-1).y)} ${MET.find(m => m[0] === metric)[2]}</b><span class="${mPts.at(-1).y - mPts[0].y > 0 ? 'up' : 'down'}">${mPts.length > 1 ? (mPts.at(-1).y - mPts[0].y > 0 ? '+' : '') + fmtNum(mPts.at(-1).y - mPts[0].y) : ''}</span></div>` : ''}
+      ${lineChart(mPts, {unit: MD[2], good: MD[3]})}
+      ${mPts.length === 1 ? `<div class="small center">Ahora: <b>${fmtNum(mPts[0].y)} ${MD[2]}</b></div>` : ''}
     </div>
     ${mets.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>Fecha</th><th>Peso</th><th>Cint.</th><th>Cad.</th><th>Grasa</th><th>Visc.</th><th>Músc.</th><th>S/E/E</th><th></th></tr></thead><tbody>
       ${mets.slice().reverse().slice(0, 12).map(m => `<tr><td>${fmtDate(m.date)}${m._pending ? ' <span class="badge warn">pendiente</span>' : ''}</td><td>${fmtNum(m.weight_kg)}</td><td>${fmtNum(m.waist_cm)}</td><td>${fmtNum(m.hip_cm)}</td><td>${fmtNum(m.body_fat)}</td><td>${fmtNum(m.visceral_fat)}</td><td>${fmtNum(m.muscle_kg)}</td><td>${[m.sleep, m.stress, m.energy].map(v => v ?? '-').join('/')}</td>
@@ -3341,7 +3425,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     ${trainingFor(c.id) ? `<div class="sec-title">Fuerza</div>
     <div class="card">
       ${exNames.length ? `<select class="in" id="exSel" style="margin-bottom:8px">${exNames.map(n => `<option ${n === ex ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-        ${lineChart(exPts)}
+        ${lineChart(exPts, {unit: 'kg', good: 1})}
         ${exPts.length ? `<div class="row between small"><span class="muted">Mejor serie de cada día (kg)</span><b>Récord: ${fmtNum(Math.max(...exPts.map(p => p.y)))} kg</b></div>` : ''}` : '<p class="muted small center">Cuando registres entrenos verás aquí tu evolución en cada ejercicio.</p>'}
     </div>
     <div class="sec-title">Entrenos</div>${logsListHTML(logs.slice(0, 20), true)}` : ''}`;
@@ -5273,7 +5357,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 64;
+const APP_VERSION = 65;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
