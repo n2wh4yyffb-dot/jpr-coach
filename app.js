@@ -3409,7 +3409,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
     ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
-    ${asCoach ? `<button class="btn light block" style="margin-bottom:10px" data-act="iqCoachEdit" data-id="${esc(c.id)}">${icon('edit')} ${mets.some(m => /formulario de inicio|datos de inicio/i.test(m.notes || '')) ? 'Editar datos de inicio' : 'Añadir datos de inicio'}</button>` : ''}
+    ${asCoach ? (() => { const st = startMetric(mets); return `<button class="btn light block" style="margin-bottom:10px" data-act="startMetric" data-id="${esc(c.id)}">${icon('edit')} ${st ? `Medidas de inicio · ${fmtDate(st.date, {day: 'numeric', month: 'short', year: 'numeric'})}` : 'Añadir medidas de inicio'}</button>`; })() : ''}
     <div class="card">
       <div class="seg" style="margin-bottom:8px">${MET.map(([k,l]) => `<button class="${metric === k ? 'on' : ''}" data-act="pmetric" data-v="${k}">${l}</button>`).join('')}</div>
       ${lineChart(mPts, {unit: MD[2], good: MD[3]})}
@@ -4884,12 +4884,27 @@ const ACT = {
   async delPayment(el){ if (!(await confirmBox('Borrar pago', 'Se borrará este pago apuntado a mano.', 'Borrar', true))) return; await api.deletePayment(el.dataset.id); toast('Pago borrado'); render(); },
   async editMetric(el){
     const mets = await api.metrics(curCid()).catch(() => []), m0 = mets.find(x => x.id === el.dataset.id); if (!m0) return toast('No encuentro ese registro');
+    metricModal(m0);
+  },
+  async startMetric(el){
+    // Medidas de inicio: un registro con la fecha de inicio para que la gráfica arranque ahí
+    const cid = el.dataset.id, [mets, c] = await Promise.all([api.metrics(cid).catch(() => []), api.profile(cid).catch(() => ({}))]);
+    let m0 = startMetric(mets);
+    if (!m0){ const ds = [...mets.map(m => m.date), (c.created_at || '').slice(0, 10)].filter(Boolean).sort();
+      m0 = {id: uid(), client_id: cid, date: ds[0] || today(), notes: 'Medidas de inicio', _new: true}; }
+    metricModal(m0, true, mets);
+  },
+  async delMetric(el){ if (!(await confirmBox('Borrar medidas', 'Se borrará este registro.', 'Borrar', true))) return; await api.deleteMetric(el.dataset.id); toast('Registro borrado'); render(); },
+};
+function metricModal(m0, start = false, mets = []){
     const F = [['weight_kg','Peso','kg'],['height_cm','Altura','cm'],['waist_cm','Cintura','cm'],['hip_cm','Cadera','cm'],['chest_cm','Pecho','cm'],['arm_cm','Brazo','cm'],['thigh_cm','Muslo','cm'],
       ['body_fat','Grasa','%'],['visceral_fat','Grasa visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X.map(([k, l, u]) => [k, l, u])];
     const val = v => v == null || v === '' ? '' : String(v).replace('.', ',');
     const sc = (k, l) => `<label class="f">${l} (1-5)<input class="in" inputmode="numeric" data-mk="${k}" value="${val(m0[k])}"></label>`;
-    modal(`<h2>Editar medidas</h2>
-      <label class="f" style="margin:8px 0">Fecha<input class="in" type="date" data-mk="date" value="${esc(m0.date)}"></label>
+    const first = mets.filter(m => m.id !== m0.id).map(m => m.date).sort()[0];
+    modal(`<h2>${start ? 'Medidas de inicio' : 'Editar medidas'}</h2>
+      ${start ? `<p class="small muted" style="margin:4px 0 0">La gráfica empezará en esta fecha con estos datos.${first ? ` Pon una fecha igual o anterior a su primer registro (${fmtDate(first, {day: 'numeric', month: 'short', year: 'numeric'})}).` : ''}</p>` : ''}
+      <label class="f" style="margin:8px 0">${start ? 'Fecha de inicio' : 'Fecha'}<input class="in" type="date" data-mk="date" value="${esc(m0.date)}"></label>
       <div class="grid2">${F.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-mk="${k}" value="${esc(val(m0[k]))}"></label>`).join('')}</div>
       <div class="grid3" style="margin-top:8px">${sc('sleep','Sueño')}${sc('stress','Estrés')}${sc('energy','Energía')}</div>
       <label class="f" style="margin-top:8px">Notas<textarea class="in" data-mk="notes" rows="2">${esc(m0.notes || '')}</textarea></label>
@@ -4897,19 +4912,19 @@ const ACT = {
       md.querySelector('[data-x=no]').onclick = close;
       const ok = md.querySelector('[data-x=ok]');
       ok.onclick = async () => {
-        const row = {...m0}; delete row._pending;
+        const row = {...m0}; delete row._pending; delete row._new;
         md.querySelectorAll('[data-mk]').forEach(i => { const k = i.dataset.mk;
           if (k === 'date') row.date = i.value || m0.date; else if (k === 'notes') row.notes = i.value.trim();
           else if (['sleep','stress','energy'].includes(k)){ const v = parseInt(i.value); row[k] = v >= 1 && v <= 5 ? v : null; }
           else row[k] = num(i.value); });
+        if (start){ if (!/inicio|partida/i.test(row.notes || '')) row.notes = ('Medidas de inicio. ' + (row.notes || '')).trim();
+          if (['weight_kg','waist_cm','hip_cm','body_fat','visceral_fat','muscle_kg', ...BIA_K].every(k => row[k] == null)) return toast('Apunta al menos una medida'); }
         ok.disabled = true; ok.textContent = 'Guardando…';
-        try { await api.saveMetric(row); close(); toast('Medidas actualizadas'); render(); }
+        try { await api.saveMetric(row); close(); toast(start ? 'Medidas de inicio guardadas' : 'Medidas actualizadas'); render(); }
         catch(e){ ok.disabled = false; ok.textContent = 'Guardar cambios'; toast(isNetErr(e) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido guardar: ${e.message || 'error'}`, 6000); }
       };
     });
-  },
-  async delMetric(el){ if (!(await confirmBox('Borrar medidas', 'Se borrará este registro.', 'Borrar', true))) return; await api.deleteMetric(el.dataset.id); toast('Registro borrado'); render(); },
-};
+}
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const fn = ACT[el.dataset.act]; if (!fn) return;
@@ -5279,6 +5294,7 @@ async function intakeCoachSave(el){
     S.draft = null; toast('Datos de inicio guardados', 3500); back();
   } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo otra vez en un momento.' : e.message, 5000); el.disabled = false; el.innerHTML = `${icon('check')} Guardar cambios`; }
 }
+const startMetric = mets => mets.find(m => /medidas de (inicio|partida)|formulario de inicio|datos de inicio/i.test(m.notes || ''));
 function intakeCoachCardHTML(c, f){
   const mode = intakeModeAll()[c.id] || 'auto', fl = f?.status === 'submitted' ? intakeFlags(f.answers || {}) : [];
   const st = f?.status === 'submitted' ? `<span class="ck-tag ok">Enviado ${esc(relDate((f.submitted_at || '').slice(0, 10)))}</span>`
@@ -5357,7 +5373,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 65;
+const APP_VERSION = 66;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
