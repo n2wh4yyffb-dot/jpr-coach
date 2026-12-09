@@ -3416,7 +3416,9 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
     ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
-    ${asCoach ? (() => { const st = startMetric(mets); return `<button class="btn light block" style="margin-bottom:10px" data-act="startMetric" data-id="${esc(c.id)}">${icon('edit')} ${st ? `Medidas de inicio · ${fmtDate(st.date, {day: 'numeric', month: 'short', year: 'numeric'})}` : 'Añadir medidas de inicio'}</button>`; })() : ''}
+    ${asCoach ? (() => { const st = startMetric(mets); return `<div class="row" style="gap:8px;margin-bottom:10px">
+      <button class="btn gold grow" data-act="metricAdd" data-id="${esc(c.id)}">${icon('plus')} Añadir revisión</button>
+      <button class="btn light grow" data-act="startMetric" data-id="${esc(c.id)}">${icon('edit')} ${st ? `Inicio · ${fmtDate(st.date, {day: 'numeric', month: 'short', year: '2-digit'})}` : 'Medidas de inicio'}</button></div>`; })() : ''}
     <div class="card">
       <div class="seg" style="margin-bottom:8px">${MET.map(([k,l]) => `<button class="${metric === k ? 'on' : ''}" data-act="pmetric" data-v="${k}">${l}</button>`).join('')}</div>
       ${lineChart(mPts, {unit: MD[2], good: MD[3]})}
@@ -4931,6 +4933,11 @@ const ACT = {
     const mets = await api.metrics(curCid()).catch(() => []), m0 = mets.find(x => x.id === el.dataset.id); if (!m0) return toast('No encuentro ese registro');
     metricModal(m0);
   },
+  async metricAdd(el){
+    // Revisión con fecha libre (para pasar revisiones atrasadas y tener el progreso completo)
+    const cid = el.dataset.id, mets = await api.metrics(cid).catch(() => []);
+    metricModal({id: uid(), client_id: cid, date: today(), notes: '', _new: true}, false, mets);
+  },
   async startMetric(el){
     // Medidas de inicio: un registro con la fecha de inicio para que la gráfica arranque ahí
     const cid = el.dataset.id, [mets, c] = await Promise.all([api.metrics(cid).catch(() => []), api.profile(cid).catch(() => ({}))]);
@@ -4947,7 +4954,9 @@ function metricModal(m0, start = false, mets = []){
     const val = v => v == null || v === '' ? '' : String(v).replace('.', ',');
     const sc = (k, l) => `<label class="f">${l} (1-5)<input class="in" inputmode="numeric" data-mk="${k}" value="${val(m0[k])}"></label>`;
     const first = mets.filter(m => m.id !== m0.id).map(m => m.date).sort()[0];
-    modal(`<h2>${start ? 'Medidas de inicio' : 'Editar medidas'}</h2>
+    const fresh = !start && m0._new;
+    modal(`<h2>${start ? 'Medidas de inicio' : fresh ? 'Añadir revisión' : 'Editar medidas'}</h2>
+      ${fresh ? `<p class="small muted" style="margin:4px 0 0">Elige la fecha de la revisión: puede ser de días o meses atrás. Se coloca en su sitio en la tabla y en las gráficas.</p>` : ''}
       ${start ? `<p class="small muted" style="margin:4px 0 0">La gráfica empezará en esta fecha con estos datos.${first ? ` Pon una fecha igual o anterior a su primer registro (${fmtDate(first, {day: 'numeric', month: 'short', year: 'numeric'})}).` : ''}</p>` : ''}
       <label class="f" style="margin:8px 0">${start ? 'Fecha de inicio' : 'Fecha'}<input class="in" type="date" data-mk="date" value="${esc(m0.date)}"></label>
       <div class="grid2">${F.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-mk="${k}" value="${esc(val(m0[k]))}"></label>`).join('')}</div>
@@ -4963,9 +4972,10 @@ function metricModal(m0, start = false, mets = []){
           else if (['sleep','stress','energy'].includes(k)){ const v = parseInt(i.value); row[k] = v >= 1 && v <= 5 ? v : null; }
           else row[k] = num(i.value); });
         if (start){ if (!/inicio|partida/i.test(row.notes || '')) row.notes = ('Medidas de inicio. ' + (row.notes || '')).trim();
-          if (['weight_kg','waist_cm','hip_cm','body_fat','visceral_fat','muscle_kg', ...BIA_K].every(k => row[k] == null)) return toast('Apunta al menos una medida'); }
+}
+        if ((start || fresh) && F.every(([k]) => row[k] == null)) return toast('Apunta al menos una medida');
         ok.disabled = true; ok.textContent = 'Guardando…';
-        try { await api.saveMetric(row); close(); toast(start ? 'Medidas de inicio guardadas' : 'Medidas actualizadas'); render(); }
+        try { await api.saveMetric(row); close(); toast(start ? 'Medidas de inicio guardadas' : fresh ? 'Revisión añadida' : 'Medidas actualizadas'); render(); }
         catch(e){ ok.disabled = false; ok.textContent = 'Guardar cambios'; toast(isNetErr(e) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido guardar: ${e.message || 'error'}`, 6000); }
       };
     });
@@ -5418,7 +5428,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 68;
+const APP_VERSION = 69;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
