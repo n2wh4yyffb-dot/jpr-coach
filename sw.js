@@ -1,5 +1,5 @@
 // Sube este número cada vez que actualices la app.
-const VERSION = 'jpr-v82';
+const VERSION = 'jpr-v83';
 const FILES = ['./', './index.html', './app.js', './config.js', './vendor/supabase.js', './manifest.webmanifest',
   './assets/logo-light.png', './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png',
   './fonts/archivo-latin-wdth-normal.woff2', './fonts/archivo-latin-wdth-italic.woff2', './assets/logo-mark.png'];
@@ -48,8 +48,10 @@ self.addEventListener('push', e => {
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   const url = (e.notification.data && e.notification.data.url) || './';
+  let go = ''; try { go = new URL(url, self.location.href).searchParams.get('go') || ''; } catch (_) {}
   e.waitUntil(self.clients.matchAll({type: 'window', includeUncontrolled: true}).then(cs => {
-    for (const c of cs) if ('focus' in c) return c.focus();
+    // Si la app ya está abierta, se enfoca y se lleva a la pantalla del aviso (mensajes, entreno, dieta...)
+    for (const c of cs) if ('focus' in c){ if (go) c.postMessage({go}); return c.focus(); }
     return self.clients.openWindow(url);
   }));
 });
