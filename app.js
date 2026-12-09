@@ -1452,7 +1452,7 @@ VIEWS.client = async () => {
     const picks = tab === 'food' ? await soft(api.mealPicks(c.id, 14), 'comidas marcadas', []) : [];
     const docs = await soft(api.docs(c.id), 'documentos', []); const urls = await soft(api.fileUrls(docs.map(d => d.path)), 'enlaces de documentos', {});
     S.cache.docs = docs;
-    body = tab === 'train' ? plansListHTML(c, plans, 'plan') + docsHTML(docs, urls, 'entreno', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true);
+    body = tab === 'train' ? plansListHTML(c, plans, 'plan') + docsHTML(docs, urls, 'entreno', true) + docsHTML(docs, urls, 'tapering', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true) + docsHTML(docs, urls, 'tapering', true);
   }
   if (tab === 'progress'){
     const photos = await soft(api.photos(c.id), 'fotos', []); const urls = await soft(api.fileUrls(photos.map(p => p.path)), 'fotos', {});
@@ -2964,14 +2964,14 @@ async function myData(){
 VIEWS.train = async () => {
   const [{plan, logs}, docs, bill] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), api.billing(S.me.id).catch(() => null)]);
   const durls = await api.fileUrls(docs.map(d => d.path)).catch(() => ({}));
-  const docBlock = docsHTML(docs, durls, 'entreno', false);
+  const tapBlock = docsHTML(docs, durls, 'tapering', false), docBlock = docsHTML(docs, durls, 'entreno', false);
   await refreshSettings();
   const hello = `<div style="margin-bottom:6px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1><p class="muted small" style="margin:2px 0 0">${logs[0] ? `Tu último entreno fue ${relDate(logs[0].date)}.` : '¡A por el primer entreno!'}</p></div>` + payBanner(bill);
-  if (!plan) return shell('Entreno', hello + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
+  if (!plan) return shell('Entreno', hello + tapBlock + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
   const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
   const nextIdx = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0;
   const n7 = logs.filter(l => daysAgo(l.date) < 7).length;
-  return shell('Entreno', `${hello}${sessResumeHTML(S.me.id)}
+  return shell('Entreno', `${hello}${sessResumeHTML(S.me.id)}${tapBlock}
     <div class="stats" style="grid-template-columns:1fr 1fr;margin-top:10px">
       <div class="stat"><small>Esta semana</small><b>${n7}</b><i class="muted">entrenos</i></div>
       <div class="stat"><small>Total</small><b>${logs.length}</b><i class="muted">entrenos</i></div>
@@ -3336,12 +3336,12 @@ VIEWS.tplList = async () => {
 VIEWS.food = async () => {
   const [{nut, mets: fmets}, docs] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), refreshSettings().catch(() => {})]);
   const durls = await api.fileUrls(docs.map(d => d.path)).catch(() => ({}));
-  const docBlock = docsHTML(docs, durls, 'alimentacion', false);
+  const docBlock = docsHTML(docs, durls, 'alimentacion', false), tapBlock = docsHTML(docs, durls, 'tapering', false);
   S.cache.nut = nut;
   if (nut){ const r = (await api.mealPicks(S.me.id, 0).catch(() => [])).find(x => x.day === today());
     if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw); } }
   const tph = taperPhase(S.me.id), tkg = tph ? (fmets || []).filter(m => m.weight_kg != null).map(m => num(m.weight_kg)).at(-1) || null : null;
-  return shell('Alimentación', taperCardHTML(tph, tkg, {train: false}) + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
+  return shell('Alimentación', taperCardHTML(tph, tkg, {train: false}) + tapBlock + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
 };
 /* Opción elegida en cada comida, por día. Se guarda en el móvil y en el servidor para que la vea el coach. */
 const pickKey = () => `jpr-picks-${S.me?.id}-${today()}`;
@@ -4044,14 +4044,16 @@ function photoModal(cid){
 function docsHTML(docs, urls, kind, asCoach){
   const list = docs.filter(d => d.kind === kind);
   if (!asCoach && !list.length) return '';
-  return `<div class="sec-title">${kind === 'entreno' ? 'Documentos de entreno' : 'Documentos de alimentación'}</div>
+  const tp = kind === 'tapering';
+  return `<div class="sec-title">${tp ? '🏁 TAPERING' : kind === 'entreno' ? 'Documentos de entreno' : 'Documentos de alimentación'}</div>
+    ${tp && asCoach ? '<p class="small muted" style="margin:-4px 2px 8px">Plan para la semana de tapering antes de la competición. Tu cliente lo ve en Entreno y en Alimentación.</p>' : ''}
     <div class="list">${list.map(d => `<div class="card item"><span class="mini">${icon('file')}</span>
       <div class="grow"><b>${esc(d.name)}</b><div class="small muted">PDF${d.size_bytes ? `, ${fmtSize(d.size_bytes)}` : ''}, ${relDate((d.created_at || '').slice(0,10))}</div></div>
       ${urls[d.path] ? `<a class="btn sm light" href="${esc(urls[d.path])}" target="_blank" rel="noopener">Abrir</a>` : ''}
-      ${asCoach && urls[d.path] ? `<button class="btn sm" data-act="${kind === 'entreno' ? 'planFromDoc' : 'nutFromDoc'}" data-id="${esc(d.id)}">Crear plan</button>` : ''}
+      ${asCoach && urls[d.path] && !tp ? `<button class="btn sm" data-act="${kind === 'entreno' ? 'planFromDoc' : 'nutFromDoc'}" data-id="${esc(d.id)}">Crear plan</button>` : ''}
       ${asCoach ? `<button class="mini bad" data-act="docDel" data-id="${esc(d.id)}" aria-label="Borrar">${icon('trash')}</button>` : ''}</div>`).join('')
-      || '<p class="small muted" style="margin:0 2px">Todavía no has subido ningún PDF. Tu cliente lo verá aquí y en su app.</p>'}</div>
-    ${asCoach ? `<label class="btn light block" style="margin-top:8px">${icon('upload')} Subir PDF<input type="file" accept="application/pdf,.pdf" hidden data-docup="${kind}"></label>` : ''}`;
+      || `<p class="small muted" style="margin:0 2px">Todavía no has subido ningún PDF${tp ? ' de TAPERING' : ''}. Tu cliente lo verá aquí y en su app.</p>`}</div>
+    ${asCoach ? `<label class="btn light block" style="margin-top:8px">${icon('upload')} ${tp ? 'Subir PDF de TAPERING' : 'Subir PDF'}<input type="file" accept="application/pdf,.pdf" hidden data-docup="${kind}"></label>` : ''}`;
 }
 document.addEventListener('change', async e => {
   const t = e.target;
@@ -5583,7 +5585,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 71;
+const APP_VERSION = 72;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
