@@ -656,6 +656,16 @@ label.prog input[type=radio]{margin-top:4px;accent-color:var(--gold)}
 .lc-tip{position:absolute;pointer-events:none;background:var(--navy);color:#fff;border-radius:10px;padding:6px 10px;font-size:12px;line-height:1.25;white-space:nowrap;box-shadow:0 6px 18px rgba(20,30,40,.25);display:flex;flex-direction:column;z-index:2}
 .lc-tip b{font-size:14px} .lc-tip span{opacity:.75}
 @media (prefers-reduced-motion:reduce){.lc-svg .pulse{animation:none;display:none}}
+.composer .rec{display:none;flex:1;align-items:center;gap:10px;min-height:48px;padding:0 4px 0 12px;border-radius:12px;background:#fff;border:1.5px solid var(--rule)}
+.composer .rec .btn{width:44px;height:40px;min-height:0}
+.composer.recording .rec{display:flex}
+.composer.recording>textarea,.composer.recording>.att,.composer.recording>button[type=submit]{display:none}
+.rdot{width:10px;height:10px;border-radius:50%;background:#d43c3c;animation:rdot 1s ease-in-out infinite;flex:0 0 auto}
+@keyframes rdot{50%{opacity:.25}}
+.baud{display:flex;align-items:center;gap:6px}
+.baud>svg{width:18px;height:18px;flex:0 0 auto;opacity:.7}
+.baud audio{width:230px;max-width:62vw;height:40px}
+.baud>span{font-size:12px;opacity:.7}
 </style>
 </head>
 <body>
