@@ -3325,6 +3325,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
     ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
+    ${asCoach ? `<button class="btn light block" style="margin-bottom:10px" data-act="iqCoachEdit" data-id="${esc(c.id)}">${icon('edit')} ${mets.some(m => /formulario de inicio|datos de inicio/i.test(m.notes || '')) ? 'Editar datos de inicio' : 'Añadir datos de inicio'}</button>` : ''}
     <div class="card">
       <div class="seg" style="margin-bottom:8px">${MET.map(([k,l]) => `<button class="${metric === k ? 'on' : ''}" data-act="pmetric" data-v="${k}">${l}</button>`).join('')}</div>
       ${lineChart(mPts)}
@@ -5272,7 +5273,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 63;
+const APP_VERSION = 64;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
