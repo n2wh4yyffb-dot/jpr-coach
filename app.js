@@ -1950,10 +1950,12 @@ function blocksOf(lines){
 }
 const capFirst = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 const NOTE_LABELS = /^(nota|notas|ojo|clave|opcional|suplem\.?|suplementos?|pre|post|intra|libre|importante|consejo|truco|extra)$/i;
+const DAY_LABEL = /^(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)$/i;
 function dietMealHead(t){
   let s = t.replace(/^◆\s*/, '').replace(/\(\s*elige una opci[oó]n\s*\)/i, '').trim();
-  const tm = s.match(/(\d{1,2}[:.]\d{2})(\s*[-–a]\s*\d{1,2}[:.]\d{2})?/);
-  const time = tm ? tm[0].replace(/\s+/g, '').replace(/[–a]/, '-') : '';
+  // "(DE 9:30 A 10:00)", "9:30-10:00" o "14:00"
+  const tm = s.match(/\(?\s*(?:de\s+)?(\d{1,2}[:.]\d{2})(?:\s*(?:[-–]|\ba\b)\s*(\d{1,2}[:.]\d{2}))?\s*\)?/i);
+  const time = tm ? tm[1] + (tm[2] ? '-' + tm[2] : '') : '';
   if (tm) s = s.replace(tm[0], ' ');
   s = s.replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').replace(/[\s,:]+$/, '').trim().toLowerCase();
   return {name: capFirst(s), time};
@@ -1977,12 +1979,16 @@ function parseDietRows(rows, fileName = ''){
     const segs = rowText(hl[0]).split(/\s+·\s+/).map(x => x.trim()).filter(x => x && !/^inicio\b/i.test(x) && !PERSON.test(x))
       .map(x => x.replace(/^[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñü]+){1,3}\.\s+/, ''));
     out.name = capFirst(segs.join(' · ')).slice(0, 90);
+    // Si la primera línea es solo el nombre del cliente ("Mariam Mohammedi Acal."), el nombre del plan es la siguiente
+    if (hl[1] && PERSON.test(rowText(hl[0]).replace(/\.$/, ''))){ out.name = capFirst(rowText(hl[1]).split(/\.\s/)[0]).slice(0, 90); hl.splice(0, 1); }
   }
   const intro = blocksOf(hl.slice(1)).map(b => b.lines.map(l => rowText(l)).join(' ')).filter(Boolean);
   if (intro.length) out.guide.push(...intro, '');
   // 3) Cada sección: comida (tabla con cabecera "Opción") o pautas
   for (const sec of secs){
-    const hi = sec.rows.findIndex(r => /^opci[oó]n$/i.test((r.items[0]?.s || '').trim()));
+    let hi = sec.rows.findIndex(r => /^opci[oó]n$/i.test((r.items[0]?.s || '').trim()));
+    if (hi < 0){ const di = sec.rows.findIndex(r => /^d[ií]a$/i.test((r.items[0]?.s || '').trim()));
+      if (di >= 0 && sec.rows.slice(di + 1).some(r => DAY_LABEL.test((r.items[0]?.s || '').trim()))) hi = di; }
     if (hi >= 0){ out.meals.push(dietMeal(sec, hi)); continue; }
     if (/progresi[oó]n semanal|per[ií]metros secundarios|registro semanal/i.test(sec.title)) continue;
     const g = dietGuide(sec);
@@ -1997,9 +2003,9 @@ function dietMeal(sec, hi){
   const {name, time} = dietMealHead(sec.title);
   const m = {name: name || 'Comida', time, notes: [], options: []};
   const hdr = sec.rows[hi], labX = hdr.items[0].x;
-  const det = hdr.items.find(it => /^detalle/i.test(it.s.trim()));
+  const det = hdr.items.find(it => /^detalle|^qu[eé] comes/i.test(it.s.trim())) || hdr.items[1];
   const detX = det ? det.x : labX + 60;
-  const extra = joinItems(hdr.items.filter(it => it.x >= detX - 3)).replace(/^detalle\s*:?\s*/i, '').trim();
+  const extra = joinItems(hdr.items.filter(it => it.x >= detX - 3)).replace(/^(detalle|qu[eé] comes)\s*:?\s*/i, '').trim();
   if (extra) m.notes.push(extra);
   // Líneas de la columna Detalle y etiquetas de la columna Opción, por separado
   const lines = [], labels = [];
@@ -2022,6 +2028,7 @@ function dietMeal(sec, hi){
     const lab = (b.label || '').trim();
     if (!txt && !lab) continue;
     if (/^\d{1,2}$/.test(lab) || (!lab && txt)) m.options.push(txt);
+    else if (DAY_LABEL.test(lab)) m.options.push(capFirst(lab.toLowerCase()) + ': ' + txt);
     else if (NOTE_LABELS.test(lab) || lab) m.notes.push(capFirst(lab.replace(/\.$/, '')) + ': ' + txt);
   }
   // Una comida sin opciones numeradas (p. ej. "Postre (opcional)") usa sus filas como opciones
@@ -5411,7 +5418,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 67;
+const APP_VERSION = 68;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
