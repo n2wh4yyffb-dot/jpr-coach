@@ -211,6 +211,7 @@ const I = {
   camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   file:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>',
   send:'<path d="M4 12 20 4l-6 16-3-7z"/>',
+  mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   upload:'<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
   card:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/>',
   ext:'<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>',
@@ -271,7 +272,7 @@ const TABLES = {
   nutrition_plans: ['id','client_id','name','kcal','protein_g','carbs_g','fat_g','water_l','meals','guidelines','active'],
   workout_logs: ['id','client_id','plan_id','day_name','date','entries','rpe','notes','duration_min'],
   body_metrics: ['id','client_id','date','weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg','bmi','subcut_fat','skeletal_pct','bone_kg','lean_kg','metabolic_age','bmr_kcal','water_pct','protein_pct','sleep','stress','energy','notes'],
-  messages: ['id','client_id','sender_id','body','image_path'],
+  messages: ['id','client_id','sender_id','body','image_path','audio_path','audio_secs'],
   progress_photos: ['id','client_id','date','pose','path','notes'],
   documents: ['id','client_id','name','kind','path','size_bytes'],
   billing: ['client_id','plan_name','amount_cents','currency','period','manual_until'],
@@ -362,6 +363,7 @@ function SupabaseAPI(){
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; ok(await sb.storage.from('jpr').upload(path, blob, {contentType:'image/jpeg', upsert:true})); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
     async uploadChatImg(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg', upsert: true})); return path; },
+    async uploadChatAudio(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'audio/mp4', upsert: true})); return path; },
     // Foto de perfil: un archivo nuevo cada vez (sin sobrescribir) y se borra el anterior
     async setAvatar(blob){
       const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.jpg` : null;
@@ -493,6 +495,7 @@ function DemoAPI(){
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
     async uploadChatImg(path, blob){ await putFile(path, blob); return path; },
+    async uploadChatAudio(path, blob){ await putFile(path, blob); return path; },
     async setAvatar(blob){ const p = db.profiles.find(x => x.id === sess), old = p.avatar_path, path = blob ? `${sess}/photos/avatar-${Date.now()}.jpg` : null;
       if (blob) await putFile(path, blob); if (old) delFile(old); p.avatar_path = path; save(); return wait({...p}); },
     async fileUrls(paths){ const m = {}; paths.forEach(p => { const u = getFile(p); if (u) m[p] = u; }); return m; },
@@ -3647,17 +3650,20 @@ function bubble(m){
   S.msgById[m.id] = m;
   const canEdit = mine && !m._pending;
   const img = m.image_path || m._localImg ? `<img class="bimg" alt="Foto" data-act="imgView" data-img="${esc(m.image_path || '')}" ${m._localImg || CHATIMG[m.image_path] ? `src="${esc(m._localImg || CHATIMG[m.image_path])}"` : ''}>` : '';
-  const txt = m.image_path && (m.body === 'Foto' || !m.body) ? '' : `<div class="bt">${esc(m.body)}</div>`;
+  const aud = m.audio_path || m._localAud ? `<div class="baud">${icon('mic')}<audio controls preload="metadata" data-aud="${esc(m.audio_path || '')}" ${m._localAud || CHATIMG[m.audio_path] ? `src="${esc(m._localAud || CHATIMG[m.audio_path])}"` : ''}></audio>${m.audio_secs ? `<span>${Math.floor(m.audio_secs / 60)}:${String(m.audio_secs % 60).padStart(2, '0')}</span>` : ''}</div>` : '';
+  const txt = (m.image_path && (m.body === 'Foto' || !m.body)) || (aud && (m.body === 'Audio' || !m.body)) ? '' : `<div class="bt">${esc(m.body)}</div>`;
   const bia = img && !mine && S.me.role === 'coach' && m.image_path ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
-  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${txt}${bia}
+  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${txt}${bia}
     <div class="bm">${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
 const CHATIMG = {};
 async function chatImgs(root = document){
   const els = [...root.querySelectorAll('img.bimg[data-img]')].filter(e => e.dataset.img && !e.getAttribute('src'));
-  const need = [...new Set(els.map(e => e.dataset.img))]; if (!need.length) return;
+  const auds = [...root.querySelectorAll('audio[data-aud]')].filter(e => e.dataset.aud && !e.getAttribute('src'));
+  const need = [...new Set([...els.map(e => e.dataset.img), ...auds.map(e => e.dataset.aud)])]; if (!need.length) return;
   const m = await api.fileUrls(need).catch(() => ({})); Object.assign(CHATIMG, m);
+  auds.forEach(e => { if (m[e.dataset.aud]) e.src = m[e.dataset.aud]; });
   const last = els.at(-1); if (last) last.addEventListener('load', chatScroll, {once: true});
   els.forEach(e => { if (m[e.dataset.img]) e.src = m[e.dataset.img]; });
 }
@@ -3666,7 +3672,8 @@ function chatHTML(msgs){
   const inner = msgs.map(m => { const d = m.created_at ? localDay(m.created_at) : ''; const sep = d && d !== last ? daySep(d) : ''; if (d) last = d; return sep + bubble(m); }).join('');
   const who = S.me.role === 'coach' ? 'tu cliente' : (firstName(CFG.COACH_NAME) || 'tu coach');
   return `<div class="chat" id="chat" data-last="${last}">${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat"><label class="btn light att" aria-label="Enviar una foto">${icon('camera')}<input type="file" accept="image/*" hidden id="chatImg"></label><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
+    <form class="composer" id="fChat"><label class="btn light att" aria-label="Enviar una foto">${icon('camera')}<input type="file" accept="image/*" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
+    <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
 function appendMsg(m){
@@ -3700,6 +3707,37 @@ function mountChat(cid){
   };
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
   ta.addEventListener('input', grow);
+  // Audios: se graban con el micrófono del móvil (máx. 5 min) y se mandan como un mensaje
+  const mic = f.querySelector('#chatMic');
+  if (mic) mic.onclick = async () => {
+    if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) return toast('Este navegador no permite grabar audios. Actualiza el móvil o usa Safari/Chrome.', 5000);
+    if (!navigator.onLine) return toast('Sin conexión. Los audios necesitan internet.');
+    let stream; try { stream = await navigator.mediaDevices.getUserMedia({audio: true}); }
+    catch(e){ return toast('No tengo permiso para usar el micrófono. Actívalo en los ajustes del móvil para esta app.', 6000); }
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
+    const rec = new MediaRecorder(stream, type ? {mimeType: type} : undefined), chunks = [], t0 = Date.now();
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const tEl = f.querySelector('.rt'); f.classList.add('recording'); tEl.textContent = '0:00';
+    const tick = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); tEl.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; if (s >= 300) finish(true); }, 250);
+    let done = false;
+    const finish = async send => {
+      if (done) return; done = true; clearInterval(tick);
+      const stopped = new Promise(r => { rec.onstop = r; }); try { rec.stop(); } catch(e){} await stopped;
+      stream.getTracks().forEach(t => t.stop()); f.classList.remove('recording');
+      const secs = Math.round((Date.now() - t0) / 1000);
+      if (!send) return;
+      if (secs < 1 || !chunks.length) return toast('El audio es demasiado corto');
+      const mime = (rec.mimeType || type || 'audio/mp4').split(';')[0], ext = /mp4|aac/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : 'webm';
+      const blob = new Blob(chunks, {type: mime}), id = uid(), path = `${cid}/audio/chat-${id}.${ext}`, local = URL.createObjectURL(blob);
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, _localAud: local, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatAudio(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs}); CHATIMG[path] = local;
+        appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, ...r}); }
+      catch(err){ toast(isNetErr(err) ? 'Sin conexión. Vuelve a grabar el audio.' : `No se ha podido enviar el audio: ${err.message || 'error'}`, 6000); $(`[data-mid="${id}"]`)?.remove(); }
+    };
+    f.querySelector('[data-rec=x]').onclick = () => finish(false);
+    f.querySelector('[data-rec=ok]').onclick = () => finish(true);
+    rec.start(1000);
+  };
   if (S.p.prefill){ ta.value = S.p.prefill; S.p.prefill = null; grow(); ta.focus(); }
   f.onsubmit = async e => {
     e.preventDefault();
@@ -5428,7 +5466,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 69;
+const APP_VERSION = 70;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
