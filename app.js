@@ -328,10 +328,10 @@ function SupabaseAPI(){
     async saveSetting(key, value){ return ok(await sb.from('app_settings').upsert({key, value, updated_at: new Date().toISOString()})); },
     async updateProfile(id, patch, asCoach){ return ok(await sb.from('profiles').update(pick(patch, asCoach ? PROFILE_FIELDS_COACH : PROFILE_FIELDS_CLIENT)).eq('id', id).select().single()); },
     plans: cid => list('workout_plans', cid),
-    savePlan: row => setActive('workout_plans', row),
+    savePlan: async row => { const r = await setActive('workout_plans', row); if (row.active) notifyClient(row.client_id, 'plan', 'Tu plan de entreno está actualizado', 'Ábrelo para ver lo que toca.', 'train'); return r; },
     deletePlan: id => del('workout_plans', id),
     nutrition: cid => list('nutrition_plans', cid),
-    saveNutrition: row => setActive('nutrition_plans', row),
+    saveNutrition: async row => { const r = await setActive('nutrition_plans', row); if (row.active) notifyClient(row.client_id, 'nut', 'Tu plan de alimentación está actualizado', 'Ábrelo para ver tus comidas.', 'food'); return r; },
     deleteNutrition: id => del('nutrition_plans', id),
     logs: cid => sb.from('workout_logs').select('*').eq('client_id', cid).order('date', {ascending:false}).order('created_at', {ascending:false}).limit(300).then(ok),
     saveLog: row => upsert('workout_logs', row),
@@ -341,7 +341,11 @@ function SupabaseAPI(){
     deleteMetric: id => del('body_metrics', id),
     // Mensajes
     messages: cid => sb.from('messages').select('*').eq('client_id', cid).order('created_at', {ascending:true}).limit(500).then(ok),
-    sendMessage: row => sb.from('messages').upsert(pick(row, TABLES.messages)).select().single().then(ok),
+    sendMessage: async row => { const r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single());
+      if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at){
+        const ck = /he revisado tu check-in/i.test(row.body || ''), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : String(row.body || '');
+        notifyClient(row.client_id, 'msg-' + row.id, ck ? `${firstName(CFG.COACH_NAME) || 'Tu coach'} ha revisado tu check-in` : `Mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`, txt.length > 150 ? txt.slice(0, 147) + '…' : txt, 'chat', true); }
+      return r; },
     async markRead(cid, meId){ await sb.from('messages').update({read_at: new Date().toISOString()}).eq('client_id', cid).neq('sender_id', meId).is('read_at', null).then(ok); },
     async unread(meId){ const rows = await sb.from('messages').select('client_id').neq('sender_id', meId).is('read_at', null).limit(2000).then(ok); const m = {}; rows.forEach(r => { m[r.client_id] = (m[r.client_id] || 0) + 1; }); return m; },
     async editMessage(id, body){
@@ -389,6 +393,7 @@ function SupabaseAPI(){
     async pushCount(cid){ const {count, error} = await sb.from('push_subs').select('id', {count: 'exact', head: true}).eq('user_id', cid); if (error) throw error; return count || 0; },
     lastReminder: cid => sb.from('health_reminders').select('*').eq('client_id', cid).order('day', {ascending: false}).limit(1).maybeSingle().then(ok),
     async nudgeNow(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {nudge_now: true}}); if (error) throw new Error('No se han podido enviar los avisos'); return data; },
+    async notify(n){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {notify: n}}); if (error) throw error; return data; },
     async pushTest(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {test: true}}); if (error) throw new Error('No se ha podido enviar el aviso de prueba'); return data; },
     // Salud del iPhone
     // Opción elegida en cada comida (una fila por cliente y día)
@@ -648,6 +653,18 @@ function back(){
 }
 function home(){ S.stack = []; go(S.me?.role === 'coach' ? 'clients' : 'today', {}, false); }
 window.addEventListener('popstate', () => { if (S.stack.length) back(); });
+
+/* ---------- Avisos al móvil del cliente cuando el coach le sube algo, le cambia el plan o le escribe ----------
+   Se mandan con la función steps-reminder (modo notify). Los cambios de plan avisan como mucho una vez cada 15 min por cliente. */
+function notifyClient(cid, kind, title, body, view, always = false, delay = 0){
+  if (!cid || S.me?.role !== 'coach' || !api.notify) return;
+  const k = 'jpr-ntf-' + cid + '-' + kind;
+  if (!always){ try { const last = +localStorage.getItem(k) || 0; if (Date.now() - last < 15 * 60e3) return; localStorage.setItem(k, String(Date.now())); } catch(e){} }
+  setTimeout(() => api.notify({client_id: cid, title, body, view, tag: always ? undefined : kind}).catch(e => console.warn('aviso', e)), delay);
+}
+/* Abrir la pantalla del aviso al tocarlo */
+const goFromPush = v => { if (S.me && S.me.role !== 'coach' && ['today', 'train', 'food', 'progress', 'chat', 'profile'].includes(v) && !S.intakeReq) go(v); };
+navigator.serviceWorker?.addEventListener('message', e => { if (e.data && e.data.go) goFromPush(e.data.go); });
 
 /* ---------- Render ---------- */
 let renderSeq = 0;
@@ -4088,7 +4105,8 @@ document.addEventListener('change', async e => {
     if (f.size > 15 * 1024 * 1024) return toast('El PDF pesa más de 15 MB');
     toast('Subiendo PDF', 15000);
     const cid = S.p.id, kind = t.dataset.docup;
-    try { await api.uploadDoc({id: uid(), client_id: cid, name: f.name.replace(/\.pdf$/i, ''), kind}, f); toast('PDF subido. Tu cliente ya lo puede ver.'); render(); }
+    try { const nm = f.name.replace(/\.pdf$/i, ''); await api.uploadDoc({id: uid(), client_id: cid, name: nm, kind}, f); toast('PDF subido. Tu cliente ya lo puede ver.'); render();
+      notifyClient(cid, 'doc-' + nm, kind === 'tapering' ? 'Tienes tu plan de TAPERING' : 'Tienes un archivo nuevo', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te ha subido "${nm}".`, kind === 'alimentacion' ? 'food' : 'train', true); }
     catch(err){ return toast(isNetErr(err) ? 'Sin conexión. Inténtalo de nuevo.' : err.message); }
     if (kind === 'entreno'){
       try { const imp = await planFromPdf(new Uint8Array(await f.arrayBuffer()), f.name); if (imp.nEx) await offerImport(imp, cid, f.name); }
@@ -5585,7 +5603,7 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
    Arranque
    ===================================================================== */
 /* Actualizaciones: al volver a la app busca versión nueva y, cuando se instala, recarga (sin perder lo que se está escribiendo) */
-const APP_VERSION = 72;
+const APP_VERSION = 73;
 if ('serviceWorker' in navigator){
   const had = !!navigator.serviceWorker.controller; let pend = false;
   const reloadSafe = () => { if (!S.draft) location.reload(); else pend = true; };
@@ -5613,6 +5631,7 @@ async function boot(){
     S.intakeReq = await intakeRequired();
     if (S.intakeReq){ S.stack = []; go('intake', {}, false); maybeWelcome(); return; }
     home();
+    const pgo = new URLSearchParams(location.search).get('go'); if (pgo){ try { history.replaceState(null, '', location.pathname); } catch(e){} goFromPush(pgo); }
     maybeWelcome();
   } catch(e){
     console.error(e);
