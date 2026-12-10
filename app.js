@@ -2374,7 +2374,7 @@ const FOODS_BASE = [
   ['Kéfir natural', 60, 3.4, 4.3, 3.2, 0, 'kefir'],
   ['Queso fresco', 200, 12.5, 3, 15, 0, 'queso fresco normal|queso de burgos'],
   ['Queso fresco light', 110, 13, 3.5, 5, 0, 'queso fresco desnatado'],
-  ['Queso fresco Burgos 0 %', 70, 12, 4, 0.3, 0, 'queso burgos 0|queso de burgos 0'],
+  ['Queso fresco Burgos 0 %', 70, 12, 4, 0.3, 0, 'queso burgos 0|queso de burgos 0|queso fresco 0 %|queso fresco desnatado 0 %|queso de burgos 0 %'],
   ['Queso cottage', 98, 11, 3.4, 4.3, 0, 'cottage'],
   ['Requesón', 100, 11, 3.5, 4, 0, ''],
   ['Mozzarella light', 160, 20, 2, 8, 0, 'mozzarella ligera'],
@@ -2478,7 +2478,7 @@ function foodIndex(){
   _foodIdx = idx; _foodKey = key; return idx;
 }
 const FSTOP = new Set(['de','del','con','en','al','a','la','el','los','las','y','o','u','un','una','unos','unas','sin','para','tu','su','mi','muy','poco','bien','natural','casero','casera','caseros','caseras','hecho','hecha','plancha','horno','crudo','cruda','peso','tipo','marca','extra']);
-const fWords = s => normEx(s).replace(/%/g, ' ').replace(/[^a-z0-9ñ]+/g, ' ').trim().split(' ').filter(w => w && !FSTOP.has(w) && !/^\d+$/.test(w))
+const fWords = s => normEx(s).replace(/(^|[^0-9.,])0\s*%/g, '$1 cero ').replace(/\bcocid[oa]s?\b/g, 'cocido').replace(/\bcrud[oa]s?\b/g, 'crudo').replace(/%/g, ' ').replace(/[^a-z0-9ñ]+/g, ' ').trim().split(' ').filter(w => w && !FSTOP.has(w) && !/^\d+$/.test(w))
   .map(w => w.length > 4 && /[^aeiou]es$/.test(w) && !/(ces|ses)$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
 // Busca el alimento: el nombre con más palabras que aparecen todas en el texto; a igualdad, el que empieza antes
 function findFood(text){
@@ -2496,7 +2496,7 @@ const MEASURE_G = {cucharadita: 5, cucharaditas: 5, cucharada: 10, cucharadas: 1
 const NUM_WORD = {un: 1, una: 1, uno: 1, medio: 0.5, media: 0.5, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6};
 // Una parte de una opción ("50 g de copos de avena", "2 huevos", "1 lata de atún", "tomate")
 function calcPart(raw){
-  let t = raw.replace(/\([^)]*\)/g, ' ').replace(/^\s*(la\s+)?mitad\s+de\s+(una?|un)?\s*/i, '½ ').replace(/^\s*[^:]{0,30}:\s*/, m => /\d/.test(m) ? m : ' ').replace(/\s+/g, ' ').trim();
+  let t = raw.replace(/\([^)]*\)/g, ' ').replace(/^\s*opci[oó]n\s*\d+\s*:?\s*/i, '').replace(/^\s*([^:\d]{3,40}):\s*(\d+(?:[.,]\d+)?\s*(?:g|gr|ml|kg))\s*$/i, '$2 de $1').replace(/^\s*(la\s+)?mitad\s+de\s+(una?|un)?\s*/i, '½ ').replace(/^\s*[^:]{0,30}:\s*/, m => /\d/.test(m) ? m : ' ').replace(/\s+/g, ' ').trim();
   if (!t) return null;
   // Cantidad: el primer número de la parte (con fracciones) y su unidad
   const re = /(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|½|¼)\s*(kg|gr|gramos?|g|ml|cl|l)?\b\.?\s*/i;
@@ -2509,7 +2509,8 @@ function calcPart(raw){
     const w = t.match(/^(un|una|uno|medio|media|dos|tres|cuatro|cinco|seis)\s+(.*)$/i);
     if (w){ qty = NUM_WORD[w[1].toLowerCase()]; rest = w[2]; }
   }
-  rest = rest.replace(/^de\s+/i, '').split(/\s+[ou]\s+/i)[0];            // "skyr o queso batido": cuenta el primero
+  { const alt = rest.replace(/^de\s+/i, '').split(/\s+[ou]\s+/i), st = alt.length > 1 && alt[alt.length - 1].match(/\b(cocid[oa]s?|crud[oa]s?|en crudo|en seco)$/i);
+    rest = alt[0] + (st && !/cocid|crud|en crudo|en seco/i.test(alt[0]) ? ' ' + st[1] : ''); }   // "lentejas o garbanzos cocidos": la primera, también cocida            // "skyr o queso batido": cuenta el primero
   // Medida casera delante del alimento ("1 cucharadita de aceite", "2 lonchas de jamón")
   let measure = 0; const mm = rest.match(/^([a-zñ]+)\s+(?:de\s+)?(.*)$/i);
   if (!unit && mm && MEASURE_G[mm[1].toLowerCase()]){ measure = MEASURE_G[mm[1].toLowerCase()]; rest = mm[2]; }
@@ -2533,11 +2534,13 @@ function calcPart(raw){
 function calcOption(o){
   let t = String(o || '');
   const tp = t.match(/tu plato:\s*(.+)$/i); if (tp) t = tp[1];
+  // "pan de hamburguesa integral (60 g)": la cantidad entre paréntesis cuenta si no hay otra
+  t = t.replace(/(^|\+\s*|,\s*)(?!(?:un|una|uno|medio|media|dos|tres|cuatro)\s)([^\s\d+(,½¼][^\d+(,½¼]{2,59}?)\s*\((?:unos\s+|aprox\.?\s+)?(\d+(?:[.,]\d+)?)\s*(g|ml)\)/gi, '$1$3 $4 de $2');
   t = t.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
   const sentences = t.split(/\.\s+(?=[A-ZÁÉÍÓÚÑ¿])/).filter(s => !/^\s*(puedes|si |lo puedes|para |te |vale |solo |sin |edulcorante|salm[oó]n \d|como mucho|ensalada al lado|cada uno|ideal|mejor|recuerda|ojo)/i.test(s));
   // "45 g de whey con 250 ml de leche": lo que va tras "con" + cantidad es otro ingrediente;
   // en "Pizza de pita con 1 pan…" o "Wrap con 2 tortillas…" lo de delante es el nombre del plato y no cuenta
-  const parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).flatMap(p => { const q = p.split(/\s+con\s+(?=\d)/i); if (q.length > 1 && !/\d/.test(q[0])) q.shift(); return q; }).map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
+  const parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).flatMap(p => { const q = p.split(/\s+(?:con\s+(?=\d)|en\s+(?=\d+(?:[.,]\d+)?\s*(?:g|gr|ml|cl)\b))/i); if (q.length > 1 && !/\d/.test(q[0])) q.shift(); return q; }).map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
     .map(s => s.split(/\s+o\s+(?=\d)/i)[0]);               // "200 g de skyr o 250 g de queso batido": cuenta la primera
   const items = parts.map(calcPart).filter(Boolean);
   const tot = {k: 0, p: 0, c: 0, f: 0};
