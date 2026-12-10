@@ -5441,6 +5441,7 @@ function intakeCoachCardHTML(c, f){
       <div class="row wrap" style="gap:6px">${[['auto', 'Automático'], ['ask', 'Pedírselo ya'], ['skip', 'No pedir']].map(([k, l]) => `<button class="btn sm ${mode === k ? '' : 'light'}" data-act="iqMode" data-id="${esc(c.id)}" data-v="${k}">${l}</button>`).join('')}</div>` : ''}
     ${f ? `<button class="btn gold" data-act="iqOpen" data-id="${esc(c.id)}">${f.status === 'submitted' ? 'Ver respuestas' : 'Ver lo que lleva'}</button>` : ''}
     <button class="btn light" data-act="iqCoachEdit" data-id="${esc(c.id)}">${icon('edit')} ${f ? 'Editar sus datos de inicio' : 'Rellenar sus datos de inicio'}</button>
+    ${f?.status === 'submitted' ? iqClaudeBtns(c, f) : ''}
     ${f?.status === 'submitted' ? `<button class="btn light sm" data-act="iqAgain" data-id="${esc(c.id)}">Pedírselo otra vez</button>` : ''}
   </div>`;
 }
@@ -5548,6 +5549,7 @@ VIEWS.intakeView = async () => {
       <div class="row between"><b>${f.status === 'submitted' ? 'Enviado ' + esc(relDate((f.submitted_at || '').slice(0, 10))) + (a._edited_at ? ` · corregido ${esc(relDate(a._edited_at.slice(0, 10)))}` : '') : `A medias · paso ${(f.step || 0) + 1} de ${IFS().length}`}</b>${age != null ? `<span class="small muted">${age} años${a.sex ? ' · ' + esc(a.sex) : ''}</span>` : ''}</div>
       ${fl.length ? flagsHTML(fl) : '<div class="small muted">Sin avisos de salud.</div>'}
       ${canApply ? `<button class="btn" data-act="iqApply" data-id="${esc(c.id)}">${icon('check')} Pasar intolerancias y competición a la Ficha</button>` : ''}
+      ${iqClaudeBtns(c, f)}
     </div>
     ${IFS().map(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
       return rows.length ? `<div class="sec-title">${esc(st.t)}</div><div class="card iq-ans">${rows.map(x => `<div><small>${esc(x.l)}</small><div>${esc(ifVal(x, a[x.k])).replace(/\n/g, '<br>')}</div></div>`).join('')}</div>` : ''; }).join('')}
@@ -5581,6 +5583,52 @@ Object.assign(intakeActs, {
       await refreshSettings(); toast(done.length ? `Pasado a la Ficha: ${done.join(' y ')}` : 'La Ficha ya estaba al día');
     } catch(e){ toast(e.message); }
   },
+});
+/* ---------- Coach: pasar el formulario a Claude (Markdown) ---------- */
+function intakeMarkdown(c, f){
+  const a = f.answers || {}, tr = trainingFor(c.id), fl = intakeFlags(a), L = [];
+  const age = a.birth_date ? Math.floor((Date.now() - parseDate(a.birth_date)) / 31557600000) : null;
+  const line = (x, v) => { const t = ifVal(x, v).trim(), q = /[.:?!]$/.test(x.l) ? x.l : x.l + ':'; if (t) L.push(`- **${q}** ${t.replace(/\n/g, '\n  ')}`); };
+  L.push(`# Formulario de inicio · ${c.full_name || 'Cliente'}`, '');
+  L.push(`- Cliente: ${c.full_name || '-'}${c.email ? ` (${c.email})` : ''}`);
+  if (age != null) L.push(`- Edad: ${age} años${a.sex ? ' · ' + a.sex : ''}`);
+  L.push(`- Servicio: ${tr ? 'Entreno y nutrición' : 'Solo nutrición'}`);
+  L.push(`- Estado: ${f.status === 'submitted' ? 'enviado el ' + fmtDate((f.submitted_at || '').slice(0, 10), {day: 'numeric', month: 'long', year: 'numeric'}) : 'a medias'}${a._edited_at ? ' · corregido el ' + fmtDate(a._edited_at.slice(0, 10), {day: 'numeric', month: 'long', year: 'numeric'}) : ''}`);
+  L.push(`- Avisos de salud: ${fl.length ? fl.map(x => x.t).join('; ') : 'ninguno'}`, '');
+  IFS().forEach(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
+    if (rows.length){ L.push(`## ${st.t}`, ''); rows.forEach(x => line(x, a[x.k])); L.push(''); } });
+  const now = new Set(IFS().flatMap(st => st.f.map(x => x.k))), old = IF_DEFAULT.flatMap(st => st.f);
+  const rest = Object.keys(a).filter(k => !k.startsWith('_') && !now.has(k) && (Array.isArray(a[k]) ? a[k].length : a[k] != null && typeof a[k] !== 'object' && String(a[k]).trim() !== ''));
+  if (rest.length){ L.push('## Otras respuestas', ''); rest.forEach(k => line(old.find(y => y.k === k) || {k, l: k, t: Array.isArray(a[k]) ? 'checks' : 'text'}, a[k])); L.push(''); }
+  L.push(`_Exportado desde JPR Coach el ${fmtDate(today(), {day: 'numeric', month: 'long', year: 'numeric'})}._`);
+  return L.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+// Se prepara al pintar la pantalla: así "Enviar a Claude" abre el menú de compartir al instante (Safari lo exige)
+function iqClaudeBtns(c, f){
+  S.iqMd = S.iqMd || {};
+  S.iqMd[c.id] = {md: intakeMarkdown(c, f), file: `Formulario de inicio - ${(c.full_name || 'cliente').replace(/[^\p{L}\p{N} ._-]/gu, '').trim() || 'cliente'}.md`};
+  return `<button class="btn block" data-act="iqClaude" data-id="${esc(c.id)}">${icon('send')} Enviar a Claude</button>
+    <div class="row" style="gap:6px"><button class="btn light sm grow" data-act="iqCopy" data-id="${esc(c.id)}">${icon('copy')} Copiar texto</button>
+    <button class="btn light sm grow" data-act="iqDown" data-id="${esc(c.id)}">${icon('file')} Descargar .md</button></div>`;
+}
+function iqDownload(x){
+  const u = URL.createObjectURL(new Blob([x.md], {type: 'text/markdown;charset=utf-8'})), l = document.createElement('a');
+  l.href = u; l.download = x.file; document.body.appendChild(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000);
+}
+Object.assign(intakeActs, {
+  async iqClaude(el){
+    const x = (S.iqMd || {})[el.dataset.id]; if (!x) return;
+    const file = new File([x.md], x.file, {type: 'text/plain'});
+    try {
+      if (navigator.canShare && navigator.canShare({files: [file]})) return await navigator.share({files: [file], title: x.file});
+      if (navigator.share) return await navigator.share({title: x.file, text: x.md});
+    } catch(e){ if (e.name === 'AbortError') return; console.warn('compartir', e); }
+    iqDownload(x); try { await navigator.clipboard.writeText(x.md); } catch(e){}
+    toast('Este navegador no deja compartir: lo he descargado y copiado. Pégalo en tu proyecto de Claude.', 5500);
+  },
+  async iqCopy(el){ const x = (S.iqMd || {})[el.dataset.id]; if (!x) return;
+    try { await navigator.clipboard.writeText(x.md); toast('Copiado. En Claude: proyecto > Añadir contenido > Añadir texto.', 4500); } catch(e){ iqDownload(x); toast('No se pudo copiar: lo he descargado'); } },
+  iqDown(el){ const x = (S.iqMd || {})[el.dataset.id]; if (x) iqDownload(x); },
 });
 Object.assign(ACT, intakeActs);
 
