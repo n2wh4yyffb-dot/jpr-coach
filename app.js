@@ -278,7 +278,7 @@ const TABLES = {
   billing: ['client_id','plan_name','amount_cents','currency','period','manual_until'],
   payments: ['id','client_id','amount_cents','currency','status','description','paid_at'],
 };
-const PROFILE_FIELDS_CLIENT = ['full_name','phone','birth_date','height_cm','goal','welcomed_at','avatar_path'];
+const PROFILE_FIELDS_CLIENT = ['full_name','phone','birth_date','height_cm','goal','welcomed_at','avatar_path','lang'];
 const PROFILE_FIELDS_COACH = [...PROFILE_FIELDS_CLIENT, 'status', 'notes'];
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k] === '' ? null : o[k]]));
 
@@ -395,6 +395,8 @@ function SupabaseAPI(){
     async nudgeNow(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {nudge_now: true}}); if (error) throw new Error('No se han podido enviar los avisos'); return data; },
     async notify(n){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {notify: n}}); if (error) throw error; return data; },
     async pushTest(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {test: true}}); if (error) throw new Error('No se ha podido enviar el aviso de prueba'); return data; },
+    // Traducción (DeepL desde la función translate; las traducciones quedan guardadas en la tabla translations)
+    async translate(texts, lang, source = 'es', html = false){ const {data, error} = await sb.functions.invoke('translate', {body: {texts, lang, source, html}}); if (error) throw error; return data?.out || []; },
     // Salud del iPhone
     // Opción elegida en cada comida (una fila por cliente y día)
     mealPicks: (cid, n = 14) => sb.from('meal_picks').select('*').eq('client_id', cid).gte('day', isoDaysAgo(n)).order('day', {ascending: false}).then(ok),
@@ -531,6 +533,7 @@ function DemoAPI(){
     pushCount: cid => wait(cid === 'demo-ana' ? 1 : 0),
     lastReminder: cid => wait(cid === 'demo-ana' ? {day: isoDaysAgo(1), steps: 7420, goal: 10000, sent: 1} : null),
     async pushTest(){ return wait({ok: true}); },
+    async translate(texts, lang, source = 'es', html = false){ return wait(texts.map(t => `[${lang}] ${t}`)); },
     async nudgeNow(){ return wait({ok: true, nudge: {results: []}}); },
     mealPicks: (cid, n = 14) => wait((db.meal_picks || []).filter(x => x.client_id === cid && x.day >= isoDaysAgo(n)).sort((a, b) => b.day.localeCompare(a.day))),
     async mealPickSave(cid, day, picks, nutId){ db.meal_picks = (db.meal_picks || []).filter(x => !(x.client_id === cid && x.day === day)); db.meal_picks.push({client_id: cid, day, picks, nutrition_id: nutId || null, updated_at: now()}); save(); return wait(true); },
@@ -683,6 +686,7 @@ async function render(){
   catch(e){ console.error(e); html = shell('Error', `<div class="card"><b>Algo ha fallado</b><p class="muted small">${esc(e.message || e)}</p><button class="btn" data-act="home">Volver al inicio</button></div>`); }
   if (seq !== renderSeq) return;
   document.body.classList.remove('ck-open');
+  trSet(uiLang());
   $('#app').innerHTML = html;
   if (keep){
     const ds = [...document.querySelectorAll('#app details')]; if (ds.length === keep.open.length) ds.forEach((d, i) => { d.open = keep.open[i]; });
@@ -694,6 +698,95 @@ async function render(){
   V.mount && V.mount();
   updateBadges();
 }
+
+/* ---------- Idioma del cliente ----------
+   El coach escribe en español. Si el cliente elige otro idioma, todo lo que sale en pantalla (menús, botones, planes,
+   avisos y mensajes del coach) se traduce al vuelo con DeepL. Cada frase se traduce una sola vez: queda guardada
+   en Supabase (tabla translations) y en el móvil (localStorage), así que la segunda vez sale al instante.
+   No se traduce: lo que el cliente escribe (campos y textareas), lo marcado con class="notranslate" y el panel del coach. */
+const LANGS = {es: 'Español', pt: 'Português', en: 'English', fr: 'Français', it: 'Italiano', de: 'Deutsch'};
+const uiLang = () => S.me && S.me.role !== 'coach' && LANGS[S.me.lang] ? S.me.lang : 'es';
+const TR = {lang: 'es', mem: {}, pend: new Set(), busy: false, timer: 0, fails: 0, obs: null};
+const TR_SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'NOSCRIPT', 'SVG', 'svg', 'path', 'CODE']);
+const trNorm = t => t.replace(/\s+/g, ' ').trim();
+const trNeeds = t => t.length > 1 && t.length < 4500 && /\p{L}{2,}/u.test(t) && !/^\S+@\S+$/.test(t) && !/^[A-ZÁÉÍÓÚÑ]{1,3}$/.test(t) && t !== CFG.BRAND && t !== 'DEMO';
+function trSet(l){
+  l = LANGS[l] ? l : 'es'; try { localStorage.setItem('jpr-lang', l); } catch(e){}
+  document.documentElement.lang = l;
+  if (l === TR.lang) return;
+  TR.lang = l; TR.pend.clear();
+  try { TR.mem = l === 'es' ? {} : JSON.parse(localStorage.getItem('jpr-tr-' + l) || '{}') || {}; } catch(e){ TR.mem = {}; }
+  if (!TR.obs){
+    TR.obs = new MutationObserver(ms => { if (TR.lang === 'es') return;
+      for (const m of ms){ if (m.type === 'characterData') trText(m.target); else if (m.type === 'attributes') trAttrs(m.target); else m.addedNodes.forEach(trWalk); }
+      trKick(); });
+    TR.obs.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['placeholder', 'title', 'aria-label']});
+  }
+  if (l !== 'es'){ trWalk(document.body); trKick(); }
+}
+const trOff = el => { for (let e = el; e && e !== document.body; e = e.parentElement){ if (TR_SKIP.has(e.tagName) || e.isContentEditable || e.getAttribute?.('translate') === 'no' || e.classList?.contains('notranslate')) return true; } return false; };
+const TR_INL = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'SMALL', 'BR', 'SPAN', 'SUP', 'SUB']);
+/* Frases con negritas u otras marcas en medio (p. ej. "Cada bloque: 8 rondas de <b>20 s</b>"): se traducen enteras
+   con sus etiquetas, para que la traducción tenga sentido. Solo si dentro no hay botones ni nada con acciones. */
+const trSimple = el => [...el.childNodes].every(c => c.nodeType === 3 || (c.nodeType === 1 && TR_INL.has(c.tagName) && [...c.attributes].every(a => a.name === 'class' || a.name === 'style') && trSimple(c)));
+const trInB = n => { for (let e = n.parentElement; e && e !== document.body; e = e.parentElement) if (e._trB) return e; return null; };
+function trBlock(el){
+  if (el._trB && el._trDone === el.innerHTML) return true;
+  if (![...el.childNodes].some(c => c.nodeType === 1 && c.tagName !== 'BR') || ![...el.childNodes].some(c => c.nodeType === 3 && c.nodeValue.trim()) || !trSimple(el) || trInB(el)) { el._trB = null; return false; }
+  const key = trNorm(el.innerHTML); if (!trNeeds(el.textContent.trim()) || key.length > 4500) { el._trB = null; return false; }
+  el._trB = key; const out = TR.mem['H:' + key];
+  if (out != null){ el.innerHTML = out; el._trDone = el.innerHTML; } else TR.pend.add('H:' + key);
+  return true;
+}
+function trText(n){
+  if (!n || n.nodeType !== 3 || n._trOut === n.nodeValue || trOff(n.parentElement)) return;
+  const be = trInB(n); if (be){ trBlock(be); return; }
+  const pe = n.parentElement; if (pe && pe !== document.body && trBlock(pe)) return;
+  const raw = n.nodeValue, key = trNorm(raw); if (!trNeeds(key)) return;
+  const out = TR.mem[key];
+  if (out != null){ const lead = raw.match(/^\s*/)[0], tail = raw.match(/\s*$/)[0]; n.nodeValue = lead + out + tail; n._trOut = n.nodeValue; }
+  else TR.pend.add(key);
+}
+function trAttrs(el){
+  if (!el || el.nodeType !== 1 || trOff(el)) return; el._trA = el._trA || {};
+  for (const a of ['placeholder', 'title', 'aria-label']){
+    const v = el.getAttribute(a); if (!v || el._trA[a] === v) continue;
+    const key = trNorm(v); if (!trNeeds(key)) continue;
+    if (TR.mem[key] != null){ el._trA[a] = TR.mem[key]; el.setAttribute(a, TR.mem[key]); } else TR.pend.add(key);
+  }
+}
+function trWalk(root){
+  if (!root || TR.lang === 'es') return;
+  if (root.nodeType === 3) return trText(root);
+  if (root.nodeType !== 1 || trOff(root)) return;
+  trAttrs(root); root.querySelectorAll?.('[placeholder],[title],[aria-label]').forEach(trAttrs);
+  const ns = []; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode())) ns.push(n);
+  ns.forEach(trText);
+}
+function trKick(){ if (TR.pend.size && !TR.busy){ clearTimeout(TR.timer); TR.timer = setTimeout(trFetch, 40); } }
+async function trFetch(){
+  if (TR.busy || !TR.pend.size || TR.lang === 'es' || !S.me) return;
+  TR.busy = true; const l = TR.lang, batch = [...TR.pend].slice(0, 120); batch.forEach(k => TR.pend.delete(k));
+  const plain = batch.filter(k => !k.startsWith('H:')), html = batch.filter(k => k.startsWith('H:'));
+  try {
+    const [o1, o2] = await Promise.all([plain.length ? api.translate(plain, l) : [], html.length ? api.translate(html.map(k => k.slice(2)), l, 'es', true) : []]);
+    if (l === TR.lang){ plain.forEach((k, i) => { if (o1[i] != null) TR.mem[k] = o1[i]; }); html.forEach((k, i) => { if (o2[i] != null) TR.mem[k] = o2[i]; });
+      try { localStorage.setItem('jpr-tr-' + l, JSON.stringify(TR.mem)); } catch(e){ try { localStorage.removeItem('jpr-tr-' + l); } catch(_){} }
+      TR.fails = 0; trWalk(document.body); }
+  } catch(e){ console.warn('Traducción', e); if (++TR.fails < 3) batch.forEach(k => TR.pend.add(k)); }
+  TR.busy = false; if (TR.pend.size) TR.timer = setTimeout(trFetch, TR.fails ? 3000 * TR.fails : 40);
+}
+/* Mensajes del cliente en otro idioma: al coach le salen en español, con el original al tocar */
+const MSGTR = {};
+async function chatTrCoach(root = document){
+  if (S.me?.role !== 'coach') return;
+  const els = [...root.querySelectorAll('.bub:not(.me) .bt[data-tr]')].filter(e => !e._tr);
+  const todo = [...new Set(els.map(e => e.dataset.tr).filter(t => MSGTR[t] == null && trNeeds(trNorm(t))))];
+  if (todo.length){ try { const out = await api.translate(todo, 'es', 'auto'); todo.forEach((t, i) => { MSGTR[t] = out[i] ?? t; }); } catch(e){ return; } }
+  els.forEach(e => { const t = e.dataset.tr, tr = MSGTR[t]; if (tr == null || trNorm(tr) === trNorm(t)) return; e._tr = true;
+    e.innerHTML = `${esc(tr)}<button class="lnk tiny trorig" data-act="msgOrig">Traducido. Ver original</button>`; e._orig = t; e._trd = tr; });
+}
+function langSelectHTML(cur, name = 'lang'){ return `<select class="in notranslate" name="${name}">${Object.entries(LANGS).map(([k, l]) => `<option value="${k}" ${(cur || 'es') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`; }
 
 /* ---------- Plantillas comunes ---------- */
 function topbar(title, sub, {backBtn = false, right = ''} = {}){
@@ -1642,6 +1735,8 @@ function clientInfoHTML(c, wmode = 'always'){
     <div class="grid2"><label class="f">Fecha de nacimiento<input class="in" name="birth_date" type="date" value="${esc(c.birth_date)}"></label>
     <label class="f">Altura (cm)<input class="in" name="height_cm" inputmode="decimal" value="${esc(c.height_cm)}"></label></div>
     <label class="f">Objetivo<input class="in" name="goal" value="${esc(c.goal)}"></label>
+    <label class="f">Idioma de su app${langSelectHTML(c.lang)}</label>
+    <p class="tiny muted" style="margin:-4px 0 0">Tú lo sigues viendo todo en español. Él ve la app, sus planes y tus mensajes en su idioma, y sus mensajes te llegan traducidos al español.</p>
     <label class="f">Servicio<select class="in" name="svc">${(() => { const cur = svcAll()[c.id] || 'auto', auto = ruleOf(c.id)?.training === false ? 'solo nutrición' : 'nutrición y entrenamiento';
       return [['auto', `Según su plan (${auto})`], ['nutri', 'Solo nutrición'], ['full', 'Nutrición y entrenamiento']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
     <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in.</p>
@@ -3721,6 +3816,9 @@ VIEWS.profile = async () => {
     ${pushCardHTML(pst)}
     ${itk !== undefined ? `<div class="card tap item" data-act="iqEdit" style="margin-top:10px"><span class="mini">${icon('edit')}</span><div class="grow"><b>${itk?.status === 'submitted' ? 'Mis datos de inicio' : 'Rellenar mis datos de inicio'}</b>
       <div class="small muted">${itk?.status === 'submitted' ? 'Lo que contestaste al empezar: revísalo o corrige algún error' : itk ? 'Lo tienes a medias: sigue donde lo dejaste' : 'Tu salud, tus horarios y cómo comes, para ajustar tu plan'}</div></div><span class="chev">›</span></div>` : ''}
+    <div class="sec-title">Idioma</div>
+    <div class="card"><label class="f">Idioma de la app y de tus planes${langSelectHTML(c.lang, 'mylang')}</label>
+      <p class="tiny muted" style="margin:6px 0 0">Tu coach escribe en español: los planes y sus mensajes se traducen solos. La primera vez puede tardar unos segundos.</p></div>
     <div class="sec-title">Tus datos</div>
     <form class="stack" id="fMe">
       <label class="f">Nombre y apellidos<input class="in" name="full_name" value="${esc(c.full_name)}"></label>
@@ -3744,6 +3842,10 @@ VIEWS.profile.mount = () => {
     try { const blob = await compressImage(file, 600, .85); S.me = await api.setAvatar(blob) || S.me; await avLoad([S.me]); toast('Foto de perfil guardada'); render(); }
     catch(err){ toast(err.message || 'No se ha podido subir la foto'); }
   };
+  const ls = document.querySelector('[name=mylang]');
+  if (ls) ls.onchange = async () => { const v = ls.value; ls.disabled = true;
+    try { S.me = await api.updateProfile(S.me.id, {lang: v}, false) || {...S.me, lang: v}; S.me.lang = v; render(); }
+    catch(err){ toast(err.message); ls.disabled = false; } };
   const f = $('#fMe');
   f.onsubmit = async e => {
     e.preventDefault(); const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
@@ -3763,7 +3865,8 @@ function bubble(m){
   const canEdit = mine && !m._pending;
   const img = m.image_path || m._localImg ? `<img class="bimg" alt="Foto" data-act="imgView" data-img="${esc(m.image_path || '')}" ${m._localImg || CHATIMG[m.image_path] ? `src="${esc(m._localImg || CHATIMG[m.image_path])}"` : ''}>` : '';
   const aud = m.audio_path || m._localAud ? `<div class="baud">${icon('mic')}<audio controls preload="metadata" data-aud="${esc(m.audio_path || '')}" ${m._localAud || CHATIMG[m.audio_path] ? `src="${esc(m._localAud || CHATIMG[m.audio_path])}"` : ''}></audio>${m.audio_secs ? `<span>${Math.floor(m.audio_secs / 60)}:${String(m.audio_secs % 60).padStart(2, '0')}</span>` : ''}</div>` : '';
-  const txt = (m.image_path && (m.body === 'Foto' || !m.body)) || (aud && (m.body === 'Audio' || !m.body)) ? '' : `<div class="bt">${esc(m.body)}</div>`;
+  const trc = !mine && S.me.role === 'coach' && LANGS[S.cache.client?.lang] && S.cache.client.lang !== 'es';
+  const txt = (m.image_path && (m.body === 'Foto' || !m.body)) || (aud && (m.body === 'Audio' || !m.body)) ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(m.body)}"` : ''}>${esc(m.body)}</div>`;
   const bia = img && !mine && S.me.role === 'coach' && m.image_path ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
   return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${txt}${bia}
     <div class="bm">${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
@@ -3771,6 +3874,7 @@ function bubble(m){
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
 const CHATIMG = {};
 async function chatImgs(root = document){
+  chatTrCoach(root);
   const els = [...root.querySelectorAll('img.bimg[data-img]')].filter(e => e.dataset.img && !e.getAttribute('src'));
   const auds = [...root.querySelectorAll('audio[data-aud]')].filter(e => e.dataset.aud && !e.getAttribute('src'));
   const need = [...new Set([...els.map(e => e.dataset.img), ...auds.map(e => e.dataset.aud)])]; if (!need.length) return;
@@ -4862,6 +4966,8 @@ const ACT = {
   },
   ckChat(){ S.p.chat ? closeCkChat() : (S.p.chat = 1, openCkChat(S.p.id)); },
   ckChatClose: () => closeCkChat(),
+  msgOrig(el, ev){ ev?.stopPropagation?.(); const b = el.closest('.bt'); if (!b) return; const showO = !b._showO; b._showO = showO;
+    b.innerHTML = `${esc(showO ? b._orig : b._trd)}<button class="lnk tiny trorig" data-act="msgOrig">${showO ? 'Ver traducción' : 'Traducido. Ver original'}</button>`; },
   msgEdit(el){
     const m = S.msgById[el.dataset.id]; if (!m || m.sender_id !== S.me.id) return;
     modal(`<h2>Editar o eliminar</h2><textarea class="in" id="msgEditTa" rows="6" maxlength="4000" style="margin-top:12px;resize:vertical">${esc(m.body)}</textarea>
