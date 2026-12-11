@@ -907,7 +907,42 @@ async function learnVideos(days){
   return n;
 }
 const draftFromImport = im => im.days.map(d => ({name: d.name, notes: (d.notes || []).join('\n'), exercises: d.exercises.length ? d.exercises : [blankEx()]}));
-const cleanDays = days => days.map(d => ({name: (d.name || '').trim() || 'Día', notes: (d.notes || '').trim(), exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => {
+/* ---------- Tabata: días de bloques (un ejercicio por bloque) con rondas de trabajo y descanso que cambian cada semana ----------
+   Se guarda en el día: d.tabata = {rounds, between (s entre bloques), prep (s), start (fecha de la semana 1), weeks: [{work, rest}]}.
+   El botón del temporizador abre la app Tabata con los tiempos de la semana que toca. */
+const TABATA_URL = 'https://n2wh4yyffb-dot.github.io/Tabata/';
+const TB_DEFAULT = () => ({rounds: '8', between: '120', prep: '10', start: '', weeks: [{work: '20', rest: '10'}]});
+const isTb = d => !!(d && d.tabata);
+const planIsTb = p => !!p?.days?.length && p.days.every(isTb);
+const tbInt = (v, d) => { const n = parseInt(v, 10); return n >= 0 ? n : d; };
+const tbBlocks = d => (d.exercises || []).filter(x => (x.name || '').trim()).length;
+function tbWeek(d, created){
+  const tb = d.tabata || {}, ws = (tb.weeks || []).filter(w => tbInt(w.work, 0) > 0);
+  if (!ws.length) ws.push({work: 20, rest: 10});
+  const st = String(tb.start || created || '').slice(0, 10);
+  let i = st ? Math.floor(dayDiff(st, today()) / 7) : 0; const before = i < 0;
+  i = Math.max(0, Math.min(ws.length - 1, i));
+  return {i, n: ws.length, work: tbInt(ws[i].work, 20), rest: tbInt(ws[i].rest, 10), before, start: st, all: ws};
+}
+const tbSecs = (d, w) => { const b = tbBlocks(d); return b * tbInt(d.tabata.rounds, 8) * (w.work + w.rest) + Math.max(0, b - 1) * tbInt(d.tabata.between, 120); };
+function tbUrl(d, w){
+  const tb = d.tabata || {};
+  const q = new URLSearchParams({prep: tbInt(tb.prep, 10), work: w.work, rest: w.rest, rounds: tbInt(tb.rounds, 8), sets: Math.max(1, tbBlocks(d)), setRest: tbInt(tb.between, 120), from: 'jpr'});
+  return `${TABATA_URL}?${q}`;
+}
+function tbSummaryHTML(d, created, {btn = true, weeks = false, gold = true} = {}){
+  const w = tbWeek(d, created), r = tbInt(d.tabata.rounds, 8);
+  return `<div class="card cream small tbbox" style="margin:8px 0">
+    <b>Tabata · semana ${w.i + 1}${w.n > 1 ? ` de ${w.n}` : ''}</b>${w.before && w.start ? ` <span class="muted">(empiezas el ${esc(fmtDate(w.start, {weekday: 'long', day: 'numeric', month: 'long'}))})</span>` : ''}
+    <div style="margin-top:4px">Cada bloque: ${r} rondas de <b>${w.work} s de trabajo</b> y <b>${w.rest} s de descanso</b>. ${tbBlocks(d)} bloques, ${mmss(tbInt(d.tabata.between, 120))} de descanso entre bloques. Unos ${Math.round(tbSecs(d, w) / 60)} min.</div>
+    ${weeks && w.n > 1 ? `<div class="tiny muted" style="margin-top:4px">${w.all.map((x, k) => `Semana ${k + 1}: ${tbInt(x.work, 0)} s / ${tbInt(x.rest, 0)} s`).join(' · ')}</div>` : ''}
+    ${btn ? `<a class="btn ${gold ? 'gold' : 'light'} block" style="margin-top:10px" href="${esc(tbUrl(d, w))}" target="_blank" rel="noopener">${icon('clock')} Abrir el temporizador con estos tiempos</a>` : ''}</div>`;
+}
+const cleanTb = tb => { const weeks = (tb.weeks || []).map(w => ({work: String(tbInt(w.work, 0)), rest: String(tbInt(w.rest, 0))})).filter(w => +w.work > 0);
+  return {rounds: String(tbInt(tb.rounds, 8) || 8), between: String(tbInt(tb.between, 120)), prep: String(tbInt(tb.prep, 10)), start: String(tb.start || '').slice(0, 10), weeks: weeks.length ? weeks : [{work: '20', rest: '10'}]}; };
+const cleanDays = days => days.map(d => d.tabata ? {name: (d.name || '').trim() || 'Tabata', notes: (d.notes || '').trim(), tabata: cleanTb(d.tabata),
+    exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => ({name: x.name.trim(), notes: (x.notes || '').trim(), video: (x.video || '').trim()}))}
+  : ({name: (d.name || '').trim() || 'Día', notes: (d.notes || '').trim(), exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => {
       const o = {...x, name: x.name.trim(), video: (x.video || '').trim()};
       if (o.detail?.length){ o.detail = o.detail.map(z => ({reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: z.type || '', note: String(z.note || '').trim()}));
         o.sets = String(o.detail.length); const rs = o.detail.map(z => z.reps || '-'); o.reps = rs.every(r => r === rs[0]) ? rs[0] : rs.join('/'); o.load = ''; o.rir = ''; }
@@ -1588,7 +1623,7 @@ function plansListHTML(c, plans, kind){
   return `<div class="list">${plans.map(p => `
     <div class="card">
       <div class="row between"><div class="grow"><h3>${esc(p.name)}</h3>
-        <div class="small muted">${isPlan ? `${p.days.length} días, ${p.days.reduce((a,d) => a + d.exercises.length, 0)} ejercicios` : `${p.kcal || '-'} kcal, ${p.meals.length} comidas`}. Actualizado ${relDate((p.updated_at || p.created_at || '').slice(0,10))}</div></div>
+        <div class="small muted">${isPlan ? `${p.days.some(isTb) ? 'Tabata, ' : ''}${p.days.length} ${p.days.length === 1 ? 'día' : 'días'}, ${p.days.reduce((a,d) => a + d.exercises.length, 0)} ${planIsTb(p) ? 'bloques' : 'ejercicios'}` : `${p.kcal || '-'} kcal, ${p.meals.length} comidas`}. Actualizado ${relDate((p.updated_at || p.created_at || '').slice(0,10))}</div></div>
         ${p.active ? '<span class="badge ok">Activo</span>' : '<span class="badge">Archivado</span>'}</div>
       <div class="row wrap" style="margin-top:10px">
         <button class="btn sm" data-act="${isPlan ? 'editPlan' : 'editNut'}" data-id="${esc(p.id)}">${icon('edit')} Editar</button>
@@ -2122,12 +2157,41 @@ const nutFields = p => ({name: p.name, kcal: p.kcal ?? '', protein_g: p.protein_
 
 /* ---------- Editor de plan de entreno ---------- */
 const blankEx = () => ({name:'', sets:'3', reps:'10', rir:'', rest:'90 s', load:'', notes:''});
+/* Editor de un día Tabata: tiempos por semana y bloques (nombre, cómo se hace y vídeo) */
+function tbCfgHTML(d, di){
+  const tb = d.tabata, f = (k, l, extra = '') => `<div><div class="lbl">${l}</div><input class="in" inputmode="numeric" data-path="days.${di}.tabata.${k}" value="${esc(tb[k] ?? '')}" ${extra}></div>`;
+  const w = tbWeek(cleanDays([d])[0], tb.start || (S.draft?.created_at || today()));
+  return `<div class="card cream small tbcfg" style="margin:8px 0">
+    <b>Tabata</b>: cada ejercicio es un bloque de rondas de trabajo y descanso. Los tiempos cambian cada semana.
+    <div class="grid4" style="grid-template-columns:1fr 1fr 1fr;margin-top:8px">${f('rounds', 'Rondas por bloque')}${f('between', 'Entre bloques (s)')}${f('prep', 'Preparación (s)')}</div>
+    ${S.p.tpl ? '' : `<label class="f" style="margin-top:8px">Empieza la semana 1 el<input class="in" type="date" data-path="days.${di}.tabata.start" value="${esc(tb.start || '')}"></label>`}
+    <div class="lbl" style="margin-top:10px">Tiempos de cada semana (segundos)</div>
+    ${(tb.weeks || []).map((x, k) => `<div class="row" style="gap:6px;align-items:center;margin-top:6px"><span class="small" style="width:72px"><b>Semana ${k + 1}</b></span>
+      <input class="in" inputmode="numeric" data-path="days.${di}.tabata.weeks.${k}.work" value="${esc(x.work ?? '')}" placeholder="Trabajo" aria-label="Trabajo">
+      <input class="in" inputmode="numeric" data-path="days.${di}.tabata.weeks.${k}.rest" value="${esc(x.rest ?? '')}" placeholder="Descanso" aria-label="Descanso">
+      <button class="mini bad" data-act="tbWeekDel" data-d="${di}" data-k="${k}" aria-label="Quitar semana">${icon('x')}</button></div>`).join('')}
+    <div class="tiny muted" style="margin-top:4px">Primero el trabajo y después el descanso de cada ronda. La última semana se repite si el plan dura más.</div>
+    <div class="row between wrap" style="margin-top:8px;gap:6px"><button class="btn ghost sm" data-act="tbWeekAdd" data-d="${di}">${icon('plus')} Semana</button><button class="btn ghost sm" data-act="tbOff" data-d="${di}">Volver a series y repeticiones</button></div>
+    ${S.p.tpl ? '' : `<div class="tiny" style="margin-top:6px">Ahora le toca la semana ${w.i + 1}${w.before ? ' (todavía no ha empezado)' : ''}: ${w.work} s / ${w.rest} s.</div>`}
+  </div>`;
+}
+const tbExHTML = (x, di, xi) => `
+          <div class="ex">
+            <div class="ex-top"><span class="ex-num">${xi + 1}</span>
+              <input class="in grow" list="exlist" data-path="days.${di}.exercises.${xi}.name" value="${esc(x.name)}" placeholder="Ejercicio del bloque ${xi + 1}">
+              <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
+              <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
+            <textarea class="in" rows="2" data-path="days.${di}.exercises.${xi}.notes" placeholder="Cómo se hace (opcional)" style="font-size:14px;padding:9px 10px">${esc(x.notes || '')}</textarea>
+            <input class="in" type="url" data-path="days.${di}.exercises.${xi}.video" value="${esc(x.video || '')}" placeholder="${esc((x.name || '').trim() && vidFor(x.name) ? 'Sale el vídeo de tu biblioteca (pega otro enlace para cambiarlo)' : 'Enlace del vídeo (opcional)')}" style="font-size:14px;padding:9px 10px;margin-top:6px">
+            ${(x.name || '').trim() && !exVideo(x) ? `<div class="small" style="margin:4px 2px 0;color:#b4532a">Sin vídeo</div>` : ''}
+          </div>`;
 VIEWS.planEdit = async () => {
   await refreshSettings();
   if (!S.draft){
     if (S.p.tpl && S.p.imported){ const im = S.p.imported; S.draft = {id: null, name: im.name, notes: im.notes || '', days: draftFromImport(im)}; }
-    else if (S.p.tpl){ const t = tplAll().find(x => x.id === S.p.tplId); S.draft = t ? clone(t) : {id: null, name: 'Nueva plantilla', notes: '', days: [{name: 'Día A', exercises: [blankEx()]}]}; }
-    else if (S.p.fromTpl){ const t = tplAll().find(x => x.id === S.p.fromTpl); S.draft = {id: null, client_id: S.p.clientId, name: t ? t.name : 'Plan de entrenamiento', notes: t?.notes || '', active: true, days: t ? clone(t.days) : [{name: 'Día A', exercises: [blankEx()]}]}; }
+    else if (S.p.tpl){ const t = tplAll().find(x => x.id === S.p.tplId); S.draft = t ? clone(t) : S.p.tabata ? {id: null, name: 'Nueva plantilla Tabata', notes: '', days: [{name: 'Tabata', notes: '', tabata: TB_DEFAULT(), exercises: [blankEx()]}]} : {id: null, name: 'Nueva plantilla', notes: '', days: [{name: 'Día A', exercises: [blankEx()]}]}; }
+    else if (S.p.fromTpl){ const t = tplAll().find(x => x.id === S.p.fromTpl); S.draft = {id: null, client_id: S.p.clientId, name: t ? t.name : 'Plan de entrenamiento', notes: t?.notes || '', active: true, days: t ? clone(t.days) : [{name: 'Día A', exercises: [blankEx()]}]};
+      S.draft.days.forEach(d => { if (d.tabata && !d.tabata.start) d.tabata.start = today(); }); }
     else if (S.p.planId){ const plans = await api.plans(S.p.clientId); S.draft = clone(plans.find(p => p.id === S.p.planId)); }
     else if (S.p.imported){ const im = S.p.imported; S.draft = {id: null, client_id: S.p.clientId, name: im.name, notes: im.notes || '', active: true,
       days: draftFromImport(im)}; }
@@ -2156,7 +2220,8 @@ VIEWS.planEdit = async () => {
           <button class="mini" data-act="dayMove" data-d="${di}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
           <button class="mini" data-act="dayMove" data-d="${di}" data-dir="1" aria-label="Bajar">${icon('down')}</button>
           <button class="mini" data-act="dayDel" data-d="${di}" aria-label="Borrar día">${icon('trash')}</button></div>
-        ${d.exercises.map((x, xi) => `
+        ${isTb(d) ? tbCfgHTML(d, di) : ''}
+        ${d.exercises.map((x, xi) => isTb(d) ? tbExHTML(x, di, xi) : `
           <div class="ex">
             <div class="ex-top"><span class="ex-num">${xi + 1}</span>
               <input class="in grow" list="exlist" data-path="days.${di}.exercises.${xi}.name" value="${esc(x.name)}" placeholder="Ejercicio">
@@ -2182,7 +2247,7 @@ VIEWS.planEdit = async () => {
             ${(x.name || '').trim() && !exVideo(x) ? `<div class="small" style="margin:4px 2px 0;color:#b4532a">Sin vídeo</div>` : ''}
           </div>`).join('')}
         <textarea class="in" data-path="days.${di}.notes" rows="2" placeholder="Notas del día: cardio, core, avisos (opcional)" style="font-size:14px;margin:8px 0 0">${esc(d.notes || '')}</textarea>
-        <div class="day-foot"><button class="btn sm light" data-act="exAdd" data-d="${di}">${icon('plus')} Añadir ejercicio</button></div>
+        <div class="day-foot"><button class="btn sm light" data-act="exAdd" data-d="${di}">${icon('plus')} ${isTb(d) ? 'Añadir bloque' : 'Añadir ejercicio'}</button>${isTb(d) ? '' : `<button class="btn sm ghost" data-act="tbOn" data-d="${di}">${icon('clock')} Convertir en Tabata</button>`}</div>
       </div>`).join('')}
     <div class="stack" style="margin-top:14px">
       <button class="btn light block" data-act="dayAdd">${icon('plus')} Añadir día</button>
@@ -3002,10 +3067,11 @@ VIEWS.train = async () => {
       const last = logs.find(l => l.plan_id === plan.id && l.day_name === d.name);
       return `<div class="card dcard ${i === nextIdx ? 'next' : ''}">
         <div class="dhead"><h3>${esc(d.name)}</h3>${i === nextIdx ? '<span class="badge tt">Te toca</span>' : ''}</div><div class="dbody">
-        <div class="small muted">${d.exercises.length} ejercicios. ${last ? `Último: ${relDate(last.date)}` : 'Sin hacer todavía'}</div>
+        <div class="small muted">${d.exercises.length} ${isTb(d) ? 'bloques' : 'ejercicios'}. ${last ? `Último: ${relDate(last.date)}` : 'Sin hacer todavía'}</div>
+        ${isTb(d) ? tbSummaryHTML(d, plan.created_at, {weeks: true, gold: false}) : ''}
         <div class="target">${d.exercises.slice(0, 4).map(x => `<span class="chip">${esc(x.name || 'Ejercicio')}</span>`).join('')}${d.exercises.length > 4 ? `<span class="chip">+${d.exercises.length - 4}</span>` : ''}</div>
         <details class="exlist"><summary>Ver ejercicios, vídeos y cómo se hacen</summary>${d.exercises.map(x => `<div class="exrow">
-          <div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(x.name || 'Ejercicio')}</b><span class="tiny muted" style="white-space:nowrap">${[x.detail?.length ? `${x.detail.length} series: ${esc(detReps(x))}` : x.sets && `${esc(x.sets)} x ${esc(x.reps || '-')}`, hasType(x, 'super') && 'superserie', hasType(x, 'backoff') && 'back off', x.rir && `RIR ${esc(x.rir)}`, restOf(x, d.name) && `desc. ${mmss(restOf(x, d.name))}`].filter(Boolean).join(' · ')}</span></div>
+          <div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(x.name || 'Ejercicio')}</b><span class="tiny muted" style="white-space:nowrap">${isTb(d) ? `${tbInt(d.tabata.rounds, 8)} rondas` : [x.detail?.length ? `${x.detail.length} series: ${esc(detReps(x))}` : x.sets && `${esc(x.sets)} x ${esc(x.reps || '-')}`, hasType(x, 'super') && 'superserie', hasType(x, 'backoff') && 'back off', x.rir && `RIR ${esc(x.rir)}`, restOf(x, d.name) && `desc. ${mmss(restOf(x, d.name))}`].filter(Boolean).join(' · ')}</span></div>
           ${exTip(x.name) ? `<div class="extip">${esc(exTip(x.name))}</div>` : ''}
           ${coachNote(x) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(x))}</div>` : ''}
           ${exVideo(x) ? `<div class="vids">${videoLinks(exVideo(x), x.name)}</div>` : ''}</div>`).join('')}</details>
@@ -3037,7 +3103,8 @@ VIEWS.today = async () => {
     const i = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0, d = plan.days[i];
     const doneToday = logs.some(l => l.date === today());
     trainCard = `<div class="card dcard next"><div class="dhead"><h3>${esc(d.name)}</h3><span class="badge tt">${doneToday ? 'El siguiente' : 'Te toca'}</span></div><div class="dbody">
-      <div class="small muted">${d.exercises.length} ejercicios${doneToday ? '. Hoy ya has entrenado: ¡bien hecho!' : ''}</div>
+      <div class="small muted">${d.exercises.length} ${isTb(d) ? 'bloques' : 'ejercicios'}${doneToday ? '. Hoy ya has entrenado: ¡bien hecho!' : ''}</div>
+      ${isTb(d) && !doneToday ? tbSummaryHTML(d, plan.created_at, {gold: false}) : ''}
       <div class="target">${d.exercises.slice(0, 4).map(x => `<span class="chip">${esc(x.name || 'Ejercicio')}</span>`).join('')}${d.exercises.length > 4 ? `<span class="chip">+${d.exercises.length - 4}</span>` : ''}</div>
       <button class="btn block gold" style="margin-top:10px" data-act="startDay" data-d="${i}">${icon('play', true)} Empezar entreno</button></div></div>`;
   }
@@ -3127,6 +3194,23 @@ VIEWS.checkin.mount = () => {
 };
 
 /* ---------- Sesión de entreno (cliente) ---------- */
+function tbSessionHTML(s){
+  const d = s._tbd, w = tbWeek(d, s._tbc), r = tbInt(d.tabata.rounds, 8);
+  return `${tbSummaryHTML(d, s._tbc)}<div class="stack">${s.entries.map((e, ei) => { const t = e._target || {}, st = e.sets[0] || {}, v = exVideo({...t, name: e.exercise});
+    return `<div class="exs">
+      <div class="exs-head"><b>Bloque ${ei + 1} · ${esc(e.exercise)}</b>
+        <div class="target"><span class="chip">${r} rondas</span><span class="chip rest">${icon('clock')} ${w.work} s / ${w.rest} s</span></div>
+        ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
+        ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
+        ${v ? `<div class="vids">${videoLinks(v, e.exercise)}</div>` : ''}</div>
+      <div class="set-head tb"><span>Bloque</span><span>Anterior</span><span>Ronda más floja</span><span></span></div>
+      <div class="set tb ${st._done ? 'done' : ''}" data-set="${ei}.0"><span class="n">${ei + 1}</span>
+        <span class="prev">${st._prev?.reps ? esc(st._prev.reps) : '-'}</span>
+        <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.0.reps" value="${esc(st.reps || '')}" placeholder="${esc(st._ph?.reps || 'reps')}">
+        <button class="tick" data-act="tbDone" data-e="${ei}" aria-label="Hecho">${icon('check')}</button></div>
+      <div class="set-note ${st._done || st.note ? '' : 'hidden'}" data-note="${ei}.0"><input class="in" data-path="entries.${ei}.sets.0.note" value="${esc(st.note || '')}" placeholder="¿Cómo ha ido el bloque? (opcional)"></div>
+    </div>`; }).join('')}</div>`;
+}
 VIEWS.session = async () => {
   if (!S.draft && S.p.edit){
     // Corregir un entreno ya guardado: mismas filas, con lo que se apuntó
@@ -3145,7 +3229,10 @@ VIEWS.session = async () => {
     await refreshSettings();
     const {plan, logs} = await myData();
     const day = plan.days[S.p.dayIdx], ph = taperPhase(S.me.id);
-    S.draft = {_taper: ph, id: uid(), client_id: S.me.id, plan_id: plan.id, day_name: day.name, _dayNotes: day.notes || '', _t0: sessT0(S.me.id, plan.id, day.name), date: today(), rpe: null, notes: '',
+    if (isTb(day)) S.draft = {_tbd: {tabata: day.tabata, exercises: day.exercises.map(x => ({name: x.name}))}, _tbc: plan.created_at, id: uid(), client_id: S.me.id, plan_id: plan.id, day_name: day.name, _dayNotes: day.notes || '', _t0: sessT0(S.me.id, plan.id, day.name), date: today(), rpe: null, notes: '',
+      entries: day.exercises.map(x => { const last = lastFor(logs, x.name), p0 = last?.sets[0] || {};
+        return {exercise: x.name, _target: x, _last: last, sets: [{reps: '', kg: '', rir: '', _ph: {reps: p0.reps || ''}, _prev: last ? p0 : null, _i: 0, _done: false}]}; })};
+    else S.draft = {_taper: ph, id: uid(), client_id: S.me.id, plan_id: plan.id, day_name: day.name, _dayNotes: day.notes || '', _t0: sessT0(S.me.id, plan.id, day.name), date: today(), rpe: null, notes: '',
       entries: day.exercises.map(x => {
         const last = lastFor(logs, x.name);
         const n = taperSets(Math.max(1, x.detail?.length || parseInt(x.sets) || (last ? last.sets.length : 3)), ph);
@@ -3188,7 +3275,8 @@ VIEWS.session = async () => {
     ${s._taper ? taperCardHTML(s._taper, null, {food: false}) : ''}
     ${dayNotes ? `<div class="card cream small" style="margin-bottom:10px">${esc(dayNotes).replace(/\n/g, '<br>')}</div>` : ''}
     <label class="f" style="margin-bottom:10px">Fecha<input class="in" type="date" data-path="date" value="${esc(s.date)}"></label>
-    <div class="stack">${groups.map(g => g.length > 1 ? ssCard(g) : (ei => { const e = s.entries[ei];
+    ${s._tbd ? tbSessionHTML(s) : ''}
+    <div class="stack">${s._tbd ? '' : groups.map(g => g.length > 1 ? ssCard(g) : (ei => { const e = s.entries[ei];
       const t = e._target || {};
       return `<div class="exs">
         <div class="exs-head"><b>${esc(e.exercise)}</b>
@@ -3224,7 +3312,7 @@ VIEWS.session = async () => {
       <label class="f">Notas o molestias<textarea class="in" data-path="notes" placeholder="Cómo te has sentido, alguna molestia...">${esc(s.notes)}</textarea></label>
     </div>
     <button class="btn gold block" style="margin-top:14px" data-act="sessionSave">${icon('check')} ${s._edit ? 'Guardar cambios' : 'Guardar entreno'}</button>
-    <p class="tiny muted center">Marca cada serie con el check al terminarla: se rellena con lo que aparece en gris si no lo has cambiado y empieza a contar el descanso. RIR: repeticiones que te quedaban en reserva.</p>`, {backBtn: true, sub: s._edit ? 'Corregir entreno' : 'Entreno de hoy', right: s._t0 ? `<div class="sesst" title="Tiempo de sesión"><small>Sesión</small><b id="sessClock">${hms(Math.floor((Date.now() - s._t0) / 1000))}</b></div>` : ''});
+    <p class="tiny muted center">${s._tbd ? 'Usa el temporizador para los tiempos. Al acabar cada bloque márcalo con el check y apunta las repeticiones de la ronda más floja (en la plancha y el oso, los segundos que aguantaste si quieres).' : 'Marca cada serie con el check al terminarla: se rellena con lo que aparece en gris si no lo has cambiado y empieza a contar el descanso. RIR: repeticiones que te quedaban en reserva.'}</p>`, {backBtn: true, sub: s._edit ? 'Corregir entreno' : 'Entreno de hoy', right: s._t0 ? `<div class="sesst" title="Tiempo de sesión"><small>Sesión</small><b id="sessClock">${hms(Math.floor((Date.now() - s._t0) / 1000))}</b></div>` : ''});
 };
 /* En el iPhone, al abrir el teclado la pantalla se movía y el campo quedaba tapado por la cabecera o el teclado.
    Al enfocar un dato del entreno lo dejamos centrado en la parte visible y lo mantenemos ahí mientras el teclado cambia de tamaño. */
@@ -3344,12 +3432,13 @@ VIEWS.tplList = async () => {
     <label class="btn light block" style="margin-bottom:12px">${icon('upload')} Crear plantilla desde PDF<input type="file" accept="application/pdf,.pdf" hidden data-tplpdf></label>
     ${all.length ? `<div class="list">${all.map(t => `<div class="card">
       <div class="row between"><div class="grow"><h3>${esc(t.name)}</h3>
-        <div class="small muted">${t.days.length} ${t.days.length === 1 ? 'día' : 'días'}, ${t.days.reduce((a, d) => a + d.exercises.length, 0)} ejercicios: ${esc(t.days.map(d => d.name).join(', '))}</div>
+        <div class="small muted">${t.days.some(isTb) ? '<span class="badge gold">Tabata</span> ' : ''}${t.days.length} ${t.days.length === 1 ? 'día' : 'días'}, ${t.days.reduce((a, d) => a + d.exercises.length, 0)} ${planIsTb(t) ? 'bloques' : 'ejercicios'}: ${esc(t.days.map(d => d.name).join(', '))}</div>
         ${(() => { const xs = t.days.flatMap(d => d.exercises), ok = xs.filter(x => exVideo(x)).length; return xs.length ? `<div class="small ${ok === xs.length ? 'muted' : ''}">${ok} de ${xs.length} con vídeo</div>` : ''; })()}</div></div>
       <div class="row wrap" style="margin-top:10px"><button class="btn sm gold" data-act="tplAssign" data-id="${esc(t.id)}">${icon('user')} Asignar</button><button class="btn sm" data-act="tplEdit" data-id="${esc(t.id)}">${icon('edit')} Editar</button>
         <button class="mini bad" data-act="tplDel" data-id="${esc(t.id)}" aria-label="Borrar">${icon('trash')}</button></div></div>`).join('')}</div>`
       : empty('Aún no tienes plantillas', 'Crea una aquí o abre cualquier plan de un cliente y toca "Guardar también como plantilla".')}
-    <button class="btn gold block" style="margin-top:12px" data-act="tplNew">${icon('plus')} Nueva plantilla</button>`, {backBtn: true, sub: 'Tu biblioteca'});
+    <button class="btn gold block" style="margin-top:12px" data-act="tplNew">${icon('plus')} Nueva plantilla</button>
+    <button class="btn light block" style="margin-top:8px" data-act="tplNewTb">${icon('clock')} Nueva plantilla Tabata</button>`, {backBtn: true, sub: 'Tu biblioteca'});
 };
 
 /* ---------- Alimentación (cliente) ---------- */
@@ -4569,7 +4658,7 @@ const ACT = {
     toast(days.length === 1 ? `Añadido "${days[0].name}"` : `Añadidos ${days.length} días`); render();
   },
   async tplFromDraft(el){
-    const p = clone(S.draft), days = cleanDays(p.days); if (!days.some(d => d.exercises.length)) return toast('Añade al menos un ejercicio con nombre');
+    const p = clone(S.draft), days = cleanDays(p.days).map(d => d.tabata ? {...d, tabata: {...d.tabata, start: ''}} : d); if (!days.some(d => d.exercises.length)) return toast('Añade al menos un ejercicio con nombre');
     el.disabled = true;
     try { const all = tplAll(), name = (p.name || '').trim() || 'Plantilla', i = all.findIndex(x => x.name === name), t = {id: i >= 0 ? all[i].id : uid(), name, notes: (p.notes || '').trim(), days};
       if (i >= 0) all[i] = t; else all.push(t); await tplSaveAll(all); toast(i >= 0 ? `Plantilla "${name}" actualizada` : `Guardada como plantilla "${name}"`); }
@@ -4621,6 +4710,12 @@ const ACT = {
     x.sets = String(d.length || x.sets); x.reps = d[0]?.reps || x.reps; x.rir = d[0]?.rir || x.rir; if (d[0]?.kg) x.load = String(d[0].kg).replace('.', ',') + ' kg'; delete x.detail; render(); },
   exDel: el => { const ex = S.draft.days[el.dataset.d].exercises; ex.splice(el.dataset.x, 1); render(); },
   exMove: el => { reorder(S.draft.days[el.dataset.d].exercises, +el.dataset.x, +el.dataset.dir); render(); },
+  tbOn: el => { const d = S.draft.days[el.dataset.d]; d.tabata = TB_DEFAULT(); if (!S.p.tpl) d.tabata.start = today(); render(); },
+  async tbOff(el){ if (!(await confirmBox('Quitar Tabata', 'El día vuelve a series y repeticiones. Los ejercicios se quedan y los tiempos de cada semana se borran.', 'Quitar'))) return;
+    const d = S.draft.days[el.dataset.d]; delete d.tabata; d.exercises.forEach(x => { if (!x.sets) Object.assign(x, {sets: '3', reps: '10', rest: '90 s'}); }); render(); },
+  tbWeekAdd: el => { const ws = S.draft.days[el.dataset.d].tabata.weeks; const l = ws.at(-1) || {work: '20', rest: '10'}; ws.push({work: l.work, rest: l.rest}); render(); },
+  tbWeekDel: el => { const ws = S.draft.days[el.dataset.d].tabata.weeks; if (ws.length === 1) return toast('Deja al menos una semana'); ws.splice(+el.dataset.k, 1); render(); },
+  tplNewTb: () => go('planEdit', {tpl: true, tabata: true}),
   dayAdd: () => { const n = S.draft.days.length; S.draft.days.push({name: `Día ${String.fromCharCode(65 + n)}`, exercises: [blankEx()]}); render(); },
   async dayDel(el){ if (S.draft.days.length === 1) return toast('El plan necesita al menos un día'); if (!(await confirmBox('Quitar día', `Se quitará "${S.draft.days[el.dataset.d].name}" con sus ejercicios.`, 'Quitar', true))) return; S.draft.days.splice(el.dataset.d, 1); render(); },
   dayMove: el => { reorder(S.draft.days, +el.dataset.d, +el.dataset.dir); render(); },
@@ -4632,7 +4727,7 @@ const ACT = {
     const nv = await learnVideos(p.days).catch(e => { console.warn('No se han guardado los vídeos', e); return 0; });
     const vMsg = nv ? ` y ${nv} ${nv === 1 ? 'vídeo nuevo' : 'vídeos nuevos'} en tu biblioteca` : '';
     if (S.p.tpl){ el.disabled = true;
-      try { const all = tplAll(), t = {id: p.id || uid(), name: p.name.trim() || 'Plantilla', notes: (p.notes || '').trim(), days: p.days};
+      try { const all = tplAll(), t = {id: p.id || uid(), name: p.name.trim() || 'Plantilla', notes: (p.notes || '').trim(), days: p.days.map(d => d.tabata ? {...d, tabata: {...d.tabata, start: ''}} : d)};
         const i = all.findIndex(x => x.id === t.id); if (i >= 0) all[i] = t; else all.push(t);
         await tplSaveAll(all); toast('Plantilla guardada' + vMsg, 4000); back(); } catch(e){ toast(e.message); el.disabled = false; }
       return; }
@@ -4695,6 +4790,10 @@ const ACT = {
 
   // Cliente
   startDay: el => go('session', {dayIdx: +el.dataset.d}),
+  tbDone: el => { const ei = +el.dataset.e, st = S.draft.entries[ei].sets[0]; st._done = !st._done; setTimeout(sessPersist, 0);
+    el.closest('.set').classList.toggle('done', st._done);
+    const nb = document.querySelector(`[data-note="${ei}.0"]`); if (nb) nb.classList.toggle('hidden', !st._done && !st.note);
+    if (st._done){ const nx = document.querySelector(`[data-set="${ei + 1}.0"]`); if (nx) setTimeout(() => nx.scrollIntoView({behavior: 'smooth', block: 'center'}), 250); } },
   setDone: el => {
     const st = S.draft.entries[el.dataset.e].sets[el.dataset.s];
     st._done = !st._done; setTimeout(sessPersist, 0);
@@ -4741,8 +4840,9 @@ const ACT = {
   logEdit: el => go('session', {edit: el.dataset.id}),
   async sessionSave(el){
     const s = S.draft;
-    const entries = s.entries.map(e => ({exercise: e.exercise, sets: e.sets.map((st, si) => { const ph = phOf(e._target || {}, st, si); const o = {kg: String(st.kg || ph.kg || '').replace(',', '.'), reps: String(st.reps || ph.reps || '')}; if (String(st.rir ?? '').trim() !== '') o.rir = String(st.rir).trim(); if (String(st.note || '').trim()) o.note = String(st.note).trim(); const dr = dropsOf(st); if (dr.length) o.drops = dr; return o; }).filter(st => st.kg || st.reps)})).filter(e => e.sets.length);
-    if (!entries.length) return toast('Apunta al menos una serie');
+    const entries = s.entries.map(e => ({exercise: e.exercise, sets: e.sets.map((st, si) => { const ph = phOf(e._target || {}, st, si); const o = {kg: String(st.kg || ph.kg || '').replace(',', '.'), reps: String(st.reps || ph.reps || '')}; if (String(st.rir ?? '').trim() !== '') o.rir = String(st.rir).trim(); if (String(st.note || '').trim()) o.note = String(st.note).trim(); const dr = dropsOf(st); if (dr.length) o.drops = dr; return o; }).filter((st, si) => st.kg || st.reps || (s._tbd && (e.sets[si]?._done || st.note)))})).filter(e => e.sets.length);
+    if (s._tbd) entries.forEach(e => e.sets.forEach(st => { if (!st.reps && !st.note) st.note = 'Hecho'; }));
+    if (!entries.length) return toast(s._tbd ? 'Marca al menos un bloque' : 'Apunta al menos una serie');
     el.disabled = true;
     try {
       const dur = s._edit ? s._dur : s._t0 ? Math.max(1, Math.round((Date.now() - s._t0) / 60000)) : null;
