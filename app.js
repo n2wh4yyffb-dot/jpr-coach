@@ -219,11 +219,12 @@ const I = {
   swap:'<path d="M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
   heart:'<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z"/>',
 };
-/* ---------- Salud del iPhone: datos que se pueden compartir ---------- */
-const HEALTH_CONSENT_V = '2026-11-22';
+/* ---------- Conectar mi salud: datos que se pueden compartir ---------- */
+const HEALTH_CONSENT_V = '2026-12-12'; // iPhone (Atajos) y Android (Health Connect)
 /* ---------- Avisos en el móvil (Web Push) ---------- */
 const VAPID_PUBLIC = 'BBB7ImvcJcuCr0U3ETE3_9G6XQm1ojU-Xntoe8mfE7eUhYvpcfW-h8DiEXgsX0Sd7tJo6nGR8_wKcn2IprgfjTk';
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+const isAndroid = /Android/.test(navigator.userAgent);
 const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 const b64uBytes = s => { const p = s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4); return Uint8Array.from(atob(p), c => c.charCodeAt(0)); };
 const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, rej) => setTimeout(() => rej(new Error('La app aún se está instalando. Ciérrala, vuelve a abrirla y prueba otra vez.')), 6000))]);
@@ -401,7 +402,7 @@ function SupabaseAPI(){
     async pushTest(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {test: true}}); if (error) throw new Error('No se ha podido enviar el aviso de prueba'); return data; },
     // Traducción (DeepL desde la función translate; las traducciones quedan guardadas en la tabla translations)
     async translate(texts, lang, source = 'es', html = false){ const {data, error} = await sb.functions.invoke('translate', {body: {texts, lang, source, html}}); if (error) throw error; return data?.out || []; },
-    // Salud del iPhone
+    // Conectar mi salud
     // Opción elegida en cada comida (una fila por cliente y día)
     mealPicks: (cid, n = 14) => sb.from('meal_picks').select('*').eq('client_id', cid).gte('day', isoDaysAgo(n)).order('day', {ascending: false}).then(ok),
     mealPickSave: (cid, day, picks, nutId) => sb.from('meal_picks').upsert({client_id: cid, day, picks, nutrition_id: nutId || null, updated_at: new Date().toISOString()}, {onConflict: 'client_id,day'}).then(ok),
@@ -409,6 +410,12 @@ function SupabaseAPI(){
     async healthConnect(cid, metrics){ return ok(await sb.from('health_links').insert({client_id: cid, token: newToken(), metrics, consent_version: HEALTH_CONSENT_V}).select().single()); },
     healthSetMetrics: (cid, metrics) => sb.from('health_links').update({metrics}).eq('client_id', cid).select().single().then(ok),
     async healthDisconnect(cid, wipe){ ok(await sb.from('health_links').delete().eq('client_id', cid)); if (wipe) ok(await sb.from('health_daily').delete().eq('client_id', cid)); },
+    async healthTest(token, platform){
+      const r = await fetch(CFG.SUPABASE_URL + '/functions/v1/health-ingest', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({codigo: token, test: true, platform})});
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || 'La prueba no ha llegado. Revisa tu conexión y vuelve a intentarlo.');
+      return j;
+    },
     healthDays: (cid, n = 60) => sb.from('health_daily').select('*').eq('client_id', cid).gte('day', isoDaysAgo(n)).order('day', {ascending: true}).then(ok),
     async healthOverview(){
       const [links, days] = await Promise.all([sb.from('health_links').select('client_id,last_sync_at').then(ok), sb.from('health_daily').select('client_id,day,steps,sleep_h').gte('day', isoDaysAgo(1)).then(ok)]);
@@ -558,6 +565,7 @@ function DemoAPI(){
     async healthConnect(cid, metrics){ db.health_links = db.health_links.filter(x => x.client_id !== cid); const r = {client_id: cid, token: newToken(), metrics, consent_version: HEALTH_CONSENT_V, consented_at: now(), last_sync_at: null, last_payload: null}; db.health_links.push(r); save(); hl(cid); return wait(r); },
     async healthSetMetrics(cid, metrics){ const r = db.health_links.find(x => x.client_id === cid); r.metrics = metrics; save(); hl(cid); return wait(r); },
     async healthDisconnect(cid, wipe){ db.health_links = db.health_links.filter(x => x.client_id !== cid); if (wipe) db.health_daily = db.health_daily.filter(x => x.client_id !== cid); save(); hl(cid); },
+    healthTest: () => wait({ok: true, prueba: true}),
     healthDays: (cid, n = 60) => wait(db.health_daily.filter(x => x.client_id === cid && x.day >= isoDaysAgo(n)).sort((a, b) => a.day.localeCompare(b.day))),
     healthOverview: () => wait({links: db.health_links, days: db.health_daily.filter(x => x.day >= isoDaysAgo(1))}),
     subscribeHealth(cid, cb){ const f = id => { if (id === cid) cb(); }; hlisteners.push(f); return () => { hlisteners = hlisteners.filter(x => x !== f); }; },
@@ -1598,7 +1606,7 @@ async function maybeWelcome(){
 /* ---------- Aviso automático para conectar Salud ----------
    Ajustes: health_nudge (on/off), health_nudge_every (días), health_nudge_hour, health_nudge_text, health_nudge_skip {cid: true}.
    health_nudge_log {cid: {last, n}} lo escribe la función steps-reminder, que es la que envía el mensaje y el aviso al móvil. */
-const NUDGE_TEXT = 'Hola {nombre}, para ajustar mejor tu plan me ayuda mucho ver tus pasos, tu sueño y tus pulsaciones. Puedes compartirlos conmigo desde la app: entra en Perfil › Salud del iPhone y sigue los pasos. Son 2 minutos. Si tienes Android o te atascas, escríbeme por aquí y lo vemos.';
+const NUDGE_TEXT = 'Hola {nombre}, para ajustar mejor tu plan me ayuda mucho ver tus pasos, tu sueño y tus pulsaciones. Puedes compartirlos conmigo desde la app: entra en Perfil › Conectar mi salud y sigue los pasos. Son 2 minutos. Vale igual para iPhone y Android. Si te atascas, escríbeme por aquí y lo vemos.';
 const NUDGE_MAX = 3;
 function setMapRead(key){ try { return JSON.parse((S.settings || {})[key] || '{}') || {}; } catch(e){ return {}; } }
 const nudgeCfg = () => { const st = S.settings || {}; return {on: st.health_nudge === 'on', every: +(st.health_nudge_every || 7), hour: String(st.health_nudge_hour || '12'), text: st.health_nudge_text || NUDGE_TEXT,
@@ -1619,7 +1627,7 @@ function nudgeHTML(cl, links){
     ${pend.length ? `<div class="list">${pend.map(c => { const lg = nc.log[c.id];
       return `<label class="row between nudge-r"><span><b>${esc(c.full_name || c.email)}</b><br><span class="tiny muted">${lg ? `Avisado ${lg.n === 1 ? '1 vez' : `${lg.n} veces`}, el último el ${esc(fmtDate(lg.last, {day: 'numeric', month: 'short'}))}${lg.n >= NUDGE_MAX ? '. Ya no se le envía más' : ''}` : 'Todavía no se le ha avisado'}</span></span>
         <span class="row" style="gap:6px"><input type="checkbox" name="sk_${esc(c.id)}" ${nc.skip[c.id] ? 'checked' : ''}><span class="tiny">No enviarle</span></span></label>`; }).join('')}</div>` : '<p class="small muted" style="margin:0">Todos tus clientes activos tienen Salud conectada.</p>'}
-    <p class="tiny muted" style="margin:-4px 0 0">Marca "No enviarle" a quien tenga Android, porque Salud del iPhone no le sirve.${done ? ` ${done === 1 ? '1 cliente ya ha recibido' : `${done} clientes ya han recibido`} los ${NUDGE_MAX} avisos.` : ''}</p>
+    <p class="tiny muted" style="margin:-4px 0 0">Marca "No enviarle" solo a quien no quiera compartir sus datos: sirve igual en iPhone y en Android.${done ? ` ${done === 1 ? '1 cliente ya ha recibido' : `${done} clientes ya han recibido`} los ${NUDGE_MAX} avisos.` : ''}</p>
     <div class="grid2"><button class="btn light" type="button" data-act="nudgeNow">Enviar ahora</button><button class="btn" type="submit">${icon('check')} Guardar</button></div>
   </form>`;
 }
@@ -1660,10 +1668,10 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <p class="tiny muted" style="margin:-4px 0 0">Ese día tus clientes ven en Hoy que les toca el check-in y les llega un aviso al móvil a esa hora (si han activado los avisos en su Perfil). Si 2 días después sigue pendiente, les llega un recordatorio. Quién lo hace cada 2 semanas se elige en la Ficha de cada cliente. Cuando lo envían, te llega un resumen a Mensajes.</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
-  <div class="sec-title">Salud del iPhone</div>
+  <div class="sec-title">Conectar mi salud</div>
   <form class="card stack" id="fHealthUrl">
     <label class="f">Enlace de iCloud del atajo JPR Salud<input class="in" name="url" type="url" value="${esc((S.settings || {}).health_shortcut_url || '')}" placeholder="https://www.icloud.com/shortcuts/..." autocomplete="off" spellcheck="false"></label>
-    <p class="tiny muted" style="margin:-4px 0 0">Tus clientes lo instalan desde Perfil › Salud del iPhone, después de dar su permiso. Tú ves sus datos en la pestaña Salud de cada ficha.</p>
+    <p class="tiny muted" style="margin:-4px 0 0">Tus clientes con iPhone lo instalan desde Perfil › Conectar mi salud, después de dar su permiso. Los de Android siguen en esa misma pantalla los pasos de Health Connect y no necesitan este enlace. Tú ves los datos de todos en la pestaña Salud de cada ficha.</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
   <div class="sec-title">Aviso de pasos</div>
@@ -1671,7 +1679,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <label class="f">Aviso diario<select class="in" name="on"><option value="on" ${(S.settings || {}).steps_reminder !== 'off' ? 'selected' : ''}>Activado</option><option value="off" ${(S.settings || {}).steps_reminder === 'off' ? 'selected' : ''}>Desactivado</option></select></label>
     <div class="grid2"><label class="f">Meta de pasos<input class="in" name="goal" type="number" inputmode="numeric" min="1000" max="50000" step="500" value="${esc((S.settings || {}).steps_goal || '10000')}"></label>
       <label class="f">Hora del aviso<select class="in" name="hour">${[17,18,19,20,21,22,23].map(h => `<option value="${h}" ${String((S.settings || {}).steps_hour || '21') === String(h) ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label></div>
-    <p class="tiny muted" style="margin:-4px 0 0">Cada día a esa hora (hora de España), los clientes con Salud conectada que no lleguen a la meta reciben un aviso en el móvil, si han activado los avisos en su Perfil. Se cuenta con los pasos del último envío del atajo.</p>
+    <p class="tiny muted" style="margin:-4px 0 0">Cada día a esa hora (hora de España), los clientes con Salud conectada que no lleguen a la meta reciben un aviso en el móvil, si han activado los avisos en su Perfil. Se cuenta con los pasos del último envío recibido.</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
   ${nudgeHTML(ncl, nhov.links || [])}
@@ -3492,8 +3500,14 @@ VIEWS.today = async () => {
   }
   const hd = (h.days || []).find(x => x.day === today());
   const goal = parseInt((S.settings || {}).steps_goal, 10) || 10000;
-  const steps = h.link && hd?.steps != null ? `<div class="card item"><span class="mini ic-health">${icon('heart')}</span><div class="grow"><b>${fmtNum(hd.steps, 0)} pasos hoy</b>
-      <div class="bar"><i style="width:${Math.min(100, Math.round(hd.steps / goal * 100))}%"></i></div><div class="tiny muted">Meta: ${fmtNum(goal, 0)}</div></div></div>` : '';
+  const hLast = k => { const ds = h.days || []; for (let i = ds.length - 1; i >= 0; i--) if (ds[i][k] != null) return ds[i]; return null; };
+  const hSt = healthStatus(h.link, h.days || []);
+  const hBits = h.link ? [['steps', v => `${fmtNum(v, 0)} pasos`], ['sleep_h', v => `${fmtSleep(v)} de sueño`], ['resting_hr', v => `FC reposo ${fmtNum(v, 0)}`]]
+    .filter(([k]) => (h.link.metrics || []).includes(k)).map(([k, f]) => { const L = hLast(k); return L ? f(L[k]) + (L.day === today() ? '' : ` (${relDate(L.day)})`) : null; }).filter(Boolean) : [];
+  const steps = h.link ? `<div class="card tap item" data-act="openHealth"><span class="mini ic-health">${icon('heart')}</span><div class="grow"><b>${hBits.join(' · ') || 'Salud conectada, esperando datos'}</b>
+      ${hd?.steps != null ? `<div class="bar"><i style="width:${Math.min(100, Math.round(hd.steps / goal * 100))}%"></i></div>` : ''}
+      <div class="tiny muted">${hSt.k === 'ok' ? `Meta de pasos: ${fmtNum(goal, 0)} · último envío ${esc(ago(h.link.last_sync_at))}` : '⚠️ Sin datos recientes: toca para revisar la conexión'}</div></div><span class="chev">›</span></div>`
+    : `<div class="card tap item" data-act="openHealth"><span class="mini ic-health">${icon('heart')}</span><div class="grow"><b>Conecta tu salud</b><div class="small muted">Pasos, sueño y pulsaciones sin apuntar nada. iPhone y Android, 2 minutos.</div></div><span class="chev">›</span></div>`;
   // Hábitos: historial + marcas automáticas de hoy (se guardan para que las vea el coach)
   const habHist = habHistory(habRows), habA = habAuto(logs, hd, goal);
   const habToday = {...(habHist[today()] || {})}; let habNew = false;
@@ -3514,7 +3528,7 @@ VIEWS.today = async () => {
     <div class="sec-title">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
     ${tr ? `<div class="sec-title">Entreno de hoy</div>${tr ? sessResumeHTML(S.me.id) : ''}${trainCard}` : ''}
     ${tr && plan ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
-    ${steps ? `<div class="sec-title">Actividad</div>${steps}` : ''}
+    <div class="sec-title">Tu salud</div>${steps}
   `, {tabs: clientTabs('today'), sub: CFG.BRAND});
 };
 
@@ -3907,11 +3921,13 @@ function nutritionViewHTML(nut, canPick = false){
 /* ---------- Progreso (cliente y coach) ---------- */
 VIEWS.progress = async () => {
   const miss = [];
-  const [{logs, mets, miss: m0}, photos] = await Promise.all([myData(), softLoad(api.photos(S.me.id), 'tus fotos de progreso', [], miss)]);
+  const [{logs, mets, miss: m0}, photos, h] = await Promise.all([myData(), softLoad(api.photos(S.me.id), 'tus fotos de progreso', [], miss), healthData(S.me.id).catch(() => ({}))]);
   miss.push(...(m0 || []));
   const urls = await softLoad(api.fileUrls(photos.map(p => p.path)), 'tus fotos de progreso', {}, miss);
   S.cache.photos = photos; S.cache.urls = urls;
-  return shell('Progreso', missHTML(miss) + progressHTML(S.me, logs, mets, false, photos, urls), {tabs: clientTabs('progress'), sub: CFG.BRAND});
+  const hCard = h.link && (h.days || []).length ? `<div class="sec-title">Tu salud</div><div id="healthBox">${healthBoxHTML(h.link, h.days, false)}</div>`
+    : `<div class="sec-title">Tu salud</div><div class="card tap item" data-act="openHealth"><span class="mini ic-health">${icon('heart')}</span><div class="grow"><b>Conecta tu salud</b><div class="small muted">Verás aquí tus pasos, tu sueño y tus pulsaciones. iPhone y Android.</div></div><span class="chev">›</span></div>`;
+  return shell('Progreso', missHTML(miss) + progressHTML(S.me, logs, mets, false, photos, urls) + hCard, {tabs: clientTabs('progress'), sub: CFG.BRAND});
 };
 VIEWS.progress.mount = () => mountProgress();
 function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
@@ -4807,7 +4823,7 @@ function mountCoachPay(cid){
    ===================================================================== */
 const reorder = (arr, i, dir) => { const j = i + dir; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; };
 /* =====================================================================
-   Salud del iPhone (atajo JPR Salud)
+   Conectar mi salud (atajo JPR Salud)
    ===================================================================== */
 const coachFirst = () => esc(firstName(CFG.COACH_NAME) || 'tu coach');
 async function healthData(cid){
@@ -4831,9 +4847,9 @@ function pushCardHTML(state){
   <div class="card"><div class="item" style="padding:0"><span class="mini ${state === 'on' ? 'ic-ok' : 'ic-health'}">${icon('bell')}</span><div class="grow"><b>${t[0]}</b><div class="small muted">${t[1]}</div></div></div>${btns}</div>`;
 }
 function healthCardHTML(link){
-  return `<div class="sec-title">Salud del iPhone</div>
+  return `<div class="sec-title">Conectar mi salud</div>
   <div class="card tap item" data-act="openHealth"><span class="mini ic-health">${icon('heart')}</span>
-    <div class="grow"><b>${link ? 'Conectado con Salud' : 'Conectar con Salud'}</b><div class="small muted">${link ? `Último envío: ${esc(ago(link.last_sync_at))}` : `Comparte tus pasos, tu sueño y tus pulsaciones con ${coachFirst()}`}</div></div><span class="chev">›</span></div>`;
+    <div class="grow"><b>${link ? 'Salud conectada' : 'Conectar mi salud'}</b><div class="small muted">${link ? `Último envío: ${esc(ago(link.last_sync_at))}` : `Comparte tus pasos, tu sueño y tus pulsaciones con ${coachFirst()}`}</div></div><span class="chev">›</span></div>`;
 }
 // Lo que se lee de un vistazo: hoy (o el último día con datos), media de 7 días y avisos
 function healthBoxHTML(link, days, asCoach){
@@ -4885,15 +4901,15 @@ function healthBoxHTML(link, days, asCoach){
 function healthSummaryHTML(link, days){
   const last = k => { for (let i = days.length - 1; i >= 0; i--) if (days[i][k] != null) return days[i][k]; return null; };
   const ms = link ? HM.filter(m => (link.metrics || []).includes(m.k) && ['steps','sleep_h','resting_hr'].includes(m.k)) : [];
-  return `<div class="sec-title">Salud del iPhone</div>
+  return `<div class="sec-title">Conectar mi salud</div>
   <div class="card tap item" data-act="ctab" data-v="health"><span class="mini ic-health">${icon('heart')}</span>
     <div class="grow"><b>${link ? ms.map(m => `${fmtH(m.k, last(m.k))}${m.u ? ' ' + m.u : ''} ${m.k === 'steps' ? 'pasos' : m.k === 'sleep_h' ? 'de sueño' : ''}`.trim()).join(' · ') || 'Conectado' : 'Sin conectar'}</b>
-    <div class="small muted">${link ? `Último envío: ${esc(ago(link.last_sync_at))}` : 'Todavía no ha dado permiso para ver sus datos de Salud'}</div></div><span class="chev">›</span></div>`;
+    <div class="small muted">${link ? `${healthStatus(link, days).t} · último envío: ${esc(ago(link.last_sync_at))}${link.platform ? ` · ${link.platform === 'android' ? 'Android' : 'iPhone'}` : ''}` : 'Todavía no ha dado permiso para ver sus datos de salud (iPhone o Android)'}</div></div><span class="chev">›</span></div>`;
 }
 function healthCoachHTML(c, link, days){
-  if (!link) return empty('Salud sin conectar', `${firstName(c.full_name) || 'Este cliente'} todavía no ha conectado la app Salud. Lo hace desde su Perfil, en Salud del iPhone, y tiene que dar su permiso.`,
+  if (!link) return empty('Salud sin conectar', `${firstName(c.full_name) || 'Este cliente'} todavía no ha conectado la app de salud. Lo hace desde su Perfil, en Conectar mi salud, y tiene que dar su permiso.`,
     `<button class="btn sm" data-act="healthAsk">${icon('chat')} Pedírselo por mensaje</button>`)
-    + (!(S.settings || {}).health_shortcut_url ? `<p class="tiny muted center">Antes, pon el enlace del atajo en tu Perfil, en Salud del iPhone.</p>` : '');
+    + (!(S.settings || {}).health_shortcut_url ? `<p class="tiny muted center">Si este cliente tiene iPhone, antes pon el enlace del atajo en tu Perfil, en Conectar mi salud. Si tiene Android, no hace falta.</p>` : '');
   return `<div id="healthBox">${healthBoxHTML(link, days, true)}</div>`;
 }
 // Refresca el apartado al llegar datos (tiempo real) y el "hace X min" cada 30 s
@@ -4909,51 +4925,83 @@ function mountHealthLive(cid, asCoach){
   S.cleanup = () => { clearInterval(tick); unsub(); };
 }
 
+/* Estado de la conexión de salud: qué llega, qué falta y si está al día */
+function healthStatus(link, days){
+  if (!link) return {k:'off', t:'Sin conectar', badge:'Pendiente', cls:'warn'};
+  if (!link.last_sync_at) return {k:'never', t:'Falta terminar la conexión', badge:'Pendiente', cls:'warn'};
+  const h = (Date.now() - new Date(link.last_sync_at)) / 3600e3;
+  if (h <= 36) return {k:'ok', t:'Recibiendo datos', badge:'Al día', cls:'ok'};
+  return {k:'stale', t:'Sin datos recientes', badge:'Revisar', cls:'warn'};
+}
+function healthArrivingHTML(link, days){
+  const ms = HM.filter(m => (link.metrics || []).includes(m.k));
+  const latest = k => { for (let i = days.length - 1; i >= 0; i--) if (days[i][k] != null) return days[i]; return null; };
+  const rows = ms.map(m => { const L = latest(m.k);
+    const recent = L && daysAgo(L.day) <= 2;
+    return `<div class="row between small" style="gap:8px"><span>${recent ? '✅' : '⚠️'} <b>${m.l}</b></span><span class="muted">${L ? `${fmtH(m.k, L[m.k])}${m.u ? ' ' + m.u : ''} · ${L.day === today() ? 'hoy' : esc(relDate(L.day))}` : 'todavía nada'}</span></div>`; }).join('');
+  const missing = ms.filter(m => { const L = latest(m.k); return !L || daysAgo(L.day) > 2; });
+  return `<div class="sec-title">Qué está llegando</div><div class="card stack" style="gap:6px">${rows}
+    ${missing.length ? `<p class="tiny muted" style="margin:4px 0 0">Lo marcado con ⚠️ no llega desde hace más de 2 días (o nunca). Suele ser que el móvil no lo está midiendo (sin reloj/pulsera, por ejemplo la FC en reposo y la VFC) o que falta darle permiso a ese dato. Revisa el paso de permisos de tu móvil.</p>` : '<p class="tiny muted" style="margin:4px 0 0">Todo lo que compartes está llegando. 👌</p>'}</div>`;
+}
+
 VIEWS.healthConnect = async () => {
   const [link] = await Promise.all([api.healthLink(S.me.id).catch(() => null), refreshSettings()]);
   const url = (S.settings || {}).health_shortcut_url || '';
   const checks = sel => HM.map(m => `<label class="check"><input type="checkbox" name="m" value="${m.k}" ${sel.includes(m.k) ? 'checked' : ''}><span><b>${m.l}</b> <span class="muted small">· ${m.desc}</span></span></label>`).join('');
-  if (!link) return shell('Conectar Salud', `
-    <div class="card cream"><b>¿Para qué sirve?</b><p class="small" style="margin:6px 0 0">${coachFirst()} verá cada día tus pasos, cómo has dormido y tus pulsaciones en reposo. Con eso ajusta mejor tu plan y tu descanso, sin que tengas que apuntar nada.</p></div>
+  if (!link) return shell('Conectar mi salud', `
+    <div class="card cream"><b>¿Para qué sirve?</b><p class="small" style="margin:6px 0 0">${coachFirst()} verá cada día tus pasos, cómo has dormido y tus pulsaciones en reposo. Con eso ajusta mejor tu plan y tu descanso, sin que tengas que apuntar nada. Vale para <b>iPhone y Android</b>.</p></div>
     <form class="card stack" id="fHealth" style="margin-top:12px">
       <b>Elige qué compartes</b>
       ${checks(HM.map(m => m.k))}
       <div style="border-top:1px solid var(--rule-2);margin:4px 0 2px"></div>
-      <label class="check"><input type="checkbox" name="consent"><span>Doy mi consentimiento para que ${esc(CFG.COACH_NAME || 'mi coach')} (${esc(CFG.BRAND || 'JPR Coach')}) reciba y guarde los datos de mi app Salud que he marcado, solo para seguir mi entrenamiento. Puedo desconectarlo cuando quiera desde aquí y pedir que se borren.</span></label>
+      <label class="check"><input type="checkbox" name="consent"><span>Doy mi consentimiento para que ${esc(CFG.COACH_NAME || 'mi coach')} (${esc(CFG.BRAND || 'JPR Coach')}) reciba y guarde los datos de salud de mi móvil que he marcado, solo para seguir mi entrenamiento. Puedo desconectarlo cuando quiera desde aquí y pedir que se borren.</span></label>
       <button class="btn block" type="submit">${icon('check')} Aceptar y conectar</button>
     </form>
-    <p class="tiny muted">Los datos los envía un atajo de la app Atajos de tu iPhone, varias veces al día. Se guardan en servidores de la Unión Europea y solo los veis tú y ${coachFirst()}. Lo que no marques no se guarda. Ver la <a href="#" data-act="privacy">política de privacidad</a>.</p>`,
+    <p class="tiny muted">Al aceptar te damos un código personal y te guiamos paso a paso según tu móvil (2 minutos). Los datos van directos de tu móvil a nuestros servidores en la Unión Europea, sin pasar por terceros, y solo los veis tú y ${coachFirst()}. Lo que no marques no se guarda. Ver la <a href="#" data-act="privacy">política de privacidad</a>.</p>`,
     {backBtn: true, sub: CFG.BRAND});
   const [{days}, pst] = await Promise.all([healthData(S.me.id), pushState()]);
-  return shell('Salud del iPhone', `
-    <div class="card row between" style="gap:10px"><div><b><span class="live ${link.last_sync_at ? '' : 'off'}"></span>${link.last_sync_at ? 'Conectado' : 'Falta instalar el atajo'}</b><div class="small muted">Último envío: <span data-ago="${esc(link.last_sync_at || '')}">${esc(ago(link.last_sync_at))}</span></div></div>
-      <span class="badge ${link.last_sync_at ? 'ok' : 'warn'}">${link.last_sync_at ? 'Recibiendo' : 'Pendiente'}</span></div>
-    <a class="btn gold block" href="shortcuts://run-shortcut?name=JPR%20Salud" style="margin-top:10px">${icon('send')} Enviar mis datos ahora</a>
-    <p class="tiny muted" style="margin:6px 0 0">Abre el atajo JPR Salud y manda los datos de hoy. Al volver a la app se actualiza solo.</p>
-    ${pst !== 'on' ? pushCardHTML(pst) : ''}
-    <div class="sec-title">Instálalo en 3 pasos</div>
-    <div class="card stack hsteps">
+  const st = healthStatus(link, days);
+  const ingest = (CFG.SUPABASE_URL || '') + '/functions/v1/health-ingest';
+  const iosSteps = `
       <div><b>1. Copia tu código</b>
         <div class="row" style="margin-top:8px"><input class="in grow mono" readonly value="${esc(link.token)}" id="hTok"><button class="btn sm" data-act="copyTok" aria-label="Copiar código">${icon('copy')}</button></div>
         <p class="tiny muted" style="margin:6px 0 0">Es personal: con él tus datos llegan a tu ficha. No lo compartas.</p></div>
       <div><b>2. Instala el atajo y pega el código</b>
         ${url ? `<a class="btn gold block" href="${esc(url)}" target="_blank" rel="noopener" style="margin-top:8px">${icon('ext')} Instalar el atajo JPR Salud</a><p class="tiny muted" style="margin:6px 0 0">Se abre la app Atajos. Toca "Configurar atajo", pega el código y toca "Añadir atajo".</p>`
-          : `<p class="small muted" style="margin:4px 0 0">${coachFirst()} todavía no ha puesto el enlace del atajo. Te avisará por Mensajes.</p>`}</div>
-      <div><b>3. Ejecútalo una vez</b><p class="small muted" style="margin:4px 0 0">En la app Atajos, toca JPR Salud y luego Permitir en todo lo que te pregunte. Arriba cambiará a "Recibiendo".</p></div>
-    </div>
-    <div class="sec-title">Que se envíe solo</div>
-    <div class="card small stack" style="gap:6px">
-      <div>En Atajos, pestaña <b>Automatización</b>, toca <b>+</b> y crea estas dos. En las dos elige <b>Ejecutar inmediatamente</b> y el atajo <b>JPR Salud</b>:</div>
-      <div><b>Al abrir una app:</b> App › elige WhatsApp o Instagram (la que más uses) › Se abre.</div>
-      <div><b>Por la noche:</b> Hora del día › 21:30 › Diariamente.</div>
-      <div class="tiny muted">El iPhone solo deja leer Salud con el móvil desbloqueado. Si el atajo salta con el móvil bloqueado (alarma, cargador) no envía nada, por eso usamos momentos en los que lo estás usando. Si un día no llegan datos, toca "Enviar mis datos ahora".</div>
-    </div>
+          : `<p class="small muted" style="margin:4px 0 0">${coachFirst()} todavía no ha puesto el enlace del atajo. Escríbele por Mensajes y te lo pasa.</p>`}</div>
+      <div><b>3. Ejecútalo una vez y dale permiso</b><p class="small muted" style="margin:4px 0 0">En la app Atajos, toca <b>JPR Salud</b> y luego <b>Permitir</b> en todo lo que te pregunte (es el permiso para leer tus pasos, sueño y pulsaciones). Al volver aquí, arriba pondrá "Recibiendo datos".</p>
+        <a class="btn gold block" href="shortcuts://run-shortcut?name=JPR%20Salud" style="margin-top:8px">${icon('send')} Enviar mis datos ahora</a></div>
+      <div><b>4. Que se envíe solo</b><p class="small muted" style="margin:4px 0 0">En Atajos, pestaña <b>Automatización</b> › <b>+</b>, crea estas dos, eligiendo <b>Ejecutar inmediatamente</b> y el atajo <b>JPR Salud</b>: <b>Al abrir una app</b> (WhatsApp o Instagram, la que más uses) y <b>Hora del día 21:30, diariamente</b>. El iPhone solo deja leer Salud con el móvil desbloqueado, por eso usamos momentos en los que lo estás usando.</p></div>`;
+  const androidSteps = `
+      <div><b>1. Instala HC Webhook (gratis en Google Play)</b>
+        <a class="btn gold block" href="https://hcwebhook.com/android" target="_blank" rel="noopener" style="margin-top:8px">${icon('ext')} Descargar HC Webhook</a>
+        <p class="tiny muted" style="margin:6px 0 0">Es la app puente: lee tus datos de <b>Health Connect</b> (donde Samsung Health, Fitbit, Garmin o Google Fit ya guardan tus pasos, sueño y pulsaciones) y los manda directos a JPR Coach, sin servidores de terceros. Si tu reloj o pulsera aún no vuelca datos a Health Connect, actívalo en su app (Ajustes › Health Connect).</p></div>
+      <div><b>2. Dale permiso a tus datos</b><p class="small muted" style="margin:4px 0 0">Abre HC Webhook y acepta los permisos de Health Connect de lo que quieras compartir: <b>Pasos, Sueño, Frecuencia cardiaca en reposo, Variabilidad cardiaca, Calorías activas y Peso</b>. En los tipos de datos elige resolución <b>Diaria</b> para Pasos.</p></div>
+      <div><b>3. Pega esta dirección</b>
+        <div class="row" style="margin-top:8px"><input class="in grow mono" readonly value="${esc(ingest)}" id="hUrl"><button class="btn sm" data-act="copyHealthUrl" aria-label="Copiar dirección">${icon('copy')}</button></div>
+        <p class="tiny muted" style="margin:6px 0 0">En HC Webhook: Webhooks › Añadir › pega la dirección, formato <b>JSON</b>.</p></div>
+      <div><b>4. Añade tu código como cabecera</b>
+        <div class="row" style="margin-top:8px"><input class="in grow mono" readonly value="Bearer ${esc(link.token)}" id="hTok"><button class="btn sm" data-act="copyTok" aria-label="Copiar código">${icon('copy')}</button></div>
+        <p class="tiny muted" style="margin:6px 0 0">En el mismo webhook, añade una cabecera: nombre <b>Authorization</b> y valor lo que acabas de copiar (empieza por "Bearer "). Es personal: no lo compartas.</p></div>
+      <div><b>5. Ponlo cada hora y haz la primera prueba</b><p class="small muted" style="margin:4px 0 0">En HC Webhook elige envío automático <b>cada hora</b> y toca <b>Sincronizar ahora</b>. Al volver aquí, arriba pondrá "Recibiendo datos". Si en sus registros sale un error, hazle una foto y mándasela a ${coachFirst()} por Mensajes.</p></div>`;
+  const plat = (id, title, body, open) => `<details class="card" ${open ? 'open' : ''} style="margin-top:10px"><summary><b>${title}</b></summary><div class="stack hsteps" style="margin-top:10px">${body}</div></details>`;
+  return shell('Conectar mi salud', `
+    <div class="card row between" style="gap:10px"><div><b><span class="live ${st.k === 'ok' ? '' : 'off'}"></span>${st.t}</b><div class="small muted">Último envío: <span data-ago="${esc(link.last_sync_at || '')}">${esc(ago(link.last_sync_at))}</span>${link.platform ? ` · ${link.platform === 'android' ? 'Android' : 'iPhone'}` : ''}</div></div>
+      <span class="badge ${st.cls}">${st.badge}</span></div>
+    ${st.k === 'stale' ? `<div class="card cream small" style="margin-top:10px"><b>Hace más de un día que no llegan datos.</b> Revisa que el atajo (iPhone) o HC Webhook (Android) sigue instalado y con permiso, y haz una prueba aquí abajo.</div>` : ''}
+    <button class="btn gold block" data-act="healthTest" style="margin-top:10px">${icon('send')} Probar la conexión</button>
+    <p class="tiny muted" style="margin:6px 0 0">Comprueba que tu código funciona y que el servidor responde. No guarda ningún dato nuevo.</p>
+    ${pst !== 'on' ? pushCardHTML(pst) : ''}
+    ${days.length ? healthArrivingHTML(link, days) : ''}
+    <div class="sec-title">Conectarlo en tu móvil</div>
+    ${plat('ios', '📱 Tengo iPhone', iosSteps, isIOS || !isAndroid)}
+    ${plat('android', '🤖 Tengo Android', androidSteps, isAndroid)}
     ${days.length ? `<div class="sec-title">Tus datos</div><div id="healthBox">${healthBoxHTML(link, days, false)}</div>` : '<div id="healthBox"></div>'}
     <div class="sec-title">Qué compartes</div>
     <form class="card stack" id="fHMetrics">${checks(link.metrics || [])}<button class="btn light block" type="submit">Guardar cambios</button></form>
-    ${DEMO ? `<button class="btn gold block" data-act="demoHealthSend" style="margin-top:12px">${icon('send')} Simular un envío del atajo (demo)</button>` : ''}
-    <button class="btn danger block" data-act="healthOff" style="margin-top:14px">Desconectar Salud</button>
-    <p class="tiny muted">Diste tu permiso el ${esc(fmtDate(link.consented_at.slice(0, 10), {day:'numeric', month:'long', year:'numeric'}))}.</p>`,
+    ${DEMO ? `<button class="btn gold block" data-act="demoHealthSend" style="margin-top:12px">${icon('send')} Simular un envío (demo)</button>` : ''}
+    <button class="btn danger block" data-act="healthOff" style="margin-top:14px">Desconectar mi salud</button>
+    <p class="tiny muted">Diste tu permiso el ${esc(fmtDate(link.consented_at.slice(0, 10), {day:'numeric', month:'long', year:'numeric'}))}. Al desconectar, tu código deja de funcionar al momento; borra también el atajo o el webhook de HC Webhook.</p>`,
     {backBtn: true, sub: CFG.BRAND});
 };
 VIEWS.healthConnect.mount = () => {
@@ -4964,21 +5012,19 @@ VIEWS.healthConnect.mount = () => {
     if (!ms.length) return toast('Marca al menos un dato');
     if (!f.consent.checked) return toast('Para conectar tienes que dar tu consentimiento', 3200);
     const b = f.querySelector('[type=submit]'); b.disabled = true;
-    try { await api.healthConnect(S.me.id, ms); toast('Conectado. Ahora instala el atajo'); render(); }
+    try { await api.healthConnect(S.me.id, ms); toast('Permiso guardado. Ahora sigue los pasos de tu móvil'); render(); }
     catch(err){ toast(err.message); b.disabled = false; }
   };
   const g = $('#fHMetrics');
   if (g) g.onsubmit = async e => {
     e.preventDefault();
     const ms = [...g.querySelectorAll('[name=m]:checked')].map(i => i.value);
-    if (!ms.length) return toast('Marca al menos un dato. Para no compartir nada, desconecta Salud.', 3500);
+    if (!ms.length) return toast('Marca al menos un dato. Para no compartir nada, desconecta tu salud.', 3500);
     try { await api.healthSetMetrics(S.me.id, ms); toast('Guardado'); render(); } catch(err){ toast(err.message); }
   };
   if ($('#hTok')){
-    // Si llega el primer envío mientras está en esta pantalla, se actualiza sola
     const tick = setInterval(() => document.querySelectorAll('[data-ago]').forEach(el => { el.textContent = ago(el.dataset.ago || null); }), 30000);
     let unsub = () => {}; try { unsub = api.subscribeHealth(S.me.id, () => render()); } catch(e){}
-    // Al volver desde Atajos, recarga para ver el envío aunque el tiempo real se haya cortado
     const back = () => { if (document.visibilityState === 'visible') setTimeout(() => { if ($('#hTok')) render(); }, 1500); };
     document.addEventListener('visibilitychange', back);
     S.cleanup = () => { clearInterval(tick); unsub(); document.removeEventListener('visibilitychange', back); };
@@ -5045,17 +5091,28 @@ const ACT = {
   },
   async pushTest(el){ el.disabled = true; try { const r = await api.pushTest(); toast(r && r.sent ? 'Aviso enviado: te llegará en unos segundos' : 'No se ha podido enviar. Desactiva y vuelve a activar los avisos.', 4000); } catch(err){ toast(err.message); } el.disabled = false; },
 
-  // Salud del iPhone
+  // Conectar mi salud
   openHealth: () => go('healthConnect'),
   copyTok: async () => { const t = $('#hTok'); try { await navigator.clipboard.writeText(t.value); toast('Código copiado'); } catch(e){ t.select(); toast('Mantén pulsado el código para copiarlo'); } },
+  copyHealthUrl: async () => { const t = $('#hUrl'); try { await navigator.clipboard.writeText(t.value); toast('Dirección copiada'); } catch(e){ t.select(); toast('Mantén pulsada la dirección para copiarla'); } },
+  async healthTest(el){
+    el.disabled = true; el.textContent = 'Probando…';
+    try {
+      const link = await api.healthLink(S.me.id);
+      if (!link) throw new Error('Primero da tu permiso aquí arriba.');
+      await api.healthTest(link.token, isAndroid ? 'android' : 'ios');
+      toast('✅ Conexión correcta: tu código funciona. Ahora envía tus datos desde ' + (isAndroid ? 'HC Webhook (Sincronizar ahora).' : 'el atajo JPR Salud.'), 5000);
+      render();
+    } catch(err){ toast('❌ ' + (err.message || 'La prueba ha fallado'), 5500); el.disabled = false; render(); }
+  },
   async healthOff(){
-    if (!(await confirmBox('Desconectar Salud', `${firstName(CFG.COACH_NAME) || 'Tu coach'} dejará de recibir tus datos y tu código dejará de funcionar. Después puedes borrar el atajo de la app Atajos.`, 'Desconectar', true))) return;
+    if (!(await confirmBox('Desconectar mi salud', `${firstName(CFG.COACH_NAME) || 'Tu coach'} dejará de recibir tus datos y tu código dejará de funcionar. Después borra también el atajo de Atajos o el webhook de HC Webhook.`, 'Desconectar', true))) return;
     const wipe = await confirmBox('¿Borrar también lo ya enviado?', 'Si dices que sí, se borran todos los datos de Salud que ya estaban guardados. Si cancelas, se quedan para ver tu evolución.', 'Sí, borrarlos', true);
     try { await api.healthDisconnect(S.me.id, wipe); toast(wipe ? 'Salud desconectada y datos borrados' : 'Salud desconectada'); render(); } catch(err){ toast(err.message); }
   },
   demoHealthSend: async () => { await api.demoHealthSend(S.me.id); toast('Datos enviados'); },
   hMetric: el => { S.p.hm = el.dataset.v; const h = S.cache.health, box = $('#healthBox'); if (h?.link && box) box.innerHTML = healthBoxHTML(h.link, h.days, S.me.role === 'coach'); },
-  healthAsk: () => { S.p.tab = 'chat'; S.p.prefill = `Hola. Si te parece bien, conecta la app Salud de tu iPhone en JPR Coach: Perfil › Salud del iPhone. Así veo tus pasos, tu sueño y tus pulsaciones en reposo, y ajusto mejor tu plan. Eliges tú qué compartes y lo puedes quitar cuando quieras.`; render(); },
+  healthAsk: () => { S.p.tab = 'chat'; S.p.prefill = `Hola. Si te parece bien, conecta la app de salud de tu iPhone en JPR Coach: Perfil › Conectar mi salud. Así veo tus pasos, tu sueño y tus pulsaciones en reposo, y ajusto mejor tu plan. Eliges tú qué compartes y lo puedes quitar cuando quieras.`; render(); },
 
   // Coach
   openClient: el => go('client', {id: el.dataset.id, tab: 'summary'}),
@@ -6197,8 +6254,8 @@ const PRIVACY_HTML = `<h2>Política de privacidad</h2>
 <p><b>Responsable:</b> ${esc(CFG.COACH_NAME || 'el coach')} (${esc(CFG.BRAND || 'JPR Coach')}).</p>
 <p><b>Qué datos tratamos:</b> nombre, email, teléfono, fecha de nacimiento, altura, peso, medidas corporales, entrenos y notas sobre tu estado (sueño, estrés, molestias). Algunos son datos de salud.</p>
 <p><b>Para qué:</b> solo para preparar y seguir tu plan de entrenamiento y alimentación.</p>
-<p><b>App Salud del iPhone (opcional):</b> solo si tú lo conectas y das tu permiso en Perfil › Salud del iPhone, recibimos los datos que marques (pasos, sueño, pulsaciones en reposo, variabilidad cardiaca, calorías activas y peso). Los envía un atajo de tu iPhone. Puedes cambiar qué compartes o desconectarlo cuando quieras, y borrar lo ya enviado.</p>
-<p><b>Avisos en el móvil (opcional):</b> si los activas, guardamos la dirección de avisos de tu móvil para mandarte recordatorios, como el aviso de pasos de la noche. Puedes desactivarlos en Perfil o en los Ajustes del iPhone.</p>
+<p><b>App Conectar mi salud (opcional):</b> solo si tú lo conectas y das tu permiso en Perfil › Conectar mi salud, recibimos los datos que marques (pasos, sueño, pulsaciones en reposo, variabilidad cardiaca, calorías activas y peso). Los envía un atajo de tu iPhone. Puedes cambiar qué compartes o desconectarlo cuando quieras, y borrar lo ya enviado.</p>
+<p><b>Avisos en el móvil (opcional):</b> si los activas, guardamos la dirección de avisos de tu móvil para mandarte recordatorios, como el aviso de pasos de la noche. Puedes desactivarlos en Perfil o en los Ajustes de tu móvil.</p>
 <p><b>Base legal:</b> tu consentimiento explícito, que das al crear la cuenta y puedes retirar cuando quieras.</p>
 <p><b>Quién los ve:</b> tú y tu coach. Se guardan en servidores de Supabase en la Unión Europea. No se venden ni se ceden a terceros.</p>
 <p><b>Cuánto tiempo:</b> mientras seas cliente. Si te das de baja, se borran cuando lo pidas.</p>
