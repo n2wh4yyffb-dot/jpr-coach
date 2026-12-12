@@ -358,6 +358,7 @@ function SupabaseAPI(){
       if (error) throw error; if (!data?.length) throw new Error('No se ha podido editar. Falta ejecutar en Supabase el archivo 2-Supabase/fase8-editar-mensajes.sql');
       return data[0];
     },
+    messagesLight: cid => sb.from('messages').select('sender_id,created_at').eq('client_id', cid).order('created_at', {ascending:false}).limit(60).then(ok),
     intake: cid => sb.from('intake_forms').select('*').eq('client_id', cid).maybeSingle().then(ok),
     intakeSave: row => sb.from('intake_forms').upsert({...pick(row, ['client_id','answers','step','status','submitted_at']), updated_at: new Date().toISOString()}).select().single().then(ok),
     async deleteMessage(id){
@@ -515,6 +516,7 @@ function DemoAPI(){
     async markRead(cid, meId){ db.messages.forEach(m => { if (m.client_id === cid && m.sender_id !== meId && !m.read_at) m.read_at = now(); }); save(); },
     async unread(meId){ const m = {}; db.messages.forEach(r => { if (r.sender_id !== meId && !r.read_at && (sess === 'demo-coach' || r.client_id === sess)) m[r.client_id] = (m[r.client_id] || 0) + 1; }); return m; },
     async editMessage(id, body){ const m = db.messages.find(x => x.id === id && x.sender_id === sess); if (!m) throw new Error('Mensaje no encontrado'); m.body = body; m.edited_at = now(); save(); return wait({...m}); },
+    messagesLight: cid => wait(db.messages.filter(m => m.client_id === cid).sort((a,b) => b.created_at.localeCompare(a.created_at)).slice(0, 60).map(m => ({sender_id: m.sender_id, created_at: m.created_at}))),
     intake: cid => wait(db.intake_forms.find(x => x.client_id === cid) || null),
     async intakeSave(row){ const i = db.intake_forms.findIndex(x => x.client_id === row.client_id); const r = {...(i >= 0 ? db.intake_forms[i] : {created_at: now()}), ...row, updated_at: now()}; if (i >= 0) db.intake_forms[i] = r; else db.intake_forms.push(r); save(); return wait(r); },
     async deleteMessage(id){ const n = db.messages.length; db.messages = db.messages.filter(x => !(x.id === id && x.sender_id === sess)); if (db.messages.length === n) throw new Error('Mensaje no encontrado'); save(); return wait(true); },
@@ -591,7 +593,7 @@ function seed(){
   const ts = n => new Date(Date.now() - n*864e5).toISOString();
   const coach = {id:'demo-coach', email:'coach@demo', full_name: CFG.COACH_NAME || 'Coach', role:'coach', status:'active', created_at: ts(200)};
   const ana = {id:'demo-ana', email:'ana@demo', full_name:'Ana García', role:'client', status:'active', phone:'600 111 222', birth_date:'1990-04-12', height_cm:165, goal:'Perder grasa y ganar fuerza en tren inferior', notes:'Molestias leves en rodilla izquierda. Vigilar sentadilla profunda.', consent_at: ts(60), created_at: ts(60), welcomed_at: ts(60)};
-  const luis = {id:'demo-luis', email:'luis@demo', full_name:'Luis Martín', role:'client', status:'active', height_cm:180, goal:'Ganar masa muscular', created_at: ts(30), consent_at: ts(30), welcomed_at: ts(30)};
+  const luis = {id:'demo-luis', email:'luis@demo', full_name:'Luis Martín', role:'client', status:'active', height_cm:180, goal:'Ganar masa muscular', created_at: ts(2), consent_at: ts(2), welcomed_at: ts(2)};
   const marta = {id:'demo-marta', email:'marta@demo', full_name:'Marta Ruiz', role:'client', status:'pending', goal:'', created_at: ts(1), consent_at: ts(1)};
   const ex = (name, sets, reps, rest, load, notes='') => ({name, sets, reps, rest, load, notes});
   const plan = {id:'demo-plan-ana', client_id:'demo-ana', name:'Bloque 1: base de fuerza', notes:'3 días por semana. Deja 1-2 repeticiones en reserva en todas las series.', active:true, created_at: ts(50), updated_at: ts(50), days:[
@@ -1363,6 +1365,7 @@ VIEWS.login = async () => {
     <div class="stack" style="margin-top:14px">
       <button class="btn block" data-act="demoLogin" data-id="demo-coach">${icon('users')} Entrar como coach</button>
       <button class="btn gold block" data-act="demoLogin" data-id="demo-ana">${icon('user')} Entrar como cliente (Ana)</button>
+      <button class="btn light block" data-act="demoLogin" data-id="demo-luis">Entrar como cliente nuevo (Luis, día 3)</button>
       <button class="btn light block" data-act="demoLogin" data-id="demo-marta">Cliente pendiente de activar (Marta)</button>
     </div>`);
   return authWrap(`<h1>Entrar</h1><p class="muted small">Accede con tu email y tu contraseña.</p>
@@ -1767,7 +1770,8 @@ VIEWS.client = async () => {
   const soft = (p, what, dflt) => p.catch(e => { console.warn(e); miss.push(what); return dflt; });
   if (tab === 'summary'){ const [h, itk] = await Promise.all([soft(healthData(c.id), 'salud', {}), soft(api.intake(c.id), 'formulario', null)]);
     const itkCard = itk?.status === 'submitted' ? (intakeFlags(itk.answers || {}).length || !plans.some(p => p.active) && !nuts.some(n => n.active) ? intakeCoachCardHTML(c, itk) : '') : intakeCoachCardHTML(c, itk);
-    body = itkCard + summaryHTML(c, plans, nuts, logs, mets) + healthSummaryHTML(h.link, h.days); }
+    const obD = await onboardingData(c, {intake: itk, logs, mets});
+    body = itkCard + (obD ? onboardingHTML(c, obD, true) : '') + summaryHTML(c, plans, nuts, logs, mets) + healthSummaryHTML(h.link, h.days); }
   if (tab === 'health'){ const h = await soft(healthData(c.id), 'salud', {}); body = healthCoachHTML(c, h.link, h.days); }
   if (tab === 'train' || tab === 'food'){
     const picks = tab === 'food' ? await soft(api.mealPicks(c.id, 14), 'comidas marcadas', []) : [];
@@ -3471,6 +3475,105 @@ function habitsCardHTML(hist, auto){
   </div>`;
 }
 
+/* ---------- Onboarding primeros 14 días (cliente nuevo) ----------
+   Sin tabla nueva: el inicio es welcomed_at (primera entrada ya activo) o, si
+   aún no existe, created_at. Solo se enseña a cuentas activas creadas hace
+   ≤30 días y dentro de los 14 días desde el inicio: un cliente veterano
+   (cuenta antigua o bienvenida antigua) nunca ve la tarjeta. Si Julián tarda
+   >30 días en activar una cuenta registrada, ese cliente no entra: es el
+   precio de no molestar a los antiguos sin una fecha de activación guardada.
+   Cada paso se detecta con datos que ya existen (intake, push_subs, entrenos,
+   hábitos de meal_picks, check-ins/fotos y mensajes del coach).
+   Avisos: de momento el «mensaje programado» es la tarjeta de Hoy con el texto
+   del día (1/3/7/14). Push real a una hora, aunque no abra la app, necesita
+   una Edge Function con cron que lea profiles/push_subs y envíe con VAPID
+   (la infraestructura de steps-reminder ya manda push; faltaría el modo
+   onboarding + registro de envíos para no repetir). No se finge que envía. */
+function obStart(c){
+  if (!c || c.role === 'coach' || c.status !== 'active' || !c.created_at) return null;
+  const created = c.created_at.slice(0, 10);
+  if (daysAgo(created) > 30) return null;              // veterano: fuera
+  const start = (c.welcomed_at || c.created_at).slice(0, 10);
+  const age = daysAgo(start);
+  if (age < 0 || age > 14) return null;                 // aún no / ya pasó
+  return {start, age, day: Math.min(14, age + 1)};
+}
+function onboardingState(c, d = {}){
+  const ob = obStart(c); if (!ob) return null;
+  const {start, age} = ob, tr = trainingFor(c.id);
+  const since = iso => iso && iso.slice(0, 10) >= start;
+  const logs = (d.logs || []).filter(l => l.date >= start);
+  const mets = (d.mets || []).filter(m => m.date >= start);
+  const habDays = new Set((d.picks || []).filter(r => r.day >= start && r.picks?._habits &&
+    Object.values(r.picks._habits).some(v => v === 1)).map(r => r.day));
+  const mealDays = new Set((d.picks || []).filter(r => r.day >= start &&
+    Object.keys(r.picks || {}).some(k => k !== '_habits')).map(r => r.day));
+  const ck1 = mets.find(m => isCheckin(m) && dayDiff(start, m.date) >= 3);
+  const photo = (d.photos || []).some(p => p.date >= start);
+  const coachMsg = (d.msgs || []).some(m => m.sender_id !== c.id && since(m.created_at) &&
+    dayDiff(start, m.created_at.slice(0, 10)) >= 11);
+  const ck2 = mets.find(m => isCheckin(m) && dayDiff(start, m.date) >= 11);
+  const intakeDone = d.intake?.status === 'submitted' || intakeModeAll()[c.id] === 'skip';
+  const steps = [
+    {k:'intake', due:0, done:intakeDone, act:'iqEdit', btn:'Completar mi ficha',
+     l:'Completa tu ficha de inicio', d:'Tu salud, tus horarios y cómo comes. Con eso ajusto tu plan a tu vida real, no al revés.'},
+    {k:'push', due:0, done:(d.pushN || 0) > 0, act:'tab', v:'profile', btn:'Activar avisos',
+     l:'Activa los avisos en el móvil', d:'Para que te lleguen los recordatorios sin tener que estar pendiente de la app.'},
+    tr
+      ? {k:'first', due:1, done:logs.length > 0, act:'tab', v:'train', btn:'Ver mi entreno',
+         l:'Primera sesión en 48 horas', d:'Sin buscar el día perfecto: una sesión fácil, con tiempo de sobra, y a casa. Lo importante es arrancar.'}
+      : {k:'first', due:1, done:mealDays.size > 0, act:'tab', v:'food', btn:'Ver mi alimentación',
+         l:'Primer día con tu plan de comidas', d:'Elige tus opciones en cada comida y márcalas. Sin hacerlo perfecto: empezar ya cuenta.'},
+    {k:'habits', due:2, done:habDays.size >= 3, act:'obHabits', btn:'Marcar hábitos de hoy',
+     l:'Marca tus hábitos 3 días', d:'Entreno o paseo, pasos, proteína y hora de dormir. Un toque al día, pensado para quien trabaja y tiene familia.'},
+    {k:'ck1', due:6, done:!!ck1, act:'checkinNew', btn:'Hacer mi check-in',
+     l:'Check-in de la primera semana', d:`Peso, medidas y cómo ha ido la semana${photo ? '' : ' (y fotos si te tocan)'}. Con eso veo si el plan encaja contigo.`},
+    {k:'review', due:13, done:!!(coachMsg || ck2), act:'tab', v:'chat', btn:'Escribir a mi coach',
+     l:'Revisión del día 14', d:'Vemos juntos cómo han ido estas dos semanas y ajustamos lo que haga falta para las siguientes.'},
+  ];
+  const done = steps.filter(x => x.done).length;
+  const next = steps.find(x => !x.done && x.due <= age) || steps.find(x => !x.done) || null;
+  const msg = age >= 13 ? 'Dos semanas ya. Toca revisar cómo ha ido y ajustar: escríbeme y lo vemos.'
+    : age >= 6 ? 'Primera semana casi cerrada. Tu check-in me dice más que la báscula sola: hazlo cuando te toque.'
+    : age >= 2 ? '¿Cómo va la cosa? Si algo no encaja con tu trabajo o tu familia, dímelo y lo adaptamos. Para eso estoy.'
+    : 'Bienvenido. Estos primeros días van de arrancar sin agobios: un paso cada vez, a tu ritmo.';
+  return {...ob, steps, done, total: steps.length, next, msg, tr};
+}
+function onboardingHTML(c, d, asCoach){
+  const ob = onboardingState(c, d); if (!ob) return '';
+  const pct = Math.round(ob.done / ob.total * 100);
+  const row = x => `<div class="ob-row ${x.done ? 'on' : ''} ${ob.next === x ? 'next' : ''}">
+      <span class="ob-tick">${x.done ? icon('check') : ''}</span>
+      <span class="grow"><b>${esc(x.l)}</b>
+        <span class="small muted" style="display:block">${esc(x.d)}</span></span>
+      <span class="tiny muted">${x.done ? 'Hecho' : x.due <= ob.age ? 'Ahora' : `Día ${x.due + 1}`}</span>
+    </div>`;
+  const btn = !asCoach && ob.next
+    ? `<button class="btn gold block" style="margin-top:10px" data-act="${ob.next.act}"${ob.next.v ? ` data-v="${ob.next.v}"` : ''}>${esc(ob.next.btn)}</button>` : '';
+  const coachBtn = asCoach && ob.next
+    ? `<button class="btn light block" style="margin-top:10px" data-act="ctab" data-v="chat">${icon('chat')} Escribirle</button>` : '';
+  return `<div class="sec-title">${asCoach ? 'Onboarding · primeros 14 días' : 'Tus primeros 14 días'}<span class="r muted">día ${ob.day} de 14</span></div>
+  <div class="card ob-card">
+    <div class="row between"><b>${ob.done === ob.total ? '¡Arranque completado! 🎉' : `${ob.done} de ${ob.total} pasos`}</b>
+      <span class="tiny muted">${pct} %</span></div>
+    <div class="bar" style="margin:8px 0 4px"><i style="width:${pct}%"></i></div>
+    ${asCoach ? '' : `<p class="small" style="margin:8px 2px 2px">${esc(ob.msg)}</p>`}
+    ${ob.steps.map(row).join('')}
+    ${btn}${coachBtn}
+  </div>`;
+}
+async function onboardingData(c, base = {}){
+  if (!obStart(c)) return null;
+  const [intake, pushN, photos, picks, msgs] = await Promise.all([
+    base.intake !== undefined ? base.intake : api.intake(c.id).catch(() => null),
+    api.pushCount(c.id).catch(() => 0),
+    api.photos(c.id).catch(() => []),
+    base.picks || api.mealPicks(c.id, 30).catch(() => []),
+    api.messagesLight(c.id).catch(() => []),
+  ]);
+  return {intake, pushN, photos, picks, msgs, logs: base.logs || [], mets: base.mets || []};
+}
+
 VIEWS.today = async () => {
   const miss = [];
   const [{plan, logs, mets, miss: m0}, bill, h, habRows] = await Promise.all([myData(), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss), healthData(S.me.id).catch(() => ({})), softLoad(api.mealPicks(S.me.id, 60), 'tus hábitos', [], miss), refreshSettings()]);
@@ -3514,10 +3617,12 @@ VIEWS.today = async () => {
   HABITS.forEach(hb => { if (habToday[hb.k] == null && habA[hb.k]){ habToday[hb.k] = 1; habNew = true; } });
   if (habNew){ const loc = habLocal(); loc[today()] = {...(loc[today()] || {}), ...habToday}; habLocalSet(loc); habSync(); }
   S.cache.hab = {hist: habHist, auto: habA};
+  const obD = await onboardingData(S.me, {logs, mets, picks: habRows});
   return shell('Hoy', `
     <div style="margin-bottom:10px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>
     ${missHTML(miss)}${payBanner(bill)}
+    ${obD ? onboardingHTML(S.me, obD, false) : ''}
     ${taperCardHTML(taperPhase(S.me.id), cur ? num(cur.weight_kg) : null)}
     <div class="stats" ${tr ? '' : 'style="grid-template-columns:1fr 1fr"'}>
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(num(cur.weight_kg)) : '-'}</b>${cur ? '<i>kg</i>' : ''}</div>
@@ -5347,6 +5452,7 @@ const ACT = {
   },
   metricNew: () => go('metricNew'),
   checkinNew: () => go('checkin'),
+  obHabits(){ document.getElementById('habCard')?.scrollIntoView({behavior:'smooth', block:'center'}); },
   replyCheckin(){
     S.chatPrefill = `Hola ${firstName(S.cache.client?.full_name) || ''}, he revisado tu check-in.\n\nLo que veo: \n\nAjuste para estas semanas: \n\n`.replace('Hola ,', 'Hola,');
     S.p = {...S.p, tab: 'progress', chat: 1}; render();
