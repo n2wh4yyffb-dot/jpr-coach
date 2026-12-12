@@ -708,6 +708,54 @@ function notifyClient(cid, kind, title, body, view, always = false, delay = 0){
 const goFromPush = v => { if (S.me && S.me.role !== 'coach' && ['today', 'train', 'food', 'progress', 'chat', 'profile'].includes(v) && !S.intakeReq) go(v); };
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data && e.data.go) goFromPush(e.data.go); });
 
+/* ---------- Protección frente a capturas (cliente) ----------
+   Una app web/PWA no puede bloquear la captura del sistema operativo: eso solo
+   lo puede hacer una app nativa (Android FLAG_SECURE; en iPhone ni siquiera
+   existe bloqueo total, solo detección). Lo que sí hacemos:
+   · marca de agua repetida con nombre, email y fecha: toda captura queda
+     atribuida a la cuenta que la hizo;
+   · sin selección/copia de texto ni guardar imágenes con pulsación larga
+     (los campos de escritura siguen funcionando);
+   · al imprimir, pantalla protegida; al salir de la app, escudo para que la
+     miniatura del selector de apps no enseñe el plan;
+   · tecla Impr Pant en ordenador: escudo momentáneo y aviso. */
+let wmKey = '';
+function clientShield(){
+  const client = !!(S.me && S.me.role !== 'coach');
+  document.body.classList.toggle('client-lock', client);
+  const wm = document.getElementById('jpr-wm'); if (!wm) return;
+  if (!client){ wm.innerHTML = ''; wmKey = ''; document.body.classList.remove('shield-on'); return; }
+  const day = new Date().toLocaleDateString('es-ES');
+  const label = `${S.me.full_name || ''} · ${S.me.email || ''} · ${day}`;
+  if (label === wmKey) return;
+  wmKey = label;
+  wm.innerHTML = Array.from({length: 18}, () => `<span>${esc(label)}</span>`).join('');
+}
+document.addEventListener('contextmenu', e => {
+  if (!document.body.classList.contains('client-lock')) return;
+  if (e.target.closest('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+});
+document.addEventListener('copy', e => {
+  if (!document.body.classList.contains('client-lock')) return;
+  if (e.target.closest('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.body.classList.contains('client-lock')) return;
+  document.body.classList.toggle('shield-on', document.visibilityState === 'hidden');
+});
+window.addEventListener('pagehide', () => {
+  if (document.body.classList.contains('client-lock')) document.body.classList.add('shield-on');
+});
+window.addEventListener('pageshow', () => document.body.classList.remove('shield-on'));
+document.addEventListener('keyup', e => {
+  if (e.key !== 'PrintScreen' || !document.body.classList.contains('client-lock')) return;
+  document.body.classList.add('shield-on');
+  setTimeout(() => document.body.classList.remove('shield-on'), 1600);
+  toast('El contenido de tu plan es personal, no se puede compartir');
+});
+
 /* ---------- Render ---------- */
 let renderSeq = 0;
 async function render(){
@@ -732,6 +780,7 @@ async function render(){
     window.scrollTo(0, keep.y);
     if (keep.path){ const el = document.querySelector(`#app [data-path="${CSS.escape(keep.path)}"]`); if (el){ el.focus({preventScroll: true}); try { if (keep.sel != null) el.setSelectionRange(keep.sel, keep.sel); } catch(e){} } }
   }
+  clientShield();
   document.body.classList.toggle('no-tabs', !$('#app .tabs'));
   const segOn = $('#app .seg button.on'); if (segOn && segOn.parentElement.scrollWidth > segOn.parentElement.clientWidth) segOn.parentElement.scrollLeft = segOn.offsetLeft - 40;
   V.mount && V.mount();
