@@ -697,31 +697,10 @@ label.prog input[type=radio]{margin-top:4px;accent-color:var(--gold)}
 .sema-dot.red{background:var(--bad)} .sema-dot.amber{background:#d99a26} .sema-dot.green{background:var(--ok)}
 .sema-why{font-size:12.5px;color:var(--steel);margin-top:2px}
 .sema-why b{color:var(--ink);font-weight:700}
-/* Protección de contenido del cliente: marca de agua identificativa en toda la pantalla.
-   Una web no puede impedir la captura del sistema, pero cualquier captura queda
-   atribuida a la cuenta que la hizo. El coach no la lleva. */
-#jpr-wm{position:fixed;inset:-12% -20%;z-index:55;pointer-events:none;display:none;
-  grid-template-columns:repeat(2,1fr);align-content:space-around;justify-items:center;overflow:hidden}
-body.client-lock #jpr-wm{display:grid}
-#jpr-wm span{transform:rotate(-24deg);white-space:nowrap;font-size:13px;font-weight:700;letter-spacing:.04em;
-  color:rgba(20,26,33,.13);text-shadow:0 1px 0 rgba(255,255,255,.35);padding:34px 0}
-body.client-lock #app{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-body.client-lock #app input,body.client-lock #app textarea,body.client-lock #app [contenteditable]{
-  user-select:text;-webkit-user-select:text;-webkit-touch-callout:default}
-body.client-lock #app img{-webkit-user-drag:none}
-#jpr-shield{position:fixed;inset:0;z-index:80;background:var(--navy);color:#fff;display:none;
-  place-items:center;text-align:center;padding:28px;font-weight:700}
-body.client-lock.shield-on #jpr-shield{display:grid}
-@media print{
-  body.client-lock #app,body.client-lock .toast{display:none!important}
-  body.client-lock #jpr-shield{display:grid!important;position:static;min-height:90vh}
-}
 </style>
 </head>
 <body>
 <div id="app"><div class="spinner"></div></div>
-<div id="jpr-wm" class="notranslate" translate="no" aria-hidden="true"></div>
-<div id="jpr-shield" class="notranslate" translate="no"><div>Contenido protegido de JPR Coach</div></div>
 <div class="toast" id="toast"></div>
 <script src="config.js"></script>
 <script src="vendor/supabase.js"></script>
