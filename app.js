@@ -952,7 +952,8 @@ const e1rm = s => s && s.kg ? s.kg * (1 + (s.reps || 1) / 30) : null;
 const volume = log => (log.entries || []).reduce((a, e) => a + (e.sets || []).reduce((b, s) => b + (num(s.kg) || 0) * (num(s.reps) || 0), 0), 0);
 // Repeticiones objetivo de la serie i: "15/12/10/8" da 15, 12, 10, 8
 /* Biblioteca de vídeos: un vídeo por ejercicio que sale en todos los planes. El vídeo puesto en un plan concreto manda.
-   Mientras el coach no guarde su biblioteca, se usa esta lista de partida (vídeos cortos de YouTube de otros canales, de 6 a 60 segundos). */
+   Esta lista de partida (vídeos cortos de YouTube de otros canales, de 6 a 60 segundos) es la base;
+   lo que el coach guarde en su biblioteca (ajuste ex_videos) manda encima. */
 const VIDEO_SEED = {
   'Curl bayesian unilateral': 'https://youtube.com/shorts/XGGO0bUmttw',
   'Curl en polea unilateral': 'https://youtube.com/shorts/nYllyy5Np5A',
@@ -960,13 +961,14 @@ const VIDEO_SEED = {
   'Extensión de cuádriceps': 'https://youtube.com/shorts/SguKyjZ6y9Q',
   'Katana en polea': 'https://youtube.com/shorts/ImsJtwR1FjU',
   'Laterales en polea unilateral': 'https://youtube.com/shorts/V98wql8IfVA',
+  'Elevaciones laterales en polea': 'https://youtube.com/shorts/V98wql8IfVA',
   'Peso muerto a una pierna': 'https://youtube.com/shorts/Z3TRkamr5jA',
   'Prensa 45º': 'https://youtube.com/shorts/oFsPXMIbNR4',
   'Prensa de piernas': 'https://youtube.com/shorts/oFsPXMIbNR4',
   'Press inclinado en multipower': 'https://youtube.com/shorts/PYGyqrw6sTY',
   'Press plano con mancuernas': 'https://youtube.com/shorts/JcNt92ufIzM',
   'Press con mancuernas': 'https://youtube.com/shorts/JcNt92ufIzM',
-  'Pullover con barra': 'https://youtube.com/shorts/E7CiaycXvXU',
+  'Pullover': 'https://youtube.com/shorts/E7CiaycXvXU',
   'Pullover en polea': 'https://youtube.com/shorts/E7CiaycXvXU',
   'Sentadilla búlgara': 'https://youtube.com/shorts/t4-_udCqwqI',
   'Sentadilla Smith': 'https://youtube.com/shorts/1y3D2I1cquU',
@@ -1006,21 +1008,81 @@ const VIDEO_SEED = {
   'Crunch en polea': 'https://youtube.com/shorts/xYIVO1nCm3E',
   'Pallof press': 'https://youtube.com/shorts/o_CxFP4FJhA',
   'Kettlebell swing': 'https://youtube.com/shorts/ao4TqSb0zxQ',
-  'Farmer walk': 'https://youtube.com/shorts/_HF4zc5t6A8'
+  'Farmer walk': 'https://youtube.com/shorts/_HF4zc5t6A8',
+  'Press inclinado con mancuernas': 'https://youtube.com/shorts/DXnOLWb9TVA',
+  'Sentadilla goblet': 'https://youtube.com/shorts/ABM0t-3u_Jk',
+  'Sentadilla sumo': 'https://www.youtube.com/watch?v=bs6Rq9iAuWA',
+  'Abductores en máquina': 'https://youtube.com/shorts/Uxp91fmv3So',
+  'Aductores en máquina': 'https://youtube.com/shorts/fFrFuMN2q2Y',
+  'Patada de glúteo en polea': 'https://youtube.com/shorts/e_OFEuyT2hU',
+  'Remo en máquina': 'https://youtube.com/shorts/E14uyYANRxs',
+  'Press de pecho en máquina': 'https://youtube.com/shorts/Qu7-ceCvq7w',
+  'Elevaciones frontales': 'https://youtube.com/shorts/HciAFZSN2Qo',
+  'Cruces en polea': 'https://youtube.com/shorts/VEtdUq8VxMM',
+  'Pec deck': 'https://youtube.com/shorts/-9JbjkG5f0Q',
+  'Curl predicador': 'https://youtube.com/shorts/WyAVZn6_PIY',
+  'Fondos en banco': 'https://youtube.com/shorts/cI6HMipOva4',
+  'Hiperextensiones': 'https://youtube.com/shorts/KbHoC--dDwA',
+  'Buenos días': 'https://youtube.com/shorts/DgNoyWp8tGA',
+  'Press Arnold': 'https://youtube.com/shorts/tiIyJybvKvs',
+  'Crunch abdominal': 'https://youtube.com/shorts/WW-6gphc6s0',
+  'Elevación de piernas': 'https://www.youtube.com/watch?v=jrSWj0huh5o',
+  'Sentadilla hack': 'https://youtube.com/shorts/z3Z0Tk4xGNs',
+  'Prensa horizontal': 'https://youtube.com/shorts/WxTQxtEp0Uk',
+  'Peso muerto sumo': 'https://youtube.com/shorts/nJLd0Ji5aqw',
+  'Press cerrado': 'https://youtube.com/shorts/8SqUGQOS_T8',
+  'Burpees': 'https://youtube.com/shorts/55llUAaeFoI',
+  'Mountain climbers': 'https://youtube.com/shorts/p8mjMJXrMg8',
+  'Sentadilla isométrica': 'https://www.youtube.com/watch?v=z31qQViz2Pc',
+  'Curl nórdico': 'https://www.youtube.com/watch?v=2DIg7IfiLQA',
+  'Curl femoral unilateral': 'https://youtube.com/shorts/zfdS28KqU-U',
+  'Remo ergómetro': 'https://youtube.com/shorts/nn6e5Iz0El4',
+  'Bici': 'https://www.youtube.com/watch?v=zaUWNvgelAU',
+  'Cinta': 'https://youtube.com/shorts/tg8GeU9pVQI',
+  'Elíptica': 'https://www.youtube.com/watch?v=I2Cl_neTIfM'
 };
-const vidAll = () => { const v = (S.settings || {}).ex_videos; if (v == null || v === '') return {...VIDEO_SEED}; try { return JSON.parse(v) || {}; } catch(e){ return {}; } };
-const VSTOP = new Set(['en','con','de','del','a','al','la','el','y','x','kg']);
-const vWords = s => normEx(s).replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(w => w && !VSTOP.has(w) && !/^\d+$/.test(w))
-  .map(w => w.length > 5 && w.endsWith('es') ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
+/* La lista de partida es la base: lo que el coach guarde en su biblioteca manda encima
+   (un enlace vacío '' en lo guardado = ejercicio borrado a propósito, no vuelve a salir). */
+const vidAll = () => { const v = (S.settings || {}).ex_videos; if (v == null || v === '') return {...VIDEO_SEED};
+  try { const o = JSON.parse(v); return o && typeof o === 'object' ? {...VIDEO_SEED, ...o} : {...VIDEO_SEED}; } catch(e){ return {...VIDEO_SEED}; } };
+const VSTOP = new Set(['en','con','de','del','a','al','la','el','y','x','kg','un','una','uno']);
+/* Sinónimos: el mismo ejercicio escrito de otra forma encuentra el mismo vídeo
+   (multipower = Smith, Bulgarian split squat = sentadilla búlgara, talones = gemelos...). */
+const VSYN = {multipower: 'smith', bayesiano: 'bayesian', bayesiana: 'bayesian', bulgarian: 'bulgara', squat: 'sentadilla',
+  gironda: 'polea', talon: 'gemelo', pantorrilla: 'gemelo', granjero: 'farmer', paseo: 'walk', caminata: 'walk', facepull: 'face pull'};
+const vWords = s => normEx(s).replace(/\bpull\s*over\b/g, 'pullover').replace(/\bzancada bulgara\b/g, 'sentadilla bulgara')
+  .replace(/\bbulgarian split squat\b/g, 'sentadilla bulgara').replace(/\bsplit squat\b/g, 'zancada')
+  .replace(/\bgemelos? de pie\b/g, 'elevacion de gemelos').replace(/\bremo unilateral\b/g, 'remo con mancuerna')
+  .replace(/\bextension de piernas\b/g, 'extension de cuadriceps').replace(/\bsubida al cajon\b/g, 'step up')
+  .replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(w => w && !VSTOP.has(w))
+  .map(w => w.length > 5 && w.endsWith('es') ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w)
+  .flatMap(w => (VSYN[w] || w).split(' '));
+/* Palabras que cambian el ejercicio: si el nombre las lleva y el vídeo no, no vale ese vídeo
+   (una sentadilla hack o sumo no es la sentadilla normal; fondos en banco no son en paralelas). */
+const VDIFF = ['hack', 'sumo', 'goblet', 'isometrica', 'isometrico', 'inclinado', 'declinado'];
 function vidFor(name){
   const lib = vidAll(), nw = vWords(name); if (!nw.length) return '';
-  const key = nw.join(' '); let best = null;
-  for (const [k, url] of Object.entries(lib)){ if (!url) continue; const kw = vWords(k); if (!kw.length) continue;
-    if (kw.join(' ') === key) return url;
-    if (kw.every(w => nw.includes(w)) && (!best || kw.length > best.n)) best = {n: kw.length, url}; }
-  return best ? best.url : '';
+  const key = nw.join(' '); let best = null, near = '', nearN = 0;
+  for (const [k, url] of Object.entries(lib)){ const kw = vWords(k); if (!kw.length) continue;
+    /* Coincidencia exacta: manda ese enlace, y si el coach lo borró (''), no sale otro parecido. */
+    if (kw.join(' ') === key) return url && /^https?:\/\//i.test(url) ? url : '';
+    if (!url || !/^https?:\/\//i.test(url)) continue;
+    if (VDIFF.some(w => nw.includes(w) && !kw.includes(w))) continue;
+    if (nw.includes('fondo') && nw.includes('banco') && !kw.includes('banco')) continue;
+    /* El nombre lleva el ejercicio y algo más ("Hip thrust con pausa"): gana el que más palabras comparte
+       y, en empate, el que las lleva antes ("Press militar con mancuernas" es press militar, no press con mancuernas). */
+    if (kw.every(w => nw.includes(w))){ const span = Math.max(...kw.map(w => nw.indexOf(w)));
+      if (!best || kw.length > best.n || (kw.length === best.n && span < best.span)) best = {n: kw.length, span, url}; }
+    /* Nombre más corto que el de la biblioteca ("Curl femoral", "Katana", "Extensión de tríceps"):
+       vale el vídeo que solo añade una palabra. */
+    else if (kw.length === nw.length + 1 && nw.every(w => kw.includes(w))){ nearN++; if (!near) near = url; } }
+  /* Una sola palabra genérica con varios vídeos posibles ("Elevaciones", "Press") no adivina: mejor sin vídeo que otro ejercicio. */
+  return best ? best.url : nw.length === 1 && nearN > 1 ? '' : near;
 }
-const exVideo = x => (x?.video && String(x.video).trim()) || vidFor(x?.name || x?.exercise || '');
+/* El enlace puesto en el plan manda, pero solo si es un enlace de verdad:
+   un texto suelto en ese campo no debe tapar el vídeo de la biblioteca. */
+const exVideo = x => { const v = String(x?.video || '').trim();
+  return v.split(/\s+/).some(w => /^https?:\/\//i.test(w)) ? v : vidFor(x?.name || x?.exercise || ''); };
 /* Plantillas de entreno del coach (planes o días ya montados para reutilizar) */
 const tplAll = () => { try { return JSON.parse((S.settings || {}).plan_templates || '[]') || []; } catch(e){ return []; } };
 async function tplSaveAll(list){ await api.saveSetting('plan_templates', JSON.stringify(list)); await refreshSettings(); }
@@ -1031,7 +1093,8 @@ async function learnVideos(days){
   days.forEach(d => d.exercises.forEach(x => { const name = (x.name || '').trim(), url = String(x.video || '').split(/\s+/).find(u => /^https?:\/\//i.test(u));
     if (!name || !url) return; const key = vWords(name).join(' ');
     if (key && !Object.keys(lib).some(k => vWords(k).join(' ') === key)){ lib[name] = url; n++; } }));
-  if (n){ await api.saveSetting('ex_videos', JSON.stringify(lib)); await refreshSettings(); }
+  if (n){ const out = {}; Object.entries(lib).forEach(([k, u]) => { if (VIDEO_SEED[k] !== u) out[k] = u; });
+    await api.saveSetting('ex_videos', JSON.stringify(out)); await refreshSettings(); }
   return n;
 }
 const draftFromImport = im => im.days.map(d => ({name: d.name, notes: (d.notes || []).join('\n'), exercises: d.exercises.length ? d.exercises : [blankEx()]}));
@@ -1153,14 +1216,19 @@ const exTip = name => { const n = normEx(name); return (EX_TIPS.find(([re]) => r
 const coachNote = t => { const n = String(t?.notes || '').trim(); return n && !/^ver( el)?( video)?\.?$/i.test(normEx(n)) ? n : ''; };
 
 /* Vídeos de ejercicios: YouTube y archivos de vídeo se ven dentro de la app; el resto se abre fuera */
-const ytId = u => { const m = String(u).match(/(?:youtube\.com\/(?:shorts\/|embed\/|live\/|watch\?(?:.*&)?v=)|youtu\.be\/)([\w-]{11})/i); return m ? m[1] : null; };
+const ytId = u => { const m = String(u).match(/(?:youtube(?:-nocookie)?\.com\/(?:shorts\/|embed\/|live\/|watch\?(?:.*&)?v=)|youtu\.be\/)([\w-]{11})/i); return m ? m[1] : null; };
 const isVidFile = u => /\.(mp4|mov|m4v|webm)(\?|#|$)/i.test(u);
 const videoLinks = (v, title = '') => String(v || '').split(/\s+/).filter(u => /^https?:\/\//i.test(u)).map((u, i, a) => {
   const label = `${icon('play', true)} ${a.length > 1 ? `Vídeo ${i + 1}` : 'Ver vídeo'}`;
   return ytId(u) || isVidFile(u) ? `<button type="button" class="vid" data-act="playVid" data-url="${esc(u)}" data-title="${esc(title)}">${label}</button>` : `<a class="vid" href="${esc(u)}" target="_blank" rel="noopener">${label}</a>`;
 }).join('');
+/* Botón de vídeo o, si no hay, un aviso claro en vez de un hueco (el cliente no sabe si falta o si falló algo). */
+const vidHTML = (v, title = '') => { const links = videoLinks(v, title);
+  return links ? `<div class="vids">${links}</div>`
+    : '<div class="small muted" style="margin-top:6px">Sin vídeo de este ejercicio todavía. Si tienes dudas con la técnica, pregunta a tu coach.</div>'; };
 function playVideo(u, title = ''){
   const id = ytId(u), vertical = /\/shorts\//i.test(u);
+  if (!id && !isVidFile(u)){ window.open(u, '_blank', 'noopener'); return; }
   const player = id
     ? `<iframe src="https://www.youtube-nocookie.com/embed/${id}?autoplay=1&mute=1&playsinline=1&rel=0&modestbranding=1&loop=1&playlist=${id}" title="${esc(title || 'Vídeo del ejercicio')}" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe>`
     : `<video src="${esc(u)}" controls autoplay loop playsinline muted></video>`;
@@ -2547,7 +2615,7 @@ const FOODS_BASE = [
   ['Copos de avena sin gluten', 372, 13.5, 59, 7, 0, 'avena sin gluten|harina de avena sin gluten'],
   ['Crema de arroz', 370, 7, 81, 1, 0, 'crema arroz|cream of rice|harina de arroz precocida'],
   ['Muesli sin azúcar', 360, 10, 62, 6, 0, 'muesli'],
-  ['Cereales corn flakes', 378, 7, 84, 0.9, 0, 'corn flakes|copos de maiz'],
+  ['Cereales corn flakes', 378, 7, 84, 0.9, 0, 'corn flakes|copos de maiz|cereales|cereales sin azucar'],
   ['Arroz', 354, 7, 78, 0.6, 0, 'arroz blanco|arroz basmati|arroz redondo|basmati|arroz vaporizado'],
   ['Arroz integral', 350, 7.5, 74, 2.7, 0, ''],
   ['Arroz cocido', 130, 2.7, 28, 0.3, 125, 'vasito de arroz|arroz hecho'],
@@ -2644,7 +2712,7 @@ const FOODS_BASE = [
   ['Parmesano', 390, 33, 0, 28, 0, 'queso parmesano|queso rallado'],
   ['Queso curado', 400, 26, 0, 33, 0, 'queso semicurado|queso manchego'],
   ['Queso tierno', 370, 21, 1, 31, 0, 'queso|queso en lonchas|queso de lonchas|loncha de queso|queso edam|queso gouda'],
-  ['Proteína en polvo', 380, 78, 8, 5, 30, 'proteina whey|whey|proteinas en polvo|proteina de suero|scoop de proteina|cacito de proteina'],
+  ['Proteína en polvo', 380, 78, 8, 5, 30, 'proteina|proteina whey|whey|proteinas en polvo|proteina de suero|scoop de proteina|cacito de proteina'],
   ['Proteína whey isolate', 370, 88, 2, 1, 30, 'isolate|whey isolate|proteina aislada|whey sin lactosa|proteina sin lactosa'],
   // Grasas, frutos secos y semillas
   ['Aceite de oliva', 899, 0, 0, 99.9, 0, 'aove|aceite|aceite de oliva virgen extra|aceite de oliva virgen'],
@@ -2736,23 +2804,31 @@ function foodIndex(){
   FOODS_BASE.forEach(([n, k, p, c, f, u, al, free]) => byName.set(normEx(n), {n, k, p, c, f, u: u || 0, al: al || '', free: !!free, base: true}));
   mine.forEach(x => byName.set(normEx(x.n), {n: x.n, k: +x.k || 0, p: +x.p || 0, c: +x.c || 0, f: +x.f || 0, u: +x.u || 0, al: x.al || '', cat: x.cat || '', free: false, base: false, mine: true}));
   const idx = [];
-  byName.forEach(fd => [fd.n, ...String(fd.al).split('|')].map(s => s.trim()).filter(Boolean).forEach(name => { const w = fWords(name); if (w.length) idx.push({w, key: w.join(' '), fd}); }));
+  byName.forEach(fd => [fd.n, ...String(fd.al).split('|')].map(s => s.trim()).filter(Boolean).forEach((name, ai) => { const w = fWords(name); if (w.length) idx.push({w, key: w.join(' '), fd, own: ai === 0}); }));
   _foodIdx = idx; _foodKey = key; return idx;
 }
-const FSTOP = new Set(['de','del','con','en','al','a','la','el','los','las','y','o','u','un','una','unos','unas','sin','para','tu','su','mi','muy','poco','bien','natural','casero','casera','caseros','caseras','hecho','hecha','plancha','horno','crudo','cruda','peso','tipo','marca','extra']);
-const fWords = s => normEx(s).replace(/(^|[^0-9.,])0\s*%/g, '$1 cero ').replace(/\bcocid[oa]s?\b/g, 'cocido').replace(/\bcrud[oa]s?\b/g, 'crudo').replace(/%/g, ' ').replace(/[^a-z0-9ñ]+/g, ' ').trim().split(' ').filter(w => w && !FSTOP.has(w) && !/^\d+$/.test(w))
+// Ojo: "natural" y "hecho" NO son palabras vacías: distinguen "yogur griego" (entero) de "yogur griego natural" (0 %)
+// y "arroz" (en crudo) de "arroz hecho" (cocido). El "0" suelto también cuenta como "cero" ("queso burgos 0").
+const FSTOP = new Set(['de','del','con','en','al','a','la','el','los','las','y','o','u','un','una','unos','unas','sin','para','tu','su','mi','muy','poco','bien','casero','casera','caseros','caseras','plancha','horno','crudo','cruda','peso','tipo','marca','extra']);
+const fWords = s => normEx(s).replace(/(^|[^0-9.,])0(?:[.,]0+)?(?![0-9.,])\s*%?/g, '$1 cero ').replace(/\bcocid[oa]s?\b/g, 'cocido').replace(/\bcrud[oa]s?\b/g, 'crudo').replace(/%/g, ' ').replace(/[^a-z0-9ñ]+/g, ' ').trim().split(' ').filter(w => w && !FSTOP.has(w) && !/^\d+$/.test(w))
   .map(w => w.length > 4 && /[^aeiou]es$/.test(w) && !/(ces|ses)$/.test(w) ? w.slice(0, -2) : w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
-// Busca el alimento: el nombre con más palabras que aparecen todas en el texto; a igualdad, el que empieza antes
+// Busca el alimento: el nombre con más palabras que aparecen todas en el texto. A igualdad manda, por este orden:
+// que sea el cocido si el texto dice cocido ("arroz basmati cocido" no es arroz en crudo), que sea un alimento
+// del coach, que sea el nombre propio y no un alias, y el que empieza antes.
 function findFood(text){
   const tw = fWords(text); if (!tw.length) return null;
   let best = null;
   for (const e of foodIndex()){
     if (!e.w.every(w => tw.includes(w))) continue;
-    const pos = Math.min(...e.w.map(w => tw.indexOf(w)));
-    if (!best || e.w.length > best.n || (e.w.length === best.n && pos < best.pos)) best = {n: e.w.length, pos, fd: e.fd};
+    const cand = {n: e.w.length, coc: tw.includes('cocido') && e.w.includes('cocido') ? 1 : 0, mine: e.fd.mine ? 1 : 0, own: e.own ? 1 : 0,
+      pos: Math.min(...e.w.map(w => tw.indexOf(w))), fd: e.fd};
+    if (!best || cand.n > best.n || (cand.n === best.n && (cand.coc > best.coc || (cand.coc === best.coc && (cand.mine > best.mine ||
+      (cand.mine === best.mine && (cand.own > best.own || (cand.own === best.own && cand.pos < best.pos)))))))) best = cand;
   }
   return best ? best.fd : null;
 }
+// Alimento por su nombre exacto de la tabla (para no re-identificar por alias un alimento ya reconocido)
+const foodByName = name => { const e = foodIndex().find(x => x.fd.n === name); return e ? e.fd : null; };
 const UNIT_G = {g: 1, gr: 1, gramos: 1, gramo: 1, kg: 1000, ml: 1, l: 1000, cl: 10};
 const MEASURE_G = {cucharadita: 5, cucharaditas: 5, cucharada: 10, cucharadas: 10, onza: 10, onzas: 10, loncha: 15, lonchas: 15, rebanada: 30, rebanadas: 30, puñado: 25, puñados: 25, vaso: 200, vasos: 200, taza: 200, tazas: 200, bol: 250, cacito: 30, cacitos: 30, scoop: 30, scoops: 30, plato: 300, platos: 300};
 const NUM_WORD = {un: 1, una: 1, uno: 1, medio: 0.5, media: 0.5, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6};
@@ -2766,6 +2842,7 @@ function calcPart(raw){
   if (m){
     const s = m[1].replace(',', '.');
     qty = s === '½' ? 0.5 : s === '¼' ? 0.25 : s.includes('/') ? (+s.split('/')[0] / +s.split('/')[1]) : +s;
+    if (!isFinite(qty)) qty = null;   // "1/0 aguacate" no es una cantidad: sin esto salían kcal infinitas
     unit = (m[2] || '').toLowerCase(); rest = t.slice(m.index + m[0].length);
   } else {
     const w = t.match(/^(un|una|uno|medio|media|dos|tres|cuatro|cinco|seis)\s+(.*)$/i);
@@ -2917,7 +2994,7 @@ function foodRisk(fd, r){
 function optRisks(optText, rs){
   if (!rs || !rs.length) return [];
   const out = [];
-  calcOption(optText).items.forEach(it => { const fd = it.food ? findFood(it.food) : null; if (!fd) return;
+  calcOption(optText).items.forEach(it => { const fd = it.food ? foodByName(it.food) : null; if (!fd) return;
     rs.forEach(r => { const lvl = foodRisk(fd, r); if (lvl) out.push({r, food: fd.n, lvl}); }); });
   return out;
 }
@@ -2932,7 +3009,7 @@ const SUB_DIRECT = {
     'Skyr natural': 'Queso fresco batido sin lactosa', 'Queso fresco batido 0 %': 'Queso fresco batido sin lactosa', 'Yogur griego natural 0 %': 'Queso fresco batido sin lactosa',
     'Yogur alto en proteína': 'Queso fresco batido sin lactosa'},
 };
-const subDirect = (name, r) => { const t = (SUB_DIRECT[r] || {})[name]; return t ? findFood(t) : null; };
+const subDirect = (name, r) => { const t = (SUB_DIRECT[r] || {})[name]; return t ? foodByName(t) : null; };
 // Etiqueta de cada alternativa apta en "Cambiar alimento": Certificado SG / Sin gluten / Sin lactosa / Mirar etiqueta
 function restrTags(fd, rs){
   const out = new Set();
@@ -3003,8 +3080,9 @@ const shapeDist = (a, b) => { const x = macroShape(a), y = macroShape(b); return
 function swapEquiv(item, fd, by = 'k'){
   const ref = by === 'k' ? item.k : item[by];
   const per = +fd[by] || 0;
-  if (!(ref > 0) || !(per > 0)) return null;
+  if (!(ref > 0) || !(per > 0) || !isFinite(ref) || !isFinite(per)) return null;
   const exact = ref / per * 100;
+  if (!isFinite(exact) || exact <= 0) return null;
   const mk = g => ({fd, g, k: fd.k * g / 100, p: fd.p * g / 100, c: fd.c * g / 100, f: fd.f * g / 100});
   const nm = SWAP_UNITS[normEx(fd.n)];
   if (nm && fd.u){                              // piezas enteras si cuadran las kcal
@@ -3015,7 +3093,8 @@ function swapEquiv(item, fd, by = 'k'){
   }
   const r = mk(roundG(exact));
   const units = fd.u ? Math.round(r.g / fd.u * 2) / 2 : 0;
-  r.units = units >= 0.5 && units <= 12 && fd.u >= 8 && !/arroz/.test(normEx(fd.n)) && Math.abs(units * fd.u - r.g) / r.g <= 0.15 ? units : 0;
+  // La pista de unidades solo si cuadra con los gramos al 5 % (como las piezas enteras): si no, "(1 unidad)" engaña
+  r.units = units >= 0.5 && units <= 12 && fd.u >= 8 && !/arroz/.test(normEx(fd.n)) && Math.abs(units * fd.u - r.g) / r.g <= 0.05 ? units : 0;
   r.unitsTxt = !r.units ? '' : r.units === 0.5 ? 'media unidad' : r.units === 1 ? '1 unidad' : `unas ${fmtNum(r.units)} unidades`;
   r.txt = `${r.g} g de ${swapName(fd)}${r.units ? ` (${r.unitsTxt})` : swapState(fd) === 'crudo' ? ' (en crudo)' : ''}`;
   r.label = `${r.g} g`;
@@ -3037,13 +3116,14 @@ function swapWarns(it, r, by = 'k'){
   if (ratio >= 2) out.push(`La ración es ${fmtNum(Math.round(ratio * 10) / 10)} veces más grande: abulta más con las mismas kcal.`);
   if (ratio <= 0.5) out.push('La ración es mucho más pequeña: sacia menos.');
   const kk = 4 * r.fd.p + 4 * r.fd.c + 9 * r.fd.f;
-  if (r.fd.k >= 30 && Math.abs(kk - r.fd.k) / r.fd.k > 0.2) out.push(`Las kcal de «${r.fd.n}» no cuadran con sus macros: revisa la etiqueta.`);
+  // Solo si los macros suman MÁS que las kcal: si suman menos puede ser fibra no contada en los hidratos (chía)
+  if (r.fd.k >= 30 && (kk - r.fd.k) / r.fd.k > 0.2) out.push(`Las kcal de «${r.fd.n}» no cuadran con sus macros: revisa la etiqueta.`);
   return out;
 }
 // Ingredientes de una opción que se pueden cambiar (con cantidad, reconocidos y con categoría)
 function swapItems(optText){
   const o = calcOption(optText);
-  return o.items.map(it => { const fd = it.food ? findFood(it.food) : null; return {...it, fd, cat: foodCat(fd)}; })
+  return o.items.map(it => { const fd = it.food ? foodByName(it.food) : null; return {...it, fd, cat: foodCat(fd)}; })
     .filter(it => it.fd && it.cat && !it.miss && !it.free && it.k > 0);
 }
 // Cambia en el texto de la opción el ingrediente por el nuevo
@@ -3054,8 +3134,34 @@ function swapApply(optText, item, newTxt){
   if (pre && !/^\s*$/.test(pre)) newTxt = pre + newTxt;
   // El paréntesis que iba justo detrás del alimento viejo ("(en crudo)", "(35 g)") era suyo: se quita
   const tail = r => r.replace(/^\s*\([^)]*\)/, '');
-  const i = s.indexOf(item.txt);
+  // La aparición buena es la que no va pegada a otro número ni seguida de más palabras del alimento:
+  // en "70 g de arroz integral + 70 g de arroz", cambiar el arroz no debe tocar el integral.
+  let i = -1;
+  for (let from = 0; ;){
+    const j = s.indexOf(item.txt, from); if (j < 0) break;
+    const before = j ? s[j - 1] : '', after = s.slice(j + item.txt.length);
+    if (!/[0-9a-záéíóúñ]/i.test(before) && !/^[0-9a-záéíóúñ]/i.test(after) && !/^\s+(?!(?:con|o|y|en)\s+\d)[a-záéíóúñ]/i.test(after)){ i = j; break; }
+    from = j + 1;
+  }
+  if (i < 0) i = s.indexOf(item.txt);
   if (i >= 0) return s.slice(0, i) + newTxt + tail(s.slice(i + item.txt.length));
+  // Cantidad entre paréntesis tras el alimento: "Tostada integral (35 g)" se calcula como "35 g de Tostada integral",
+  // así que ese texto no aparece tal cual en la opción y hay que buscar la forma con paréntesis.
+  const m = item.txt.match(/^(\d+(?:[.,]\d+)?)\s*(g|ml)\s+de\s+(.+)$/i);
+  if (m){
+    const escRe = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const qty = escRe(m[1]) + '\\s*' + m[2];
+    const rx = new RegExp(escRe(m[3].trim()) + '\\s*\\(\\s*(?:unos\\s+|aprox\\.?\\s+)?' + qty + '\\s*\\)', 'i');
+    const hit = s.match(rx);
+    if (hit) return s.slice(0, hit.index) + newTxt + s.slice(hit.index + hit[0].length);
+    // El alimento va con otro nombre ("Maíz (50 g)"): se busca el paréntesis con su cantidad y se comprueba el alimento
+    const rx2 = new RegExp('(^|[+;,]\\s*)([^+,;()]+?)\\s*\\(\\s*(?:unos\\s+|aprox\\.?\\s+)?' + qty + '\\s*\\)', 'gi');
+    let h;
+    while ((h = rx2.exec(s))){
+      const fd = findFood(h[2]);
+      if (fd && item.fd && fd.n === item.fd.n) return s.slice(0, h.index) + h[1] + newTxt + s.slice(h.index + h[0].length);
+    }
+  }
   const plain = s.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
   const j = plain.indexOf(item.txt);
   return j >= 0 ? plain.slice(0, j) + newTxt + plain.slice(j + item.txt.length) : s;
@@ -3273,7 +3379,7 @@ VIEWS.train = async () => {
           <div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(x.name || 'Ejercicio')}</b><span class="tiny muted" style="white-space:nowrap">${isTb(d) ? `${tbInt(d.tabata.rounds, 8)} rondas` : [x.detail?.length ? `${x.detail.length} series: ${esc(detReps(x))}` : x.sets && `${esc(x.sets)} x ${esc(x.reps || '-')}`, hasType(x, 'super') && 'superserie', hasType(x, 'backoff') && 'back off', x.rir && `RIR ${esc(x.rir)}`, restOf(x, d.name) && `desc. ${mmss(restOf(x, d.name))}`].filter(Boolean).join(' · ')}</span></div>
           ${exTip(x.name) ? `<div class="extip">${esc(exTip(x.name))}</div>` : ''}
           ${coachNote(x) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(x))}</div>` : ''}
-          ${exVideo(x) ? `<div class="vids">${videoLinks(exVideo(x), x.name)}</div>` : ''}</div>`).join('')}</details>
+          ${vidHTML(exVideo(x), x.name)}</div>`).join('')}</details>
         <button class="btn block ${i === nextIdx ? 'gold' : 'light'}" style="margin-top:10px" data-act="startDay" data-d="${i}">${icon('play', true)} Empezar</button>
       </div></div>`; }).join('')}</div>
     ${docBlock}
@@ -3479,7 +3585,7 @@ function tbSessionHTML(s){
         <div class="target"><span class="chip">${r} rondas</span><span class="chip rest">${icon('clock')} ${w.work} s / ${w.rest} s</span></div>
         ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
         ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
-        ${v ? `<div class="vids">${videoLinks(v, e.exercise)}</div>` : ''}</div>
+        ${vidHTML(v, e.exercise)}</div>
       <div class="set-head tb"><span>Bloque</span><span>Anterior</span><span>Ronda más floja</span><span></span></div>
       <div class="set tb ${st._done ? 'done' : ''}" data-set="${ei}.0"><span class="n">${ei + 1}</span>
         <span class="prev">${st._prev?.reps ? esc(st._prev.reps) : '-'}</span>
@@ -3539,7 +3645,7 @@ VIEWS.session = async () => {
           return `<div class="ss-ex"><span class="ss-l">${LT[k]}</span><div class="grow"><b>${esc(e.exercise)}</b>
             <div class="target">${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : t.reps ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
             ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
-            ${v ? `<div class="vids">${videoLinks(v, e.exercise)}</div>` : ''}</div></div>`; }).join('')}
+            ${vidHTML(v, e.exercise)}</div></div>`; }).join('')}
         <div class="tiny muted" style="margin-top:6px">Haz ${g.map((_, k) => LT[k]).join(', ').replace(/, ([^,]*)$/, ' y $1')} seguidos, sin descanso entre ellos. Apunta kg, repeticiones y RIR de cada uno.</div>
       </div>
       <div class="set-head"><span>Serie</span><span>Anterior</span><span>Kg</span><span>Reps</span><span>RIR</span><span></span></div>
@@ -3560,7 +3666,7 @@ VIEWS.session = async () => {
           <div class="target">${t.sets ? `<span class="chip">${esc(t.sets)} series${s._taper?.f && e.sets.length < (parseInt(t.sets) || 0) ? ` · hoy ${e.sets.length} por el tapering` : ''}</span>` : ''}${t.reps && !t.detail?.length ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : ''}${hasType(t, 'super') ? `<span class="chip ty-super">Superserie${s.entries[ei + 1] ? ` + ${esc(s.entries[ei + 1].exercise)}` : ''}</span>` : ''}${hasType(t, 'backoff') ? '<span class="chip ty-bo">Back off</span>' : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${restOf(t, s.day_name) ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(restOf(t, s.day_name))}</span>` : t.rest ? `<span class="chip">${esc(t.rest)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
           ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
           ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
-          ${exVideo({...t, name: e.exercise}) ? `<div class="vids">${videoLinks(exVideo({...t, name: e.exercise}), e.exercise)}</div>` : ''}
+          ${vidHTML(exVideo({...t, name: e.exercise}), e.exercise)}
           ${e._last ? `<div class="tiny muted" style="margin-top:4px">"Anterior" es lo que hiciste ${esc(relDate(e._last.date))}.</div>` : ''}
         </div>
         <div class="set-head"><span>Serie</span><span>Anterior</span><span>Kg</span><span>Reps</span><span>RIR</span><span></span></div>
@@ -3619,7 +3725,7 @@ VIEWS.session.mount = () => {
 
 /* ---------- Biblioteca de vídeos y plantillas (coach) ---------- */
 VIEWS.videoLib = async () => {
-  if (!S.draft){ await refreshSettings(); S.draft = Object.entries(vidAll()).map(([name, url]) => ({name, url})).sort((a, b) => a.name.localeCompare(b.name, 'es')); }
+  if (!S.draft){ await refreshSettings(); S.draft = Object.entries(vidAll()).filter(([, url]) => url).map(([name, url]) => ({name, url})).sort((a, b) => a.name.localeCompare(b.name, 'es')); }
   const rows = S.draft;
   return shell('Vídeos de ejercicios', `
     <p class="small" style="margin:0 2px 10px">Un vídeo por ejercicio. Sale automáticamente en todos los planes que tengan ese ejercicio (también si el nombre lleva más palabras, por ejemplo "Hip thrust con pausa"). Si en un plan pones otro enlace, manda ese. Cuando subas tus vídeos a YouTube, cambia aquí el enlace y se actualiza en todos.</p>
@@ -4985,7 +5091,9 @@ const ACT = {
   vlDel: el => { S.draft.splice(+el.dataset.i, 1); render(); },
   vlPlay: el => { const r = S.draft[+el.dataset.i]; if (r?.url) playVideo(r.url, r.name); },
   async vlSave(el){
-    const out = {}; S.draft.forEach(r => { const n = (r.name || '').trim(), u = (r.url || '').trim(); if (n && u) out[n] = u; });
+    const out = {}, seen = new Set(); S.draft.forEach(r => { const n = (r.name || '').trim(), u = (r.url || '').trim();
+      if (n && u){ seen.add(n); if (VIDEO_SEED[n] !== u) out[n] = u; } });
+    Object.keys(VIDEO_SEED).forEach(k => { if (!seen.has(k)) out[k] = ''; });
     el.disabled = true; try { await api.saveSetting('ex_videos', JSON.stringify(out)); await refreshSettings(); toast('Biblioteca guardada'); } catch(e){ toast(e.message); } el.disabled = false;
   },
   editPlan: el => go('planEdit', {clientId: S.p.id, planId: el.dataset.id}),
