@@ -340,7 +340,11 @@ function SupabaseAPI(){
     saveMetric: row => upsert('body_metrics', row),
     deleteMetric: id => del('body_metrics', id),
     // Mensajes
-    messages: cid => sb.from('messages').select('*').eq('client_id', cid).order('created_at', {ascending:true}).limit(500).then(ok),
+    // Últimos 500 mensajes (antes se pedían los 500 más antiguos y los nuevos dejaban de cargar).
+    // Con `before` se piden los 500 anteriores a esa fecha, para el botón «Ver mensajes anteriores».
+    messages: async (cid, before) => { let q = sb.from('messages').select('*').eq('client_id', cid);
+      if (before) q = q.lt('created_at', before);
+      const rows = await q.order('created_at', {ascending:false}).limit(500).then(ok); return rows.reverse(); },
     sendMessage: async row => { const r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single());
       if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at){
         const ck = /he revisado tu check-in/i.test(row.body || ''), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : String(row.body || '');
@@ -489,7 +493,7 @@ function DemoAPI(){
     metrics: cid => wait(byClient('body_metrics', cid).sort((a,b) => a.date.localeCompare(b.date))),
     saveMetric: row => upsert('body_metrics', row),
     deleteMetric: id => del('body_metrics', id),
-    messages: cid => wait(db.messages.filter(m => m.client_id === cid).sort((a,b) => a.created_at.localeCompare(b.created_at))),
+    messages: (cid, before) => wait(db.messages.filter(m => m.client_id === cid && (!before || m.created_at < before)).sort((a,b) => a.created_at.localeCompare(b.created_at)).slice(-500)),
     async sendMessage(row){ const r = {...pick(row, TABLES.messages), read_at: null, created_at: now()}; r.id = r.id || uid(); db.messages = db.messages.filter(m => m.id !== r.id); db.messages.push(r); save(); setTimeout(() => listeners.forEach(f => f(clone(r))), 30); return wait(r); },
     async markRead(cid, meId){ db.messages.forEach(m => { if (m.client_id === cid && m.sender_id !== meId && !m.read_at) m.read_at = now(); }); save(); },
     async unread(meId){ const m = {}; db.messages.forEach(r => { if (r.sender_id !== meId && !r.read_at && (sess === 'demo-coach' || r.client_id === sess)) m[r.client_id] = (m[r.client_id] || 0) + 1; }); return m; },
@@ -630,11 +634,22 @@ async function saveOrQueue(kind, row){
   }
 }
 async function flushOutbox(){
-  const q = outbox.get(); if (!q.length || !navigator.onLine) return;
+  const q = outbox.get(); if (!q.length || !navigator.onLine || !S.me) return;
   const rest = [];
-  for (const it of q){ try { await SAVE[it.kind](it.row); } catch(e){ rest.push(it); } }
+  for (const it of q){
+    // Nunca enviar con otra sesión lo que encoló otra persona en este móvil
+    if (it.row.client_id !== S.me.id && it.row.sender_id !== S.me.id){ rest.push(it); continue; }
+    try { await SAVE[it.kind](it.row); } catch(e){ rest.push(it); } }
   outbox.set(rest);
   if (rest.length < q.length){ toast('Datos pendientes enviados'); if (['train','progress'].includes(S.view)) render(); }
+}
+/* Al cerrar sesión se borra todo lo personal guardado en el móvil: cola sin conexión,
+   borrador de entreno, formulario de inicio (datos de salud), caché de traducciones,
+   comidas marcadas/cambiadas y marcas de aviso. Solo se conserva el idioma (y la demo). */
+function clearLocalData(){
+  try { const keep = new Set(['jpr-lang', 'jpr-demo-v1']);
+    Object.keys(localStorage).filter(k => k.startsWith('jpr-') && !keep.has(k)).forEach(k => localStorage.removeItem(k)); } catch(e){}
+  try { Object.keys(CHATIMG).forEach(k => delete CHATIMG[k]); Object.keys(AV).forEach(k => delete AV[k]); TR.mem = {}; } catch(e){}
 }
 const pendingFor = (kind, cid) => outbox.get().filter(x => x.kind === kind && x.row.client_id === cid).map(x => ({...x.row, _pending: true}));
 const offBanner = () => { const b = $('#offl'); if (b) b.classList.toggle('hidden', navigator.onLine); };
@@ -806,6 +821,10 @@ function coachTabs(active){
 }
 const shell = (title, body, opts = {}) => topbar(title, opts.sub, opts) + `<main>${body}</main>` + (opts.tabs || '');
 const empty = (t, s, btn = '') => `<div class="card empty"><b>${esc(t)}</b>${esc(s)}${btn ? `<div style="margin-top:12px">${btn}</div>` : ''}</div>`;
+/* Carga que puede fallar sin tumbar la pantalla, pero sin disfrazar el fallo de «vacío»:
+   apunta qué ha fallado en `miss` y la vista muestra missHTML() con botón de reintento. */
+const softLoad = (p, what, dflt, miss) => p.catch(e => { console.warn(e); miss.push(what); return dflt; });
+const missHTML = miss => miss && miss.length ? `<div class="card cream small" style="margin-bottom:10px" role="alert">No se ha podido cargar: ${esc([...new Set(miss)].join(', '))}. Puede que sí haya datos: revisa la conexión. <button class="btn sm light" data-act="rerender" style="margin-left:6px">Reintentar</button></div>` : '';
 const statusBadge = s => s === 'active' ? '<span class="badge ok">Activo</span>' : s === 'paused' ? '<span class="badge warn">En pausa</span>' : '<span class="badge gold">Pendiente</span>';
 
 /* ---------- Gráfica de línea ---------- */
@@ -1607,7 +1626,7 @@ VIEWS.client = async () => {
   if (tab === 'chat'){
     const msgs = await api.messages(c.id);
     api.markRead(c.id, S.me.id).then(() => { S.unread[c.id] = 0; updateBadges(); }).catch(() => {});
-    body = chatHTML(msgs);
+    body = chatHTML(msgs, c.id);
   }
   if (tab === 'pay'){
     const [b, pays] = await Promise.all([soft(api.billing(c.id), 'estado de pago', null), soft(api.payments(c.id), 'historial de pagos', [])]);
@@ -1616,7 +1635,7 @@ VIEWS.client = async () => {
   if (tab === 'info') body = intakeCoachCardHTML(c, await soft(api.intake(c.id), 'formulario', null)) + clientInfoHTML(c, (await welcomeText()).mode);
   if (tab === 'program') body = programHTML(c, bl);
   return shell(c.full_name || c.email, `
-    ${miss.length ? `<div class="card cream small" style="margin-bottom:10px">No se ha podido cargar: ${esc([...new Set(miss)].join(', '))}. Revisa la conexión y vuelve a entrar.</div>` : ''}
+    ${missHTML(miss)}
     <div class="seg" style="margin-bottom:12px">${tabs.map(([k,l]) => `<button class="${tab === k ? 'on' : ''}" data-act="ctab" data-v="${k}">${l}${k === 'chat' ? ` <span class="cnt hidden" data-badge="${esc(c.id)}"></span>` : ''}</button>`).join('')}</div>
     ${body}`, {backBtn: true, sub: c.status === 'pending' ? 'Pendiente de activar' : (tr ? '' : 'Solo nutrición · ') + (c.goal || 'Cliente')});
 };
@@ -3135,18 +3154,20 @@ VIEWS.nutEdit.mount = () => {
    CLIENTE
    ===================================================================== */
 async function myData(){
-  const id = S.me.id;
-  const [plans, nuts, logs, mets] = await Promise.all([api.plans(id), api.nutrition(id), api.logs(id).catch(() => []), api.metrics(id).catch(() => [])]);
+  const id = S.me.id, miss = [];
+  const [plans, nuts, logs, mets] = await Promise.all([api.plans(id), api.nutrition(id), softLoad(api.logs(id), 'tus entrenos', [], miss), softLoad(api.metrics(id), 'tus medidas', [], miss)]);
   const pl = [...pendingFor('log', id), ...logs.filter(l => !outbox.get().some(o => o.row.id === l.id))].sort((a,b) => b.date.localeCompare(a.date));
   const pm = [...mets.filter(m => !outbox.get().some(o => o.row.id === m.id)), ...pendingFor('metric', id)].sort((a,b) => a.date.localeCompare(b.date));
-  return {plan: plans.find(p => p.active), nut: nuts.find(n => n.active), logs: pl, mets: pm};
+  return {plan: plans.find(p => p.active), nut: nuts.find(n => n.active), logs: pl, mets: pm, miss};
 }
 VIEWS.train = async () => {
-  const [{plan, logs}, docs, bill] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), api.billing(S.me.id).catch(() => null)]);
-  const durls = await api.fileUrls(docs.map(d => d.path)).catch(() => ({}));
+  const miss = [];
+  const [{plan, logs, miss: m0}, docs, bill] = await Promise.all([myData(), softLoad(api.docs(S.me.id), 'tus documentos', [], miss), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss)]);
+  miss.push(...(m0 || []));
+  const durls = await softLoad(api.fileUrls(docs.map(d => d.path)), 'los enlaces de tus documentos', {}, miss);
   const tapBlock = docsHTML(docs, durls, 'tapering', false), docBlock = docsHTML(docs, durls, 'entreno', false);
   await refreshSettings();
-  const hello = `<div style="margin-bottom:6px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1><p class="muted small" style="margin:2px 0 0">${logs[0] ? `Tu último entreno fue ${relDate(logs[0].date)}.` : '¡A por el primer entreno!'}</p></div>` + payBanner(bill);
+  const hello = missHTML(miss) + `<div style="margin-bottom:6px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1><p class="muted small" style="margin:2px 0 0">${logs[0] ? `Tu último entreno fue ${relDate(logs[0].date)}.` : '¡A por el primer entreno!'}</p></div>` + payBanner(bill);
   if (!plan) return shell('Entreno', hello + tapBlock + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
   const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
   const nextIdx = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0;
@@ -3179,7 +3200,9 @@ VIEWS.train = async () => {
 
 /* ---------- Hoy (pantalla de inicio del cliente) ---------- */
 VIEWS.today = async () => {
-  const [{plan, logs, mets}, bill, h] = await Promise.all([myData(), api.billing(S.me.id).catch(() => null), healthData(S.me.id).catch(() => ({})), refreshSettings()]);
+  const miss = [];
+  const [{plan, logs, mets, miss: m0}, bill, h] = await Promise.all([myData(), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss), healthData(S.me.id).catch(() => ({})), refreshSettings()]);
+  miss.push(...(m0 || []));
   S.myRule = planRule(progOf(S.me.id, bill?.plan_name));
   const tr = trainingOn();
   const ws = mets.filter(m => m.weight_kg != null), cur = ws.at(-1), first = ws[0];
@@ -3210,7 +3233,7 @@ VIEWS.today = async () => {
   return shell('Hoy', `
     <div style="margin-bottom:10px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>
-    ${payBanner(bill)}
+    ${missHTML(miss)}${payBanner(bill)}
     ${taperCardHTML(taperPhase(S.me.id), cur ? num(cur.weight_kg) : null)}
     <div class="stats" ${tr ? '' : 'style="grid-template-columns:1fr 1fr"'}>
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(num(cur.weight_kg)) : '-'}</b>${cur ? '<i>kg</i>' : ''}</div>
@@ -3538,14 +3561,16 @@ VIEWS.tplList = async () => {
 
 /* ---------- Alimentación (cliente) ---------- */
 VIEWS.food = async () => {
-  const [{nut, mets: fmets}, docs] = await Promise.all([myData(), api.docs(S.me.id).catch(() => []), refreshSettings().catch(() => {})]);
-  const durls = await api.fileUrls(docs.map(d => d.path)).catch(() => ({}));
+  const miss = [];
+  const [{nut, mets: fmets, miss: m0}, docs] = await Promise.all([myData(), softLoad(api.docs(S.me.id), 'tus documentos', [], miss), refreshSettings().catch(() => {})]);
+  miss.push(...(m0 || []));
+  const durls = await softLoad(api.fileUrls(docs.map(d => d.path)), 'los enlaces de tus documentos', {}, miss);
   const docBlock = docsHTML(docs, durls, 'alimentacion', false), tapBlock = docsHTML(docs, durls, 'tapering', false);
   S.cache.nut = nut;
   if (nut){ const r = (await api.mealPicks(S.me.id, 0).catch(() => [])).find(x => x.day === today());
     if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw); } }
   const tph = taperPhase(S.me.id), tkg = tph ? (fmets || []).filter(m => m.weight_kg != null).map(m => num(m.weight_kg)).at(-1) || null : null;
-  return shell('Alimentación', taperCardHTML(tph, tkg, {train: false}) + tapBlock + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
+  return shell('Alimentación', missHTML(miss) + taperCardHTML(tph, tkg, {train: false}) + tapBlock + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
 };
 /* Opción elegida en cada comida, por día. Se guarda en el móvil y en el servidor para que la vea el coach. */
 const pickKey = () => `jpr-picks-${S.me?.id}-${today()}`;
@@ -3607,10 +3632,12 @@ function nutritionViewHTML(nut, canPick = false){
 
 /* ---------- Progreso (cliente y coach) ---------- */
 VIEWS.progress = async () => {
-  const [{logs, mets}, photos] = await Promise.all([myData(), api.photos(S.me.id).catch(() => [])]);
-  const urls = await api.fileUrls(photos.map(p => p.path)).catch(() => ({}));
+  const miss = [];
+  const [{logs, mets, miss: m0}, photos] = await Promise.all([myData(), softLoad(api.photos(S.me.id), 'tus fotos de progreso', [], miss)]);
+  miss.push(...(m0 || []));
+  const urls = await softLoad(api.fileUrls(photos.map(p => p.path)), 'tus fotos de progreso', {}, miss);
   S.cache.photos = photos; S.cache.urls = urls;
-  return shell('Progreso', progressHTML(S.me, logs, mets, false, photos, urls), {tabs: clientTabs('progress'), sub: CFG.BRAND});
+  return shell('Progreso', missHTML(miss) + progressHTML(S.me, logs, mets, false, photos, urls), {tabs: clientTabs('progress'), sub: CFG.BRAND});
 };
 VIEWS.progress.mount = () => mountProgress();
 function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
@@ -3804,8 +3831,9 @@ VIEWS.metricNew.mount = bindDraft;
 /* ---------- Perfil (cliente) ---------- */
 VIEWS.profile = async () => {
   const c = S.me;
-  const [bill, pays, hlink, pst, , itk] = await Promise.all([api.billing(c.id).catch(() => null), api.payments(c.id).catch(() => []), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c]), api.intake(c.id).catch(() => undefined)]);
-  return shell('Perfil', `
+  const miss = [];
+  const [bill, pays, hlink, pst, , itk] = await Promise.all([softLoad(api.billing(c.id), 'tu estado de pago', null, miss), softLoad(api.payments(c.id), 'tu historial de pagos', [], miss), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c]), api.intake(c.id).catch(() => undefined)]);
+  return shell('Perfil', missHTML(miss) + `
     <div class="card item"><label class="avpick" title="Cambiar foto de perfil">${avatarHTML(c, 'lg')}<span class="avcam">${icon('camera')}</span><input type="file" accept="image/*" hidden data-avatar></label>
       <div class="grow"><h2>${esc(c.full_name)}</h2><div class="muted small">${esc(c.email || '')}</div>
         <div class="row" style="gap:12px;margin-top:4px"><button class="lnk" data-act="avatarPick">${c.avatar_path ? 'Cambiar foto' : 'Poner foto de perfil'}</button>${c.avatar_path ? '<button class="lnk" data-act="avatarDel">Quitar</button>' : ''}</div></div></div>
@@ -3883,11 +3911,16 @@ async function chatImgs(root = document){
   const last = els.at(-1); if (last) last.addEventListener('load', chatScroll, {once: true});
   els.forEach(e => { if (m[e.dataset.img]) e.src = m[e.dataset.img]; });
 }
-function chatHTML(msgs){
+function chatInner(msgs){
   let last = '';
   const inner = msgs.map(m => { const d = m.created_at ? localDay(m.created_at) : ''; const sep = d && d !== last ? daySep(d) : ''; if (d) last = d; return sep + bubble(m); }).join('');
+  return {inner, last};
+}
+function chatHTML(msgs, cid){
+  const {inner, last} = chatInner(msgs);
   const who = S.me.role === 'coach' ? 'tu cliente' : (firstName(CFG.COACH_NAME) || 'tu coach');
-  return `<div class="chat" id="chat" data-last="${last}">${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
+  const older = cid && msgs.length >= 500 && msgs[0]?.created_at ? `<div class="center" style="margin:4px 0 10px"><button class="btn sm light" data-act="chatOlder" data-id="${esc(cid)}" data-before="${esc(msgs[0].created_at)}">Ver mensajes anteriores</button></div>` : '';
+  return `<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
     <form class="composer" id="fChat"><label class="btn light att" aria-label="Enviar una foto">${icon('camera')}<input type="file" accept="image/*" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
@@ -3978,17 +4011,17 @@ async function openCkChat(cid){
   try {
     const msgs = await api.messages(cid);
     if (!S.p.chat || S.p.id !== cid) return;
-    $('#ckBody').innerHTML = chatHTML(msgs); mountChat(cid);
+    $('#ckBody').innerHTML = chatHTML(msgs, cid); mountChat(cid);
     api.markRead(cid, S.me.id).then(() => { S.unread[cid] = 0; updateBadges(); }).catch(() => {});
   } catch(e){ $('#ckBody').innerHTML = `<div class="small muted" style="padding:16px">No se han podido cargar los mensajes: ${esc(e.message)}</div>`; }
 }
 function closeCkChat(){ S.p.chat = 0; $('#ckDrawer')?.classList.add('hidden'); document.body.classList.remove('ck-open'); }
 VIEWS.chat = async () => {
-  const id = S.me.id;
-  const msgs = await api.messages(id).catch(() => []);
+  const id = S.me.id, miss = [];
+  const msgs = await softLoad(api.messages(id), 'tus mensajes', [], miss);
   const pend = pendingFor('msg', id);
-  api.markRead(id, id).then(() => { S.unread[id] = 0; updateBadges(); }).catch(() => {});
-  return shell('Mensajes', chatHTML([...msgs.filter(m => !pend.some(p => p.id === m.id)), ...pend]), {tabs: clientTabs('chat'), sub: 'Con ' + (CFG.COACH_NAME || 'tu coach')});
+  if (!miss.length) api.markRead(id, id).then(() => { S.unread[id] = 0; updateBadges(); }).catch(() => {});
+  return shell('Mensajes', missHTML(miss) + chatHTML([...msgs.filter(m => !pend.some(p => p.id === m.id)), ...pend], id), {tabs: clientTabs('chat'), sub: 'Con ' + (CFG.COACH_NAME || 'tu coach')});
 };
 VIEWS.chat.mount = () => mountChat(S.me.id);
 
@@ -4683,7 +4716,26 @@ const ACT = {
   nav: el => go(el.dataset.v, {}, false),
   tab: el => { S.stack = []; go(el.dataset.v, {}, false); },
   async demoLogin(el){ await api.signIn(el.dataset.id); await boot(); },
-  async logout(){ if (!(await confirmBox('Cerrar sesión', '¿Seguro que quieres salir?', 'Salir'))) return; S.unsub && S.unsub(); S.unsub = null; S.unread = {}; restTimer(0); if (S.cleanup){ try { S.cleanup(); } catch(e){} S.cleanup = null; } S.cache = {}; S.rules = {}; S.myRule = null; S.draft = null; await api.signOut(); S.me = null; S.stack = []; go('login', {}, false); },
+  rerender: () => render(),
+  async chatOlder(el){
+    const cid = el.dataset.id, before = el.dataset.before; el.disabled = true; el.textContent = 'Cargando…';
+    try {
+      const older = await api.messages(cid, before);
+      if (!older.length){ el.parentElement.remove(); return toast('No hay mensajes anteriores'); }
+      const chat = $('#chat'), scroller = el.closest('#ckBody') || document.scrollingElement;
+      const h0 = scroller.scrollHeight, y0 = scroller.scrollTop;
+      el.parentElement.insertAdjacentHTML('afterend', chatInner(older).inner);
+      if (older.length < 500) el.parentElement.remove(); else { el.disabled = false; el.textContent = 'Ver mensajes anteriores'; el.dataset.before = older[0].created_at; }
+      scroller.scrollTop = y0 + (scroller.scrollHeight - h0);
+      chatImgs(chat);
+    } catch(e){ el.disabled = false; el.textContent = 'Ver mensajes anteriores'; toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : 'No se han podido cargar los mensajes anteriores'); }
+  },
+  async logout(){ const pend = outbox.get().length;
+    if (!(await confirmBox('Cerrar sesión', pend ? `Tienes ${pend} dato${pend === 1 ? '' : 's'} sin enviar por falta de conexión. Si sales ahora se borrará${pend === 1 ? '' : 'n'} de este móvil. ¿Seguro que quieres salir?` : '¿Seguro que quieres salir?', 'Salir'))) return;
+    S.unsub && S.unsub(); S.unsub = null; S.unread = {}; S.msgById = {}; restTimer(0);
+    if (S.cleanup){ try { S.cleanup(); } catch(e){} S.cleanup = null; }
+    S.cache = {}; S.rules = {}; S.myRule = null; S.draft = null; S.settings = {};
+    clearLocalData(); await api.signOut(); S.me = null; S.stack = []; go('login', {}, false); },
   async resetDemo(){ if (!(await confirmBox('Reiniciar demo', 'Se borrarán los cambios y vuelven los datos de ejemplo.', 'Reiniciar', true))) return; api.reset(); toast('Demo reiniciada'); render(); },
   privacy: () => modal(PRIVACY_HTML + '<button class="btn block" data-x="ok" style="margin-top:12px">Cerrar</button>', (m, close) => m.querySelector('[data-x=ok]').onclick = close),
   copyLink: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('Enlace copiado'); } catch(e){ toast('Mantén pulsado el enlace para copiarlo'); } },
