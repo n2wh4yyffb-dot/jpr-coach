@@ -420,6 +420,16 @@ function SupabaseAPI(){
         .on('postgres_changes', {event: '*', schema: 'public', table: 'health_links', filter: `client_id=eq.${cid}`}, () => cb()).subscribe();
       return () => sb.removeChannel(ch);
     },
+    // Semáforo anti-abandono: últimos mensajes y marcas (comidas + hábitos) de todos los clientes
+    async riskData(){
+      const [msgs, picks] = await Promise.all([
+        sb.from('messages').select('client_id,sender_id,created_at').order('created_at', {ascending:false}).limit(3000).then(ok),
+        sb.from('meal_picks').select('client_id,day,picks').gte('day', isoDaysAgo(21)).then(ok),
+      ]);
+      return {msgs, picks};
+    },
+    // Aviso por Telegram al coach (función risk-alert; ver 2-Supabase/risk-alert.ts)
+    async riskAlert(clients){ const {data, error} = await sb.functions.invoke('risk-alert', {body: {clients}}); if (error) throw error; return data; },
     async checkout(){ const {data, error} = await sb.functions.invoke('create-checkout', {body: {}}); if (error) throw await fnError(error); return data; },
     async portal(){ const {data, error} = await sb.functions.invoke('customer-portal', {body: {}}); if (error) throw await fnError(error); return data; },
   };
@@ -523,6 +533,9 @@ function DemoAPI(){
     payments: cid => wait(db.payments.filter(x => x.client_id === cid).sort((a,b) => b.paid_at.localeCompare(a.paid_at))),
     async addManualPayment(row){ const r = {...pick(row, TABLES.payments), id: uid(), method: 'manual', status: 'paid', created_at: now()}; r.paid_at = r.paid_at || now(); db.payments.push(r); save(); return wait(r); },
     deletePayment: id => del('payments', id),
+    async riskData(){ return wait({msgs: [...db.messages].sort((a,b) => b.created_at.localeCompare(a.created_at)).slice(0, 3000),
+      picks: (db.meal_picks || []).filter(x => x.day >= isoDaysAgo(21))}); },
+    async riskAlert(){ return wait({ok: true, demo: true}); },
     async checkout(){
       const b = db.billing.find(x => x.client_id === sess);
       if (!b || !b.amount_cents) throw new Error('Tu coach todavía no ha configurado tu plan de pago.');
@@ -615,7 +628,10 @@ function seed(){
   const pay = (cid, c, st, n, desc, method = 'stripe') => ({id: uid(), client_id: cid, amount_cents: c, currency:'eur', status: st, method, description: desc, paid_at: ts(n), created_at: ts(n)});
   const payments = [pay('demo-ana', 7000, 'paid', 38, 'Primer pago con tarjeta'), pay('demo-ana', 7000, 'paid', 8, 'Cuota con tarjeta'),
     pay('demo-luis', 4500, 'paid', 32, 'Primer pago con tarjeta'), pay('demo-luis', 4500, 'failed', 2, 'Pago con tarjeta fallido')];
-  return { profiles:[coach, ana, luis, marta], workout_plans:[plan], nutrition_plans:[nut], workout_logs: logs, body_metrics: mets, messages, progress_photos: [], documents: [], billing, payments };
+  const meal_picks = [6,5,4,2,1].map(k => ({client_id:'demo-ana', day: d(k), nutrition_id: nut.id, updated_at: ts(k),
+    picks: {0:{o:1, meal:'Desayuno', opt:nut.meals[0].options[1]}, 2:{o:0, meal:'Comida', opt:nut.meals[2].options[0]},
+      _habits:{move: k % 2 ? 1 : 0, steps:1, protein:1, sleep: k === 4 ? 0 : 1}}}));
+  return { profiles:[coach, ana, luis, marta], workout_plans:[plan], nutrition_plans:[nut], workout_logs: logs, body_metrics: mets, messages, progress_photos: [], documents: [], billing, payments, meal_picks };
 }
 
 const api = DEMO ? DemoAPI() : SupabaseAPI();
@@ -1332,8 +1348,39 @@ VIEWS.pending = async () => authWrap(`<h1>Hola, ${esc(firstName(S.me?.full_name)
 /* =====================================================================
    COACH
    ===================================================================== */
+/* Semáforo anti-abandono: reglas simples sobre datos que ya existen.
+   Rojo = escríbele hoy; ámbar = vigílalo esta semana; verde = va bien.
+   Cada señal suma puntos y deja su motivo en claro. Cliente nuevo (<7 días):
+   la inactividad no le pone en rojo, todavía está aterrizando. */
+function riskOf(c, x){
+  const sig = []; // [puntos, nivel, motivo]
+  const age = c.created_at ? daysAgo(c.created_at.slice(0,10)) : 99;
+  const fresh = age < 7;
+  if (x.pay === 'late') sig.push([50, 'red', 'pago fallido']);
+  if (c.status === 'active' && !x.ckDone && x.ckOverdue >= 3)
+    sig.push(x.ckOverdue >= 8 && !fresh ? [45, 'red', x.lastCk ? `sin check-in hace ${daysAgo(x.lastCk)} días` : 'nunca ha hecho check-in']
+                                         : [25, 'amber', x.lastCk ? `check-in pendiente desde hace ${x.ckOverdue} días` : 'aún sin primer check-in']);
+  if (x.training && c.status === 'active'){
+    const d = x.lastLog ? daysAgo(x.lastLog) : age;
+    if (d >= 10 && !fresh) sig.push([40, 'red', x.lastLog ? `sin entrenar hace ${d} días` : 'nunca ha registrado un entreno']);
+    else if (d >= 6) sig.push([20, 'amber', x.lastLog ? `sin entrenar hace ${d} días` : 'aún sin primer entreno']);
+  }
+  if (x.unansweredH != null){
+    if (x.unansweredH >= 96) sig.push([40, 'red', `mensaje sin responder hace ${Math.floor(x.unansweredH / 24)} días`]);
+    else if (x.unansweredH >= 48) sig.push([25, 'amber', 'mensaje sin responder hace más de 2 días']);
+  }
+  if (x.habEver && x.hab7 <= 2) sig.push([15, 'amber', `hábitos flojos esta semana (${x.hab7} marcas)`]);
+  // «Sin actividad» solo si no hay ya otra señal que lo explique (evita motivos duplicados)
+  if (!sig.some(s => /check-in|entrenar|responder/.test(s[2]))){
+    if (x.lastAct && daysAgo(x.lastAct) >= 14 && !fresh) sig.push([35, 'red', `sin actividad hace ${daysAgo(x.lastAct)} días`]);
+    else if (x.lastAct && daysAgo(x.lastAct) >= 8) sig.push([15, 'amber', `sin actividad hace ${daysAgo(x.lastAct)} días`]);
+  }
+  const score = sig.reduce((a, s) => a + s[0], 0);
+  const level = sig.some(s => s[1] === 'red') || score >= 50 ? 'red' : sig.length || score >= 20 ? 'amber' : 'green';
+  return {level, score, reasons: sig.sort((a, b) => b[0] - a[0]).map(s => s[2])};
+}
 VIEWS.clients = async () => {
-  const [clients, act, bills, hov] = await Promise.all([api.clients(), api.activity(), api.allBilling().catch(() => []), api.healthOverview().catch(() => ({links: [], days: []})), refreshSettings()]);
+  const [clients, act, bills, hov, risk] = await Promise.all([api.clients(), api.activity(), api.allBilling().catch(() => []), api.healthOverview().catch(() => ({links: [], days: []})), api.riskData().catch(() => ({msgs: [], picks: []})), refreshSettings()]);
   await avLoad(clients);
   const bp = Object.fromEntries(bills.map(b => [b.client_id, b.plan_name])), progName = id => progOf(id, bp[id]);
   S.rules = Object.fromEntries(clients.map(c => [c.id, planRule(progName(c.id))]));
@@ -1343,6 +1390,26 @@ VIEWS.clients = async () => {
   const lastLog = {}, lastW = {};
   act.logs.forEach(l => { if (!lastLog[l.client_id] || l.date > lastLog[l.client_id]) lastLog[l.client_id] = l.date; });
   act.mets.forEach(m => { if (m.weight_kg != null && (!lastW[m.client_id] || m.date > lastW[m.client_id].date)) lastW[m.client_id] = m; });
+  // Semáforo: último check-in, mensaje sin responder, hábitos y última actividad por cliente
+  const lastCk = {}; act.mets.forEach(m => { if (isCheckin(m) && (!lastCk[m.client_id] || m.date > lastCk[m.client_id])) lastCk[m.client_id] = m.date; });
+  const lastMsg = {}, lastClientMsg = {};
+  risk.msgs.forEach(m => { if (!lastMsg[m.client_id]) lastMsg[m.client_id] = m;
+    if (m.sender_id === m.client_id && !lastClientMsg[m.client_id]) lastClientMsg[m.client_id] = m; });
+  const hab7 = {}, habEver = {}, lastPick = {};
+  risk.picks.forEach(r => { if (!lastPick[r.client_id] || r.day > lastPick[r.client_id]) lastPick[r.client_id] = r.day;
+    const hb = r.picks?._habits; if (!hb) return; habEver[r.client_id] = true;
+    if (r.day >= isoDaysAgo(6)) hab7[r.client_id] = (hab7[r.client_id] || 0) + Object.values(hb).filter(v => v === 1).length; });
+  const risks = {};
+  clients.forEach(c => {
+    const lm = lastMsg[c.id], unansweredH = lm && lm.sender_id === c.id ? (Date.now() - new Date(lm.created_at)) / 36e5 : null;
+    const acts = [lastLog[c.id], lastCk[c.id], lastPick[c.id], lastClientMsg[c.id]?.created_at?.slice(0,10)].filter(Boolean).sort();
+    risks[c.id] = riskOf(c, {pay: payState(billOf[c.id]).k, ckDone: !!ckDone[c.id], ckOverdue: cwOf(c.id).back,
+      lastCk: lastCk[c.id], training: trainingFor(c.id), lastLog: lastLog[c.id], unansweredH,
+      habEver: !!habEver[c.id], hab7: hab7[c.id] || 0, lastAct: acts.at(-1) || null});
+  });
+  const needMsg = clients.filter(c => c.status === 'active' && risks[c.id].level !== 'green')
+    .sort((a, b) => risks[b.id].score - risks[a.id].score);
+  S.cache.riskList = needMsg.map(c => ({name: c.full_name || c.email, level: risks[c.id].level, reasons: risks[c.id].reasons}));
   const q = (S.p.q || '').toLowerCase();
   const shown = clients.filter(c => !q || (c.full_name + ' ' + (c.email || '')).toLowerCase().includes(q));
   const pend = shown.filter(c => c.status === 'pending'), rest = shown.filter(c => c.status !== 'pending');
@@ -1354,7 +1421,8 @@ VIEWS.clients = async () => {
     const ps = payState(billOf[c.id]);
     return `<div class="card tap item ${c.status === 'pending' ? 'pend' : (late || ps.k === 'late') ? 'late' : ''}" data-act="openClient" data-id="${esc(c.id)}">
       ${avatarHTML(c)}
-      <div class="grow"><b>${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
+      <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
+        ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
         <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
@@ -1366,6 +1434,13 @@ VIEWS.clients = async () => {
       <div class="stat"><small>Entrenaron 7 días</small><b>${trained7}</b><i class="muted">de ${trCl.length}</i></div>
       <div class="stat"><small>Pagos fallidos</small><b class="${bills.some(b => payState(b).k === 'late') ? 'up' : ''}">${bills.filter(b => payState(b).k === 'late').length}</b></div>
     </div>
+    ${needMsg.length ? `<div class="sec-title">Necesitan un mensaje hoy<span class="r muted">${needMsg.length}</span></div>
+    <div class="list">${needMsg.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
+      <span class="sema-dot ${risks[c.id].level}"></span>
+      <div class="grow"><b>${esc(c.full_name || c.email)}</b><div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div></div>
+      <span class="badge ${risks[c.id].level === 'red' ? 'bad' : 'warn'}">${risks[c.id].level === 'red' ? 'Hoy' : 'Esta semana'}</span><span class="chev">›</span></div>`).join('')}</div>
+    <button class="btn light block" style="margin-top:10px" data-act="riskTelegram">${icon('send')} Avisarme de esto por Telegram</button>`
+    : active ? `<div class="card small" style="margin-top:12px"><span class="sema-dot green"></span> <b>Semáforo en verde.</b> <span class="muted">Ningún cliente activo muestra señales de abandono ahora mismo.</span></div>` : ''}
     <div style="position:relative;margin-top:12px"><input class="in" id="q" placeholder="Buscar cliente" value="${esc(S.p.q || '')}" style="padding-left:38px"><span style="position:absolute;left:12px;top:12px;width:18px;color:#a39a8c">${icon('search')}</span></div>
     ${pend.length ? `<div class="sec-title">Pendientes de activar</div><div class="list">${pend.map(row).join('')}</div>` : ''}
     <div class="sec-title">Tus clientes <span class="r muted">${rest.length}</span></div>
@@ -1642,13 +1717,21 @@ VIEWS.client = async () => {
 /* Lo que el cliente ha marcado que come cada día (últimos 7 días con datos) */
 function mealPicksCoachHTML(c, rows){
   const n = firstName(c.full_name) || 'El cliente';
-  const days = rows.filter(r => r.picks && Object.keys(r.picks).length);
+  const mealKeys = r => Object.keys(r.picks || {}).filter(k => k !== '_habits');
+  const days = rows.filter(r => mealKeys(r).length);
   const last7 = days.filter(r => r.day >= isoDaysAgo(6)).length;
-  if (!days.length) return `<div class="sec-title">Lo que ha comido</div><div class="card small muted" style="margin-bottom:14px">${esc(n)} todavía no ha marcado ninguna comida. En su pantalla de Dieta puede tocar la opción que come cada día.</div>`;
-  return `<div class="sec-title">Lo que ha comido<span class="r muted">${last7} de 7 días marcados</span></div>
+  // Hábitos de los últimos 7 días (meta flexible: 5 de 7 por hábito)
+  const habRows = rows.filter(r => r.day >= isoDaysAgo(6) && r.picks?._habits);
+  const habHTML = `<div class="sec-title">Hábitos<span class="r muted">últimos 7 días · meta ${HAB_GOAL} de 7</span></div>
+    <div class="card stack" style="margin-bottom:14px">${habRows.length ? HABITS.map(hb => {
+      const cnt = habRows.filter(r => r.picks._habits[hb.k] === 1).length;
+      return `<div class="row between small"><span>${esc(hb.l)}</span><b class="${cnt >= HAB_GOAL ? 'down' : ''}">${cnt} de 7${cnt >= HAB_GOAL ? ' ✓' : ''}</b></div>`;
+    }).join('') : `<div class="small muted">${esc(n)} todavía no ha marcado hábitos. Los tiene en su pantalla Hoy, en un toque.</div>`}</div>`;
+  if (!days.length) return habHTML + `<div class="sec-title">Lo que ha comido</div><div class="card small muted" style="margin-bottom:14px">${esc(n)} todavía no ha marcado ninguna comida. En su pantalla de Dieta puede tocar la opción que come cada día.</div>`;
+  return habHTML + `<div class="sec-title">Lo que ha comido<span class="r muted">${last7} de 7 días marcados</span></div>
     <div class="card stack" style="margin-bottom:14px">${days.slice(0, 7).map(r => `<div>
       <b class="small">${esc(cap(fmtDate(r.day, {weekday:'long', day:'numeric', month:'short'})))}</b>
-      ${Object.entries(r.picks).sort((a, b) => +a[0] - +b[0]).map(([mi, v]) => `<div class="small"><span class="muted">${esc(v.meal || 'Comida ' + (+mi + 1))}:</span> ${esc(v.opt || 'Opción ' + ((v.o ?? v) + 1))}${v.sw ? ' <span class="badge gold">cambió un alimento</span>' : ''}</div>`).join('')}
+      ${Object.entries(r.picks).filter(([mi]) => mi !== '_habits').sort((a, b) => +a[0] - +b[0]).map(([mi, v]) => `<div class="small"><span class="muted">${esc(v.meal || 'Comida ' + (+mi + 1))}:</span> ${esc(v.opt || 'Opción ' + ((v.o ?? v) + 1))}${v.sw ? ' <span class="badge gold">cambió un alimento</span>' : ''}</div>`).join('')}
     </div>`).join('')}</div>`;
 }
 function programHTML(c, bill){
@@ -3199,9 +3282,78 @@ VIEWS.train = async () => {
 };
 
 /* ---------- Hoy (pantalla de inicio del cliente) ---------- */
+/* ---------- Hábitos diarios con racha flexible ----------
+   Cuatro hábitos simples, marcables en un toque desde Hoy. La meta es 5 de 7 días,
+   no la perfección diaria: un día malo no rompe nada.
+   Se guardan sin tabla nueva: dentro de la fila del día en meal_picks, en la clave
+   _habits (el cliente ya puede escribir esa fila y el coach ya puede leerla).
+   En el móvil hay una copia local (jpr-habits-<id>) para que marcar sea instantáneo
+   y funcione sin conexión; al cerrar sesión se borra con el resto de claves jpr-*. */
+const HABITS = [
+  {k:'move',    l:'Entreno o paseo',          d:'Sesión, paseo largo o moverte un rato', icon:'dumbbell'},
+  {k:'steps',   l:'Pasos del día',            d:'Llegar a tu meta de pasos',             icon:'heart'},
+  {k:'protein', l:'Proteína en cada comida',  d:'Un puñado de proteína en cada plato',   icon:'food'},
+  {k:'sleep',   l:'A dormir a mi hora',       d:'Acostarte a la hora que te has puesto', icon:'clock'},
+];
+const HAB_GOAL = 5; // días de cada 7: racha flexible, sin castigar
+const habKey = () => `jpr-habits-${S.me?.id}`;
+const habLocal = () => { try { return JSON.parse(localStorage.getItem(habKey()) || '{}'); } catch(e){ return {}; } };
+const habLocalSet = v => { try { localStorage.setItem(habKey(), JSON.stringify(v)); } catch(e){} };
+// Historial {día: {hábito: 1|0}} mezclando servidor (meal_picks) y copia local; lo local manda en hoy
+function habHistory(rows){
+  const h = {};
+  (rows || []).forEach(r => { if (r.picks && r.picks._habits) h[r.day] = {...r.picks._habits}; });
+  Object.entries(habLocal()).forEach(([day, v]) => { h[day] = {...(h[day] || {}), ...v}; });
+  return h;
+}
+// Sube las marcas de hoy sin pisar las comidas marcadas: lee la fila, mezcla y guarda
+let habSyncT = 0;
+function habSync(){
+  clearTimeout(habSyncT);
+  habSyncT = setTimeout(async () => {
+    try {
+      const row = (await api.mealPicks(S.me.id, 0)).find(x => x.day === today());
+      const picks = {...(row?.picks || {}), _habits: (habLocal()[today()] || {})};
+      await api.mealPickSave(S.me.id, today(), picks, row?.nutrition_id || S.cache.nut?.id || null);
+    } catch(e){ console.warn(e); toast('Marcado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); }
+  }, 500);
+}
+// Marcas automáticas de hoy según datos que la app ya tiene (entreno, pasos, sueño)
+function habAuto(logs, hd, goal){
+  return {
+    move: (logs || []).some(l => l.date === today()),
+    steps: hd?.steps != null && hd.steps >= goal,
+    sleep: hd?.sleep_h != null && hd.sleep_h >= 7,
+  };
+}
+function habitsCardHTML(hist, auto){
+  const t = today(), mine = {...(hist[t] || {})};
+  // Lo automático cuenta como hecho salvo que el cliente lo haya desmarcado a mano (0)
+  HABITS.forEach(hb => { if (mine[hb.k] == null && auto[hb.k]) mine[hb.k] = 1; });
+  const doneToday = HABITS.filter(hb => mine[hb.k] === 1).length;
+  const days7 = Array.from({length: 7}, (_, i) => isoDaysAgo(6 - i));
+  const row = hb => {
+    const on = mine[hb.k] === 1, isAuto = on && auto[hb.k] && (hist[t] || {})[hb.k] == null;
+    const marks = days7.map(d => d === t ? on : (hist[d] || {})[hb.k] === 1);
+    const n = marks.filter(Boolean).length;
+    return `<button class="hab-row ${on ? 'on' : ''}" data-act="habitToggle" data-k="${hb.k}" aria-pressed="${on}">
+      <span class="hab-tick">${icon('check')}</span>
+      <span class="grow"><b>${esc(hb.l)}</b>${isAuto ? '<span class="hab-auto">automático</span>' : ''}
+        <span class="small muted" style="display:block">${esc(hb.d)}</span></span>
+      <span style="text-align:right"><span class="hab-dots">${marks.map((m, i) => `<i class="${m ? 'on' : ''} ${i === 6 ? 'today' : ''}"></i>`).join('')}</span>
+        <span class="tiny muted" style="display:block;margin-top:3px">${n} de 7${n >= HAB_GOAL ? ' · meta ✓' : ''}</span></span>
+    </button>`;
+  };
+  return `<div class="sec-title">Hábitos de hoy<span class="r muted">${doneToday} de ${HABITS.length}</span></div>
+  <div class="card" id="habCard" style="padding-top:4px;padding-bottom:4px">
+    ${HABITS.map(row).join('')}
+    <p class="tiny muted" style="margin:8px 2px 6px">Toca para marcar. La meta es ${HAB_GOAL} de cada 7 días: un día malo no rompe nada, mañana se sigue.</p>
+  </div>`;
+}
+
 VIEWS.today = async () => {
   const miss = [];
-  const [{plan, logs, mets, miss: m0}, bill, h] = await Promise.all([myData(), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss), healthData(S.me.id).catch(() => ({})), refreshSettings()]);
+  const [{plan, logs, mets, miss: m0}, bill, h, habRows] = await Promise.all([myData(), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss), healthData(S.me.id).catch(() => ({})), softLoad(api.mealPicks(S.me.id, 60), 'tus hábitos', [], miss), refreshSettings()]);
   miss.push(...(m0 || []));
   S.myRule = planRule(progOf(S.me.id, bill?.plan_name));
   const tr = trainingOn();
@@ -3230,6 +3382,12 @@ VIEWS.today = async () => {
   const goal = parseInt((S.settings || {}).steps_goal, 10) || 10000;
   const steps = h.link && hd?.steps != null ? `<div class="card item"><span class="mini ic-health">${icon('heart')}</span><div class="grow"><b>${fmtNum(hd.steps, 0)} pasos hoy</b>
       <div class="bar"><i style="width:${Math.min(100, Math.round(hd.steps / goal * 100))}%"></i></div><div class="tiny muted">Meta: ${fmtNum(goal, 0)}</div></div></div>` : '';
+  // Hábitos: historial + marcas automáticas de hoy (se guardan para que las vea el coach)
+  const habHist = habHistory(habRows), habA = habAuto(logs, hd, goal);
+  const habToday = {...(habHist[today()] || {})}; let habNew = false;
+  HABITS.forEach(hb => { if (habToday[hb.k] == null && habA[hb.k]){ habToday[hb.k] = 1; habNew = true; } });
+  if (habNew){ const loc = habLocal(); loc[today()] = {...(loc[today()] || {}), ...habToday}; habLocalSet(loc); habSync(); }
+  S.cache.hab = {hist: habHist, auto: habA};
   return shell('Hoy', `
     <div style="margin-bottom:10px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>
@@ -3240,6 +3398,7 @@ VIEWS.today = async () => {
       <div class="stat"><small>Desde el inicio</small><b class="${diff ? (diff > 0 ? 'up' : 'down') : ''}" style="font-size:30px">${diff == null ? '-' : diff === 0 ? '±0' : sign(diff)}</b>${diff == null ? '' : '<i>kg</i>'}</div>
       ${tr ? `<div class="stat"><small>Entrenos esta semana</small><b>${n7}</b></div>` : ''}
     </div>
+    ${habitsCardHTML(habHist, habA)}
     <div class="sec-title">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
     ${tr ? `<div class="sec-title">Entreno de hoy</div>${tr ? sessResumeHTML(S.me.id) : ''}${trainCard}` : ''}
     ${tr && plan ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
@@ -3568,7 +3727,8 @@ VIEWS.food = async () => {
   const docBlock = docsHTML(docs, durls, 'alimentacion', false), tapBlock = docsHTML(docs, durls, 'tapering', false);
   S.cache.nut = nut;
   if (nut){ const r = (await api.mealPicks(S.me.id, 0).catch(() => [])).find(x => x.day === today());
-    if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw); } }
+    if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { if (m === '_habits') return; p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw);
+      if (r.picks._habits){ const loc = habLocal(); loc[today()] = {...r.picks._habits, ...(loc[today()] || {})}; habLocalSet(loc); } } }
   const tph = taperPhase(S.me.id), tkg = tph ? (fmets || []).filter(m => m.weight_kg != null).map(m => num(m.weight_kg)).at(-1) || null : null;
   return shell('Alimentación', missHTML(miss) + taperCardHTML(tph, tkg, {train: false}) + tapBlock + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
 };
@@ -3582,6 +3742,7 @@ function picksSend(delay = 600){
     const nut = S.cache.nut, out = {}, p = picksGet(), sw = swapsGet();
     Object.entries(p).forEach(([mi, oi]) => { const meal = nut?.meals?.[mi], s = sw[mi] && sw[mi].o === oi && sw[mi].t ? sw[mi].t : '';
       out[mi] = {o: oi, meal: meal?.name || '', opt: s || meal?.options?.[oi] || ''}; if (s){ out[mi].sw = 1; out[mi].ch = sw[mi].ch || {}; } });
+    const hab = habLocal()[today()]; if (hab && Object.keys(hab).length) out._habits = hab; // no pisar los hábitos de hoy
     api.mealPickSave(S.me.id, today(), out, nut?.id).catch(e => { console.warn(e); toast('Marcado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); });
   }, delay);
 }
@@ -5039,6 +5200,25 @@ const ACT = {
         catch(err){ toast(err.message, 5000); e.target.disabled = false; }
       };
     });
+  },
+  async riskTelegram(el){
+    const list = S.cache.riskList || []; if (!list.length) return toast('No hay nadie en ámbar o rojo ahora mismo');
+    el.disabled = true;
+    try { const r = await api.riskAlert(list);
+      toast(r?.demo ? 'En la demo no se envía de verdad. Con la función desplegada te llegaría a Telegram.' : 'Aviso enviado a tu Telegram', 4000);
+    } catch(e){ console.warn(e); toast('Todavía no está desplegada la función risk-alert en Supabase. Los pasos están en el resumen de correcciones.', 5000); }
+    el.disabled = false;
+  },
+  habitToggle(el){
+    const k = el.dataset.k, t = today(), loc = habLocal();
+    loc[t] = {...(loc[t] || {})};
+    const cur = S.cache.hab?.hist?.[t]?.[k] === 1 || (loc[t][k] == null && S.cache.hab?.auto?.[k]);
+    loc[t][k] = cur ? 0 : 1;
+    habLocalSet(loc);
+    if (S.cache.hab){ S.cache.hab.hist[t] = {...(S.cache.hab.hist[t] || {}), [k]: loc[t][k]};
+      const card = $('#habCard'); if (card) card.outerHTML = habitsCardHTML(S.cache.hab.hist, S.cache.hab.auto); }
+    habSync();
+    if (!cur) toast('Hecho. Un día más sumando, sin prisa.');
   },
   mealPick(el){
     const p = picksGet(), m = el.dataset.m, o = +el.dataset.o;
