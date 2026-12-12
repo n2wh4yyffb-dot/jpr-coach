@@ -36,9 +36,8 @@ sin consultar datos de clientes.
 - Eliminada política duplicada de `health_raw`.
 - Permisos por defecto de tablas futuras reducidos.
 
-## Pendiente de decidir
+## Cliente pausado
 
-- `is_active()` considera activo a todo cliente que no esté `pending`
-  (incluye `paused`). Si un cliente pausado no debe poder escribir datos
-  (medidas, fotos, entrenos, mensajes, salud), cambiarlo a
-  `role = 'coach' or status = 'active'`.
+- Decidido el 2026-12-12: un cliente pausado no puede escribir datos.
+  `fase13-pausado.sql` redefine `is_active()` como
+  `role = 'coach' or status = 'active'` (antes bastaba no estar `pending`).
