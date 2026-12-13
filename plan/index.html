@@ -630,13 +630,13 @@
             }
           },
           {
-            key: "kilos",
-            question: function () { return "¿Cuántos kilos quieres perder?"; },
-            placeholder: "Ej.: 10",
+            key: "objetivo",
+            question: function () { return "¿Cuál es tu objetivo?"; },
+            placeholder: "Ej.: perder grasa y verme mejor",
             autocomplete: "off",
-            inputmode: "decimal",
+            inputmode: "text",
             validate: function (v) {
-              return /\d/.test(v) ? "" : "Dime más o menos cuántos kilos, por ejemplo 10.";
+              return v.length >= 3 ? "" : "Cuéntame tu objetivo en una frase.";
             }
           },
           {
@@ -657,15 +657,15 @@
           },
           {
             key: "contacto",
-            question: function () { return "¿Por dónde te respondo? Déjame tu WhatsApp, Instagram o email"; },
-            placeholder: "WhatsApp, @instagram o email",
+            question: function () { return "Déjame tu WhatsApp o Instagram para contactar contigo."; },
+            placeholder: "WhatsApp o @instagram",
             autocomplete: "off",
             inputmode: "text",
             hint: "Solo lo uso para responderte.",
             validate: function (v) {
               var digits = v.replace(/\D/g, "");
-              var ok = v.length >= 5 && (digits.length >= 7 || v.indexOf("@") !== -1);
-              return ok ? "" : "Déjame un WhatsApp, un @ de Instagram o un email válido.";
+              var ok = digits.length >= 7 || /^@?[A-Za-z0-9._]{3,}$/.test(v);
+              return ok ? "" : "Déjame tu WhatsApp o tu @ de Instagram.";
             }
           }
         ];
@@ -828,7 +828,8 @@
           var payload = {
             nombre: answers.nombre || "",
             edad: answers.edad || "",
-            kilos: answers.kilos || "",
+            objetivo: answers.objetivo || "",
+            kilos: answers.objetivo || "",
             dias: answers.dias || "",
             salud: answers.salud || "",
             contacto: answers.contacto || "",
