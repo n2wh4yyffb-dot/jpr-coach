@@ -211,6 +211,40 @@ function checkinTitle(cid, on = today()){
   if (st.week === 0) return 'Check-in inicial';
   return `Check-in de semana ${st.week}${st.weeks && st.state !== 'done' ? ` de ${st.weeks}` : ''}`;
 }
+/* Cola de revisiones pendientes (solo coach): check-ins enviados y aún sin revisar,
+   en orden de envío, el más antiguo primero, para que Julián no busque entre clientes.
+   Marca de envío: la hora del mensaje de check-in (messages.created_at), que es la fiable;
+   si ese mensaje no existe (falló o es antiguo), la fecha de la métrica.
+   Revisada cuando Julián pulsa «Marcar revisada» (ck_reviewed {clientId: marca del
+   check-in revisado} en app_settings) o cuando ya le envió un mensaje después del
+   check-in. Un check-in nuevo posterior a la marca vuelve a entrar en la cola. */
+const ckReviewedAll = () => { try { return JSON.parse((S.settings || {}).ck_reviewed || '{}') || {}; } catch(e){ return {}; } };
+const ckMsgTitle = body => { const first = String(body || '').split('\n')[0].trim();
+  return /^Check-in( inicial| de semana \d+( de \d+)?)?$/.test(first) ? first : null; };
+function reviewQueue(clients, mets, msgs, ckMsgs, reviewed){
+  const lastMet = {}, lastCkMsg = {}, lastCoachMsg = {};
+  (mets || []).forEach(m => { if (isCheckin(m) && (!lastMet[m.client_id] || m.date > lastMet[m.client_id].date)) lastMet[m.client_id] = m; });
+  (ckMsgs || []).forEach(m => { if (m.sender_id === m.client_id && ckMsgTitle(m.body) &&
+    (!lastCkMsg[m.client_id] || m.created_at > lastCkMsg[m.client_id].created_at)) lastCkMsg[m.client_id] = m; });
+  (msgs || []).forEach(m => { if (m.sender_id !== m.client_id &&
+    (!lastCoachMsg[m.client_id] || m.created_at > lastCoachMsg[m.client_id])) lastCoachMsg[m.client_id] = m.created_at; });
+  const out = [];
+  (clients || []).forEach(c => {
+    if (c.status !== 'active') return;
+    const met = lastMet[c.id], msg = lastCkMsg[c.id];
+    if (!met && !msg) return;
+    // El mensaje manda si es del mismo check-in o posterior a la última métrica;
+    // una métrica más nueva sin mensaje usa su fecha como marca.
+    const useMsg = msg && (!met || msg.created_at.slice(0, 10) >= met.date);
+    const sentAt = useMsg ? msg.created_at : met.date + 'T00:00:00';
+    const mark = useMsg ? msg.created_at : met.date;
+    if (reviewed && reviewed[c.id] && reviewed[c.id] >= mark) return;
+    if (lastCoachMsg[c.id] && lastCoachMsg[c.id] > sentAt) return;
+    out.push({client: c, sentAt, mark, exact: !!useMsg,
+      title: useMsg ? ckMsgTitle(msg.body) : checkinTitle(c.id, met.date)});
+  });
+  return out.sort((a, b) => a.sentAt < b.sentAt ? -1 : a.sentAt > b.sentAt ? 1 : 0);
+}
 /* Aviso de renovación, solo para el coach: en los 7 días previos al fin del bloque
    (fin = start + weeks*7, el día del check-in de semana Y) o bloque ya terminado. Solo clientes
    activos con duración; pausados no avisan y nada se manda al cliente solo.
@@ -565,11 +599,13 @@ function SupabaseAPI(){
     },
     // Semáforo anti-abandono: últimos mensajes y marcas (comidas + hábitos) de todos los clientes
     async riskData(){
-      const [msgs, picks] = await Promise.all([
+      const [msgs, picks, ckMsgs] = await Promise.all([
         sb.from('messages').select('client_id,sender_id,created_at').order('created_at', {ascending:false}).limit(3000).then(ok),
         sb.from('meal_picks').select('client_id,day,picks').gte('day', isoDaysAgo(21)).then(ok),
+        // Mensajes de check-in con su hora: marca de envío para la cola de revisiones
+        sb.from('messages').select('client_id,sender_id,body,created_at').ilike('body', 'Check-in%').order('created_at', {ascending:false}).limit(1000).then(ok).catch(() => []),
       ]);
-      return {msgs, picks};
+      return {msgs, picks, ckMsgs};
     },
     // Aviso por Telegram al coach (función risk-alert; ver 2-Supabase/risk-alert.ts)
     async riskAlert(clients){ const {data, error} = await sb.functions.invoke('risk-alert', {body: {clients}}); if (error) throw error; return data; },
@@ -678,7 +714,8 @@ function DemoAPI(){
     async addManualPayment(row){ const r = {...pick(row, TABLES.payments), id: uid(), method: 'manual', status: 'paid', created_at: now()}; r.paid_at = r.paid_at || now(); db.payments.push(r); save(); return wait(r); },
     deletePayment: id => del('payments', id),
     async riskData(){ return wait({msgs: [...db.messages].sort((a,b) => b.created_at.localeCompare(a.created_at)).slice(0, 3000),
-      picks: (db.meal_picks || []).filter(x => x.day >= isoDaysAgo(21))}); },
+      picks: (db.meal_picks || []).filter(x => x.day >= isoDaysAgo(21)),
+      ckMsgs: db.messages.filter(m => /^Check-in/.test(m.body || ''))}); },
     async riskAlert(){ return wait({ok: true, demo: true}); },
     async checkout(){
       const b = db.billing.find(x => x.client_id === sess);
@@ -1587,7 +1624,7 @@ function riskOf(c, x){
     if (d >= 10 && !fresh) sig.push([40, 'red', x.lastLog ? `sin entrenar hace ${d} días` : 'nunca ha registrado un entreno']);
     else if (d >= 6) sig.push([20, 'amber', x.lastLog ? `sin entrenar hace ${d} días` : 'aún sin primer entreno']);
   }
-  if (x.unansweredH != null){
+  if (x.unansweredH != null && !x.ckPending){
     if (x.unansweredH >= 96) sig.push([40, 'red', `mensaje sin responder hace ${Math.floor(x.unansweredH / 24)} días`]);
     else if (x.unansweredH >= 48) sig.push([25, 'amber', 'mensaje sin responder hace más de 2 días']);
   }
@@ -1621,11 +1658,13 @@ VIEWS.clients = async () => {
   risk.picks.forEach(r => { if (!lastPick[r.client_id] || r.day > lastPick[r.client_id]) lastPick[r.client_id] = r.day;
     const hb = r.picks?._habits; if (!hb) return; habEver[r.client_id] = true;
     if (r.day >= isoDaysAgo(6)) hab7[r.client_id] = (hab7[r.client_id] || 0) + Object.values(hb).filter(v => v === 1).length; });
+  const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll());
+  const inQueue = {}; queue.forEach(q => { inQueue[q.client.id] = true; });
   const risks = {};
   clients.forEach(c => {
     const lm = lastMsg[c.id], unansweredH = lm && lm.sender_id === c.id ? (Date.now() - new Date(lm.created_at)) / 36e5 : null;
     const acts = [lastLog[c.id], lastCk[c.id], lastPick[c.id], lastClientMsg[c.id]?.created_at?.slice(0,10)].filter(Boolean).sort();
-    risks[c.id] = riskOf(c, {pay: payState(billOf[c.id]).k, renewal: renewalOf(c), ckDone: !!ckDone[c.id], ckOverdue: cwOf(c.id).back,
+    risks[c.id] = riskOf(c, {pay: payState(billOf[c.id]).k, renewal: renewalOf(c), ckDone: !!ckDone[c.id], ckOverdue: cwOf(c.id).back, ckPending: !!inQueue[c.id],
       lastCk: lastCk[c.id], training: trainingFor(c.id), lastLog: lastLog[c.id], unansweredH,
       habEver: !!habEver[c.id], hab7: hab7[c.id] || 0, lastAct: acts.at(-1) || null});
   });
@@ -1657,6 +1696,17 @@ VIEWS.clients = async () => {
       <div class="stat"><small>Entrenaron 7 días</small><b>${trained7}</b><i class="muted">de ${trCl.length}</i></div>
       <div class="stat"><small>Pagos fallidos</small><b class="${bills.some(b => payState(b).k === 'late') ? 'up' : ''}">${bills.filter(b => payState(b).k === 'late').length}</b></div>
     </div>
+    ${queue.length ? `<div class="sec-title">Revisiones pendientes<span class="r muted">${queue.length} · por orden de envío</span></div>
+    <div class="list">${queue.map((q, i) => `<div class="card tap item" data-act="openReview" data-id="${esc(q.client.id)}">
+      <span class="badge gold" style="flex:0 0 auto">${i + 1}º</span>
+      ${avatarHTML(q.client)}
+      <div class="grow"><b>${esc(q.client.full_name || q.client.email)}</b>
+        <div class="small muted">${esc(q.title)} · enviado ${esc(q.exact ? ago(q.sentAt) : relDate(q.mark))}</div></div>
+      <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button class="btn gold sm" data-act="openReview" data-id="${esc(q.client.id)}">Revisar</button>
+        <button class="btn light sm" data-act="ckReviewed" data-id="${esc(q.client.id)}" data-mark="${esc(q.mark)}">Marcar revisada</button></span>
+      </div>`).join('')}</div>`
+    : active ? `<div class="card small" style="margin-top:12px"><b>Sin revisiones pendientes ✓</b> <span class="muted">Cuando un cliente mande su check-in, saldrá aquí por orden de envío.</span></div>` : ''}
     ${needMsg.length ? `<div class="sec-title">Necesitan un mensaje hoy<span class="r muted">${needMsg.length}</span></div>
     <div class="list">${needMsg.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
       <span class="sema-dot ${risks[c.id].level}"></span>
@@ -5550,6 +5600,17 @@ const ACT = {
 
   // Coach
   openClient: el => go('client', {id: el.dataset.id, tab: 'summary'}),
+  openReview: el => go('client', {id: el.dataset.id, tab: 'progress', chat: 1}),
+  async ckReviewed(el, ev){
+    ev.stopPropagation();
+    el.disabled = true;
+    try {
+      await refreshSettings(); const all = ckReviewedAll();
+      all[el.dataset.id] = el.dataset.mark;
+      await api.saveSetting('ck_reviewed', JSON.stringify(all)); await refreshSettings();
+      toast('Revisión marcada como hecha'); render();
+    } catch(err){ el.disabled = false; toast(err.message || 'No se ha podido guardar'); }
+  },
   async activate(el, ev){ ev.stopPropagation(); await api.updateProfile(el.dataset.id, {status: 'active'}, true); toast('Cliente activado'); render(); },
   ctab: el => { S.p.tab = el.dataset.v; S.p.chat = 0; render(); },
   newPlan: () => go('planEdit', {clientId: S.p.id}),
