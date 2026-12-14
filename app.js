@@ -24,9 +24,15 @@ const parseDate = s => { const [y,m,d] = String(s).slice(0,10).split('-').map(Nu
 const fmtDate = (s, opts={day:'numeric', month:'short'}) => s ? parseDate(s).toLocaleDateString('es-ES', opts).replace('.', '') : '-';
 const daysAgo = s => { if (!s) return null; return Math.round((parseDate(today()) - parseDate(s)) / 864e5); };
 const relDate = s => { const d = daysAgo(s); if (d == null) return 'nunca'; if (d <= 0) return 'hoy'; if (d === 1) return 'ayer'; if (d < 7) return `hace ${d} días`; if (d < 14) return 'hace 1 semana'; if (d < 60) return `hace ${Math.floor(d/7)} semanas`; return fmtDate(s, {day:'numeric', month:'short', year:'numeric'}); };
-/* Check-in semanal: el coach elige el día (Perfil). La "semana de check-in" empieza ese día. */
+/* Check-in semanal: día por defecto en Perfil (checkin_day) y, si el coach lo fija en la Ficha,
+   día propio de cada cliente (checkin_freq[clientId].day, 0-6). La "semana de check-in" de cada
+   cliente empieza su día. OJO: el aviso push lo manda steps-reminder en Supabase; allí también
+   hay que leer el día de cada cliente o el aviso seguirá saliendo el día general. */
 const DOW = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
-const checkinDow = () => { const v = parseInt((S.settings || {}).checkin_day, 10); return v >= 0 && v <= 6 ? v : 1; };
+const checkinDow = cid => {
+  if (cid){ try { const d = parseInt(JSON.parse((S.settings || {}).checkin_freq || '{}')[cid]?.day, 10); if (d >= 0 && d <= 6) return d; } catch(e){} }
+  const v = parseInt((S.settings || {}).checkin_day, 10); return v >= 0 && v <= 6 ? v : 1;
+};
 /* Reglas según el plan (el nombre que se pone en Pagos). every: semanas entre check-ins; photos: semanas entre fotos; training: si incluye entreno.
    Para añadir un plan, añade una línea aquí y la misma en la función steps-reminder de Supabase. */
 const PLAN_RULES = [
@@ -134,18 +140,36 @@ function compCalendarHTML(c, mets, asCoach){
       <div class="small" style="margin-top:6px"><b>Alimentación.</b> ${taperFoodTxt(ph, kg)}</div></div>` : ''}
   </div>`;
 }
-/* Frecuencia: lo que el coach elija en la Ficha manda; si no eligió nada, la del plan; si tampoco, cada semana.
-   Ficha guarda {clientId: {every: 1}} o {clientId: {every: 2 o 4, from: 'AAAA-MM-DD'}}. */
+/* Frecuencia y día: lo que el coach elija en la Ficha manda; si no eligió frecuencia, la del plan;
+   si tampoco, cada semana. Ficha guarda {clientId: {every: 1}}, {clientId: {every: 2 o 4, from: 'AAAA-MM-DD'}}
+   y/o {clientId: {day: 0-6}}. Una entrada solo con day NO fuerza frecuencia manual: sigue mandando el plan. */
 const ckFreqAll = () => { try { return JSON.parse((S.settings || {}).checkin_freq || '{}') || {}; } catch(e){ return {}; } };
 const ckFreq = cid => {
   const f = ckFreqAll()[cid];
-  if (f) return +f.every > 1 && f.from ? {every: +f.every, from: f.from, manual: true} : {every: 1, manual: true};
+  if (f && f.every != null) return +f.every > 1 && f.from ? {every: +f.every, from: f.from, manual: true} : {every: 1, manual: true};
   const r = ruleOf(cid); return r?.every > 1 ? {every: r.every, from: CK_ANCHOR} : {every: 1};
 };
 const isoOf = d => new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
-function checkinWindow(cid){
-  const d = parseDate(today()), f = cid ? ckFreq(cid) : {every: 1};
-  let back = (d.getDay() - checkinDow() + 7) % 7;
+/* Fecha (AAAA-MM-DD) de la última vez que cayó el día dow, contando hoy. */
+const ckLastDow = (dow, on = today()) => { const d = parseDate(on); d.setDate(d.getDate() - ((d.getDay() - dow + 7) % 7)); return isoOf(d); };
+/* Entrada de checkin_freq que resulta de guardar la Ficha: ck = 'auto'|'1'|'2'|'4', ckDay = 'auto'|'0'..'6'.
+   Conserva lo que no se toca; si cambia el día con frecuencia cada 2/4 semanas, desplaza el from
+   hacia adelante hasta el nuevo día para que la ventana siga cayendo en ese día sin perder el ciclo. */
+function ckEntry(prev, ck, ckDay, on = today()){
+  const entry = {...(prev || {})};
+  if (ckDay == null || ckDay === 'auto') delete entry.day; else entry.day = +ckDay;
+  const eff = entry.day != null ? entry.day : checkinDow();
+  if (ck === 'auto'){ delete entry.every; delete entry.from; }
+  else if (+ck > 1){
+    if (+prev?.every === +ck && prev.from) entry.from = addIso(prev.from, (eff - parseDate(prev.from).getDay() + 7) % 7);
+    else entry.from = ckLastDow(eff, on);
+    entry.every = +ck;
+  } else { entry.every = 1; delete entry.from; }
+  return Object.keys(entry).length ? entry : null;
+}
+function checkinWindow(cid, on = today()){
+  const d = parseDate(on), f = cid ? ckFreq(cid) : {every: 1}, dow = checkinDow(cid);
+  let back = (d.getDay() - dow + 7) % 7;
   if (f.every > 1){
     const last = new Date(d); last.setDate(d.getDate() - back);
     const wk = Math.round((last - parseDate(f.from)) / 864e5 / 7);
@@ -153,7 +177,7 @@ function checkinWindow(cid){
   }
   const st = new Date(d); st.setDate(d.getDate() - back);
   const nx = new Date(st); nx.setDate(st.getDate() + 7 * f.every);
-  return {start: isoOf(st), back, dueToday: back === 0, day: DOW[checkinDow()], every: f.every, next: isoOf(nx)};
+  return {start: isoOf(st), back, dueToday: back === 0, dow, day: DOW[dow], every: f.every, next: isoOf(nx)};
 }
 const isCheckin = m => m && (m.weight_kg != null || m.waist_cm != null) && (m.sleep != null || m.energy != null);
 const checkinOf = (mets, w = checkinWindow(S.me?.id)) => [...mets].reverse().find(m => m.date >= w.start && isCheckin(m)) || null;
@@ -1665,10 +1689,10 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
   </form>
   <div class="sec-title">Check-in semanal</div>
   <form class="card stack" id="fCheckin">
-    <label class="f">Día del check-in<select class="in" name="day">${[1,2,3,4,5,6,0].map(d => `<option value="${d}" ${checkinDow() === d ? 'selected' : ''}>${cap(DOW[d])}</option>`).join('')}</select></label>
+    <label class="f">Día de revisión por defecto<select class="in" name="day">${[1,2,3,4,5,6,0].map(d => `<option value="${d}" ${checkinDow() === d ? 'selected' : ''}>${cap(DOW[d])}</option>`).join('')}</select></label>
     <div class="grid2"><label class="f">Aviso al móvil<select class="in" name="on"><option value="on" ${(S.settings || {}).checkin_reminder !== 'off' ? 'selected' : ''}>Activado</option><option value="off" ${(S.settings || {}).checkin_reminder === 'off' ? 'selected' : ''}>Desactivado</option></select></label>
       <label class="f">Hora del aviso<select class="in" name="hour">${[8,9,10,11,12,13,17,18,19,20,21].map(h => `<option value="${h}" ${String((S.settings || {}).checkin_hour || '10') === String(h) ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label></div>
-    <p class="tiny muted" style="margin:-4px 0 0">Ese día tus clientes ven en Hoy que les toca el check-in y les llega un aviso al móvil a esa hora (si han activado los avisos en su Perfil). Si 2 días después sigue pendiente, les llega un recordatorio. Quién lo hace cada 2 semanas se elige en la Ficha de cada cliente. Cuando lo envían, te llega un resumen a Mensajes.</p>
+    <p class="tiny muted" style="margin:-4px 0 0">Este es el día general. En la Ficha de cada cliente puedes fijarle otro día de revisión (martes, miércoles, jueves…) y ese manda para él. Su día, cada cliente ve en Hoy que le toca el check-in y le llega un aviso al móvil a esa hora (si ha activado los avisos en su Perfil). Si 2 días después sigue pendiente, le llega un recordatorio. Quién lo hace cada 2 semanas también se elige en su Ficha. Cuando lo envían, te llega un resumen a Mensajes.</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
   <div class="sec-title">Conectar mi salud</div>
@@ -1928,8 +1952,11 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Servicio<select class="in" name="svc">${(() => { const cur = svcAll()[c.id] || 'auto', auto = ruleOf(c.id)?.training === false ? 'solo nutrición' : 'nutrición y entrenamiento';
       return [['auto', `Según su plan (${auto})`], ['nutri', 'Solo nutrición'], ['full', 'Nutrición y entrenamiento']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
     <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in.</p>
-    <label class="f">Check-in<select class="in" name="ck_every">${(() => { const f = ckFreqAll()[c.id], cur = f ? String(+f.every > 1 ? +f.every : 1) : 'auto', r = ruleOf(c.id);
-      return [['auto', `Según su plan (${r?.every > 1 ? `cada ${r.every} semanas` : 'cada semana'}${r?.photos ? `, fotos cada ${r.photos} semanas` : ''})`], ['1', `Cada semana (los ${DOW[checkinDow()]})`], ['2', `Cada 2 semanas (los ${DOW[checkinDow()]})`], ['4', `Cada 4 semanas (los ${DOW[checkinDow()]})`]].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    <label class="f">Check-in<select class="in" name="ck_every">${(() => { const f = ckFreqAll()[c.id], cur = f?.every != null ? String(+f.every > 1 ? +f.every : 1) : 'auto', r = ruleOf(c.id), dn = DOW[checkinDow(c.id)];
+      return [['auto', `Según su plan (${r?.every > 1 ? `cada ${r.every} semanas` : 'cada semana'}${r?.photos ? `, fotos cada ${r.photos} semanas` : ''})`], ['1', `Cada semana (los ${dn})`], ['2', `Cada 2 semanas (los ${dn})`], ['4', `Cada 4 semanas (los ${dn})`]].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    <label class="f">Día de revisión<select class="in" name="ck_day">${(() => { const f = ckFreqAll()[c.id], cur = f?.day != null ? String(f.day) : 'auto';
+      return [['auto', `El general (los ${DOW[checkinDow()]})`], ...[1,2,3,4,5,6,0].map(d => [String(d), cap(DOW[d])])].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    <p class="tiny muted" style="margin:-4px 0 0">Ese día, al abrir la app, verá en Hoy que le toca hacer el check-in. Si lo dejas en «El general», usa el día de tu Perfil.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${(() => { const cp = compAll()[c.id] || {}; return `<div class="grid2"><label class="f">Próxima competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
@@ -1947,7 +1974,7 @@ VIEWS.client.mount = () => {
   if (f) f.onsubmit = async e => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
-    const ck = fd.ck_every, svc = fd.svc; delete fd.ck_every; delete fd.svc;
+    const ck = fd.ck_every, ckDay = fd.ck_day, svc = fd.svc; delete fd.ck_every; delete fd.ck_day; delete fd.svc;
     const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
     const comp = {name: (fd.comp_name || '').trim(), date: fd.comp_date || '', taper: +fd.comp_taper || 10}; delete fd.comp_name; delete fd.comp_date; delete fd.comp_taper;
     try {
@@ -1957,10 +1984,11 @@ VIEWS.client.mount = () => {
         if (svc === 'auto') delete sa[S.p.id]; else sa[S.p.id] = svc;
         await api.saveSetting('client_service', JSON.stringify(sa)); await refreshSettings();
       }
-      const f0 = ckFreqAll()[S.p.id], cur = f0 ? String(+f0.every > 1 ? +f0.every : 1) : 'auto';
-      if (ck !== cur){
-        await refreshSettings(); const all = ckFreqAll();
-        if (ck === 'auto') delete all[S.p.id]; else if (ck === '2' || ck === '4') all[S.p.id] = {every: +ck, from: checkinWindow().start}; else all[S.p.id] = {every: 1};
+      const f0 = ckFreqAll()[S.p.id], cur = f0?.every != null ? String(+f0.every > 1 ? +f0.every : 1) : 'auto',
+        curDay = f0?.day != null ? String(f0.day) : 'auto';
+      if (ck !== cur || ckDay !== curDay){
+        await refreshSettings(); const all = ckFreqAll(), entry = ckEntry(all[S.p.id], ck, ckDay);
+        if (entry) all[S.p.id] = entry; else delete all[S.p.id];
         await api.saveSetting('checkin_freq', JSON.stringify(all)); await refreshSettings();
       }
       if (JSON.stringify(rsNew) !== JSON.stringify(restrAll()[S.p.id] || {})){
