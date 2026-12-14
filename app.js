@@ -4351,11 +4351,128 @@ function chatInner(msgs){
   const inner = msgs.map(m => { const d = m.created_at ? localDay(m.created_at) : ''; const sep = d && d !== last ? daySep(d) : ''; if (d) last = d; return sep + bubble(m); }).join('');
   return {inner, last};
 }
+/* ---------- Volcar datos en progreso (coach): pega el mensaje de seguimiento semanal
+   y se guarda en body_metrics semana a semana. Formato de Julián: cabecera con la fecha
+   de la última semana y bloques por métrica (Peso / P Cintura / P Cadera / %Grasa /
+   Grasa visceral) con «inicial» y «Nª semana valor» (el segundo número es la diferencia).
+   Línea con ❌ = esa semana no le enviaron revisión; si lleva número, el dato se guarda igual
+   (decisión de Julián 2026-12-14). Sin número = sin dato. ---------- */
+const DUMP_FIELDS = [['weight_kg', 'Peso', 'kg'], ['waist_cm', 'Cintura', 'cm'], ['hip_cm', 'Cadera', 'cm'], ['body_fat', '% grasa', '%'], ['visceral_fat', 'Visceral', '']];
+function parseSeguimiento(text, fechaManual){
+  const MESES = {enero:0, febrero:1, marzo:2, abril:3, mayo:4, junio:5, julio:6, agosto:7, septiembre:8, setiembre:8, octubre:9, noviembre:10, diciembre:11};
+  const iso = (y, m, d) => { const x = new Date(Date.UTC(y, m, d)); return x.getUTCFullYear() === y && x.getUTCMonth() === m && x.getUTCDate() === d ? x.toISOString().slice(0, 10) : null; };
+  let fecha = null;
+  const mFecha = String(text || '').match(/(\d{1,2})\s+(?:de\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)\s+(?:de\s+)?(\d{4})/i)
+    || String(text || '').match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b/);
+  if (mFecha) fecha = MESES[mFecha[2].toLowerCase()] != null ? iso(+mFecha[3], MESES[mFecha[2].toLowerCase()], +mFecha[1])
+    : iso(+mFecha[3] < 100 ? 2000 + +mFecha[3] : +mFecha[3], +mFecha[2] - 1, +mFecha[1]);
+  if (!fecha && /^\d{4}-\d{2}-\d{2}$/.test(fechaManual || '')) fecha = fechaManual;
+  const RANGO = {weight_kg:[30, 300], waist_cm:[40, 250], hip_cm:[40, 250], body_fat:[2, 70], visceral_fat:[1, 60]};
+  const METRICA = [
+    [/grasa\s+visceral|visceral/i, 'visceral_fat'],
+    [/cintura/i, 'waist_cm'],
+    [/cadera/i, 'hip_cm'],
+    [/peso/i, 'weight_kg'],
+    [/grasa/i, 'body_fat'],
+  ];
+  const porSemana = {}, avisos = [], sinDato = [], conCruz = [];
+  let metrica = null, ultima = 0;
+  const numDe = s => { const m = String(s).match(/\d+(?:[.,]\d+)?/); return m ? parseFloat(m[0].replace(',', '.')) : null; };
+  const guarda = (semana, campo, valor, linea) => {
+    const [lo, hi] = RANGO[campo];
+    if (valor == null || valor < lo || valor > hi){ avisos.push(`Valor raro, no lo guardo: «${linea.trim()}»`); return; }
+    porSemana[semana] = porSemana[semana] || {};
+    if (porSemana[semana][campo] != null) avisos.push(`Repetido, me quedo con el último: «${linea.trim()}»`);
+    porSemana[semana][campo] = valor;
+  };
+  for (const linea of String(text || '').split(/\r?\n/)){
+    const l = linea.trim(); if (!l) continue;
+    // Cabecera de bloque (puede traer el «inicial» en la misma línea)
+    const cab = METRICA.find(([re]) => re.test(l) && !/semana/i.test(l.replace(/inicial/i, '')));
+    if (cab && (/inicial/i.test(l) || l.replace(/[%:]/g, '').split(/\s+/).length <= 3)){
+      metrica = cab[1];
+      if (/inicial/i.test(l)){ const v = numDe(l.slice(l.toLowerCase().indexOf('inicial') + 7)); if (v != null) guarda(0, metrica, v, l); else avisos.push(`Sin valor inicial: «${l}»`); }
+      continue;
+    }
+    if (/inicial/i.test(l) && metrica){ const v = numDe(l.slice(l.toLowerCase().indexOf('inicial') + 7)); if (v != null) guarda(0, metrica, v, l); else avisos.push(`Sin valor inicial: «${l}»`); continue; }
+    const sem = l.match(/^(\d{1,2})\s*[ªº°]?\s*semana\b(.*)$/i) || l.match(/^semana\s*(\d{1,2})\b[ªº°]?\s*:?(.*)$/i);
+    if (sem){
+      const n = +sem[1], resto = sem[2] || '';
+      if (n > ultima) ultima = n;
+      if (/^\s*:/.test(resto) && /\d{1,2}\s+(?:de\s+)?(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/i.test(resto)) continue; // cabecera con la fecha
+      if (!metrica){ avisos.push(`Semana sin bloque de métrica antes: «${l}»`); continue; }
+      const mNum = resto.match(/\d+(?:[.,]\d+)?/);
+      if (!mNum){ sinDato.push({semana: n, campo: metrica}); continue; } // sin número = sin dato (p. ej. «8ª semana ❌»)
+      if (resto.includes('❌')) conCruz.push({semana: n, campo: metrica}); // sin revisión, pero el dato se guarda igual
+      guarda(n, metrica, parseFloat(mNum[0].replace(',', '.')), l);
+      continue;
+    }
+    if (/semana/i.test(l) && !/^\d{1,2}\s*[ªº°]?\s*semana\s*:/i.test(l)) avisos.push(`No he entendido esta línea: «${l}»`);
+  }
+  const fechaDe = n => { if (!fecha || !ultima) return null; const d = new Date(fecha + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - (ultima - n) * 7); return d.toISOString().slice(0, 10); };
+  const rows = Object.keys(porSemana).map(Number).sort((a, b) => a - b)
+    .filter(n => Object.keys(porSemana[n]).length)
+    .map(n => ({semana: n, date: fechaDe(n), ...porSemana[n]}));
+  return {fecha, ultima, rows, avisos, sinDato, conCruz};
+}
+function dumpProgressModal(cid){
+  modal(`<h2>Volcar datos en progreso</h2>
+    <p class="small muted" style="margin:4px 0 8px">Pega tu mensaje de seguimiento semanal tal cual lo envías. Leo peso, cintura, cadera, % de grasa y grasa visceral, semana a semana, y te enseño lo entendido antes de guardar. No se envía nada al cliente.</p>
+    <textarea class="in" id="dumpTxt" rows="10" placeholder="Pega aquí tu mensaje de seguimiento"></textarea>
+    <label class="f" style="margin-top:8px">Fecha de la última semana (solo si no viene en el mensaje)<input class="in" type="date" id="dumpFecha"></label>
+    <div id="dumpPrev"></div>
+    <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="leer">Leer datos</button></div>`, (md, close) => {
+    md.querySelector('[data-x=no]').onclick = close;
+    const prev = md.querySelector('#dumpPrev'), leer = md.querySelector('[data-x=leer]');
+    leer.onclick = async () => {
+      const txt = md.querySelector('#dumpTxt').value;
+      if (!txt.trim()) return toast('Pega primero el mensaje de seguimiento');
+      const r = parseSeguimiento(txt, md.querySelector('#dumpFecha').value);
+      if (!r.rows.length){ prev.innerHTML = `<p class="small" style="margin-top:10px">No he encontrado datos con ese formato. Revisa que vengan los bloques (Peso, Cintura…) y las líneas «1ª semana …».</p>`; return; }
+      if (!r.fecha){ prev.innerHTML = `<p class="small" style="margin-top:10px"><b>Falta la fecha de la última semana.</b> Ponla arriba y pulsa «Leer datos» otra vez: las demás semanas se calculan de 7 en 7 días hacia atrás.</p>`; md.querySelector('#dumpFecha').focus(); return; }
+      leer.disabled = true; leer.textContent = 'Leyendo…';
+      const mets = await api.metrics(cid).catch(() => []);
+      leer.disabled = false; leer.textContent = 'Leer datos';
+      const existe = new Map(mets.map(m => [m.date, m]));
+      const cel = v => v == null ? '<span class="muted">—</span>' : fmtNum(v);
+      const sin = r.sinDato.map(s => `${DUMP_FIELDS.find(f => f[0] === s.campo)[1].toLowerCase()} semana ${s.semana}`);
+      const cruz = (r.conCruz || []).map(s => `${DUMP_FIELDS.find(f => f[0] === s.campo)[1].toLowerCase()} semana ${s.semana}`);
+      prev.innerHTML = `
+        <p class="small" style="margin:12px 0 6px"><b>${r.rows.length} ${r.rows.length === 1 ? 'semana' : 'semanas'}</b> · última semana (${r.ultima}) el ${esc(fmtDate(r.fecha, {day:'numeric', month:'long', year:'numeric'}))}. Revisa y guarda:</p>
+        <div class="tbl-wrap"><table class="tbl bodyt"><thead><tr><th>Semana</th><th>Fecha</th>${DUMP_FIELDS.map(f => `<th>${f[1]}</th>`).join('')}<th></th></tr></thead>
+        <tbody>${r.rows.map(x => `<tr><td>${x.semana === 0 ? 'Inicial' : x.semana + 'ª'}</td><td>${esc(fmtDate(x.date))}</td>${DUMP_FIELDS.map(f => `<td>${cel(x[f[0]])}</td>`).join('')}<td class="tiny muted">${existe.has(x.date) ? 'ya existe, se completa' : 'nueva'}</td></tr>`).join('')}</tbody></table></div>
+        ${cruz.length ? `<p class="tiny muted" style="margin:8px 0 0">Con ❌ (sin revisión esa semana), el dato se guarda igual: ${esc(cruz.join(' · '))}.</p>` : ''}
+        ${sin.length ? `<p class="tiny muted" style="margin:8px 0 0">Sin dato: ${esc(sin.join(' · '))}.</p>` : ''}
+        ${r.avisos.length ? `<p class="tiny" style="margin:8px 0 0">⚠️ ${r.avisos.map(esc).join('<br>⚠️ ')}</p>` : ''}
+        <button class="btn gold block" data-x="guardar" style="margin-top:12px">Guardar en progreso</button>`;
+      const guardar = prev.querySelector('[data-x=guardar]');
+      guardar.onclick = async () => {
+        guardar.disabled = true; guardar.textContent = 'Guardando…';
+        let ok = 0;
+        try {
+          for (const x of r.rows){
+            const campos = {}; DUMP_FIELDS.forEach(([k]) => { if (x[k] != null) campos[k] = x[k]; });
+            const old = existe.get(x.date);
+            const row = old ? {...old, ...campos} : {id: uid(), client_id: cid, date: x.date, ...campos,
+              ...(x.semana === 0 ? {notes: 'Medidas de inicio (volcado del seguimiento)'} : {})};
+            delete row._pending;
+            await api.saveMetric(row); ok++;
+          }
+          close(); toast(`${ok} ${ok === 1 ? 'semana guardada' : 'semanas guardadas'} en progreso`); render();
+        } catch(e){
+          guardar.disabled = false; guardar.textContent = 'Guardar en progreso';
+          toast(`Guardadas ${ok} de ${r.rows.length}. Error: ${e.message || 'sin conexión'}`, 6000);
+        }
+      };
+    };
+  });
+}
 function chatHTML(msgs, cid){
   const {inner, last} = chatInner(msgs);
   const who = S.me.role === 'coach' ? 'tu cliente' : (firstName(CFG.COACH_NAME) || 'tu coach');
   const older = cid && msgs.length >= 500 && msgs[0]?.created_at ? `<div class="center" style="margin:4px 0 10px"><button class="btn sm light" data-act="chatOlder" data-id="${esc(cid)}" data-before="${esc(msgs[0].created_at)}">Ver mensajes anteriores</button></div>` : '';
-  return `<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
+  const volcar = S.me.role === 'coach' && cid && cid !== S.me.id ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn light sm" data-act="dumpProgress" data-id="${esc(cid)}">${icon('chart')} Volcar datos en progreso</button></div>` : '';
+  return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
     <form class="composer" id="fChat"><label class="btn light att" aria-label="Enviar una foto">${icon('camera')}<input type="file" accept="image/*" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
@@ -5713,6 +5830,7 @@ const ACT = {
   photoNew: () => photoModal(curCid()),
   biaNew: () => biaModal(curCid()),
   imgView(el){ const u = el.getAttribute('src'); if (!u) return; modal(`<img src="${esc(u)}" alt="Foto" style="width:100%;border-radius:10px;display:block"><div class="grid2" style="margin-top:12px"><a class="btn light" href="${esc(u)}" target="_blank" rel="noopener">Abrir original</a><button class="btn gold" data-x="no">Cerrar</button></div>`, (m, close) => { m.querySelector('[data-x=no]').onclick = close; }); },
+  dumpProgress: el => dumpProgressModal(el.dataset.id),
   async biaFromMsg(el){
     const m = S.msgById[el.dataset.id]; if (!m || !m.image_path) return;
     const url = CHATIMG[m.image_path] || (await api.fileUrls([m.image_path]).catch(() => ({})))[m.image_path];
