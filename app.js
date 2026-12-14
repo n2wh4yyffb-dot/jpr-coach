@@ -335,11 +335,13 @@ function toast(msg, ms = 2400){
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
-function modal(html, onMount){
-  const m = document.createElement('div'); m.className = 'modal';
+function modal(html, onMount, opts = {}){
+  const m = document.createElement('div'); m.className = 'modal' + (opts.cls ? ' ' + opts.cls : '');
   m.innerHTML = `<div class="sheet">${html}</div>`;
   document.body.appendChild(m);
-  const close = () => m.remove();
+  const close = () => { document.removeEventListener('keydown', onKey); m.remove(); };
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  if (opts.esc) document.addEventListener('keydown', onKey);
   m.addEventListener('click', e => { if (e.target === m) close(); });
   onMount && onMount(m, close);
   return close;
@@ -4954,7 +4956,8 @@ const biaSummary = vals => BIA_ALL.filter(([k]) => vals[k] != null).map(([k, l, 
 /* Coach: añadir una captura de bioimpedancia al registro del cliente */
 function biaModal(cid, preBlob = null, preDate = null){
   let blob = null, vals = {};
-  modal(`<h2>Captura de bioimpedancia</h2><p class="small muted">Sube la captura de la app de la báscula. Leo los datos y los añado a las medidas de ese día.</p>
+  // Panel lateral izquierdo en ordenador: el chat (a la derecha) y la captura del cliente quedan visibles mientras se escribe
+  modal(`<div class="row between" style="align-items:flex-start"><h2 style="margin:0">Captura de bioimpedancia</h2><button class="mini" data-x="x" aria-label="Cerrar">${icon('x')}</button></div><p class="small muted">Sube la captura de la app de la báscula. Leo los datos y los añado a las medidas de ese día.</p>
     <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="biaDate" value="${preDate || today()}"></label>
     <label class="upl" style="display:block${preBlob ? ';pointer-events:none' : ''}"><input type="file" accept="image/*" id="biaFile" hidden><span class="upl-box" data-prev="bia" style="aspect-ratio:auto;min-height:120px">${icon('camera')}<b>Elegir captura</b><small>Toca aquí</small></span></label>
     <div id="biaVals" class="stack" style="margin-top:12px"></div>
@@ -4969,6 +4972,7 @@ function biaModal(cid, preBlob = null, preDate = null){
       draw();
     };
     m.querySelector('[data-x=no]').onclick = close;
+    m.querySelector('[data-x=x]').onclick = close;
     if (preBlob){ const pb = m.querySelector('[data-prev=bia]'); pb.style.backgroundImage = `url("${URL.createObjectURL(preBlob)}")`; pb.classList.add('has');
       box.innerHTML = '<div class="small muted">Leyendo la captura… (la primera vez tarda unos segundos)</div>';
       biaFromImage(preBlob).then(v => { vals = v; }).catch(err => { vals = {}; toast(err.message || 'No he podido leer la captura', 5000); }).then(draw); }
@@ -4983,7 +4987,7 @@ function biaModal(cid, preBlob = null, preDate = null){
         close(); toast(same ? 'Datos añadidos a las medidas de ese día' : 'Medidas guardadas'); render();
       } catch(err){ ok.disabled = false; ok.textContent = 'Guardar'; toast(isNetErr(err) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido guardar: ${err.message || 'error'}`, 6000); }
     };
-  });
+  }, {cls: 'side', esc: true});
 }
 /* ---------- Foto de perfil ---------- */
 const AV = {};                                   // ruta -> {u: enlace firmado, exp}

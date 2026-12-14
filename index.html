@@ -276,6 +276,11 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 .modal{position:fixed;inset:0;background:rgba(20,26,33,.6);z-index:50;display:flex;align-items:flex-end;justify-content:center}
 .sheet{background:#fff;width:100%;max-width:520px;border-radius:10px 10px 0 0;padding:22px 18px calc(var(--safe-b) + 18px);max-height:90vh;overflow:auto;border-top:4px solid var(--gold)}
 @media (min-width:700px){ .modal{align-items:center} .sheet{border-radius:var(--r)} }
+/* Pasar a medidas: panel lateral izquierdo en ordenador, sin overlay, para ver el chat y la captura del cliente a la derecha */
+@media (min-width:900px){
+  .modal.side{background:transparent;justify-content:flex-start;align-items:stretch;pointer-events:none}
+  .modal.side .sheet{pointer-events:auto;width:min(480px,46vw);max-width:none;max-height:none;height:100dvh;border-radius:0;border-top:0;border-right:3px solid var(--gold);box-shadow:8px 0 24px rgba(27,35,44,.18);overflow-y:auto;padding-top:calc(var(--safe-t) + 22px)}
+}
 .spinner{width:28px;height:28px;border:3px solid var(--rule);border-top-color:var(--gold);border-radius:50%;animation:spin .8s linear infinite;margin:40px auto}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){ .spinner{animation-duration:2s} .toast{transition:none} }
