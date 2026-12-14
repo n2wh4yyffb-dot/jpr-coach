@@ -181,6 +181,38 @@ function checkinWindow(cid, on = today()){
 }
 const isCheckin = m => m && (m.weight_kg != null || m.waist_cm != null) && (m.sleep != null || m.energy != null);
 const checkinOf = (mets, w = checkinWindow(S.me?.id)) => [...mets].reverse().find(m => m.date >= w.start && isCheckin(m)) || null;
+/* Bloque del cliente: el coach pone en la Ficha la fecha de inicio y la duración
+   (client_start {clientId: {start: 'AAAA-MM-DD', weeks: 4 | 12 | 24 | 0}}; 0 = sin duración).
+   Semana actual: días desde el inicio ÷ 7 (hacia abajo) + 1; el día de inicio ya es semana 1
+   (días 0-6 semana 1, 7-13 semana 2…). Sin fecha no se inventa nada. */
+const blockAll = () => { try { return JSON.parse((S.settings || {}).client_start || '{}') || {}; } catch(e){ return {}; } };
+const blockOf = cid => { const b = blockAll()[cid];
+  if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(b.start || '')) return null;
+  return {start: b.start, weeks: [4, 12, 24].includes(+b.weeks) ? +b.weeks : 0}; };
+function blockState(cid, on = today()){
+  const b = blockOf(cid); if (!b) return null;
+  const days = Math.round((parseDate(on) - parseDate(b.start)) / 864e5);
+  if (days < 0) return {...b, days, week: 0, state: 'future', end: null, pct: 0};
+  const week = Math.floor(days / 7) + 1, done = !!b.weeks && week > b.weeks;
+  return {...b, days, week, state: done ? 'done' : 'active',
+    end: b.weeks ? addIso(b.start, b.weeks * 7 - 1) : null,
+    pct: b.weeks ? Math.min(100, Math.round(week / b.weeks * 100)) : null};
+}
+function blockHTML(c, asCoach){
+  const st = blockState(c.id), fD = s => fmtDate(s, {day:'numeric', month:'short', year:'numeric'});
+  if (!st) return asCoach ? `<div class="card row between" style="gap:10px;margin-bottom:12px"><div class="grow"><b>Semana del bloque</b>
+      <div class="small muted">Pon la fecha de inicio en su Ficha y aquí veréis en qué semana estáis.</div></div>
+      <button class="btn light sm" data-act="ctab" data-v="info">Poner fecha</button></div>` : '';
+  const title = st.state === 'future' ? `Empieza el ${fD(st.start)}`
+    : st.state === 'done' ? `Semana ${st.week} · bloque de ${st.weeks} semanas completado`
+    : `Semana ${st.week}${st.weeks ? ` de ${st.weeks}` : ''}`;
+  const sub = st.state === 'future' ? (st.weeks ? `Bloque de ${st.weeks} semanas` : 'Sin duración de bloque')
+    : `Inicio: ${fD(st.start)}${st.end ? ` · ${st.state === 'done' ? 'terminó' : 'fin previsto'}: ${fD(st.end)}` : ''}`;
+  return `<div class="card" style="margin-bottom:12px"><div class="row between" style="gap:10px">
+      <b>${esc(title)}</b>${st.weeks && st.state !== 'future' ? `<span class="small muted">${st.pct} %</span>` : ''}</div>
+    ${st.weeks ? `<div class="bar"><i style="width:${st.pct}%"></i></div>` : ''}
+    <div class="small muted">${esc(sub)}</div></div>`;
+}
 const initials = n => (n || '?').trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase() || '?';
 const firstName = n => (n || '').trim().split(/\s+/)[0] || '';
 const getPath = (o, p) => p.split('.').reduce((a,k) => a?.[k], o);
@@ -1527,12 +1559,13 @@ VIEWS.clients = async () => {
   const trained7 = trCl.filter(c => lastLog[c.id] && daysAgo(lastLog[c.id]) <= 7).length;
   const row = c => {
     const tr = trainingFor(c.id), d = lastLog[c.id], since = d || (c.created_at || '').slice(0,10), late = tr && c.status === 'active' && !!since && daysAgo(since) > 7;
+    const bs = c.status === 'active' ? blockState(c.id) : null;
     const ps = payState(billOf[c.id]);
     return `<div class="card tap item ${c.status === 'pending' ? 'pend' : (late || ps.k === 'late') ? 'late' : ''}" data-act="openClient" data-id="${esc(c.id)}">
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -1804,7 +1837,8 @@ VIEWS.client = async () => {
     body = tab === 'train' ? plansListHTML(c, plans, 'plan') + docsHTML(docs, urls, 'entreno', true) + docsHTML(docs, urls, 'tapering', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true) + docsHTML(docs, urls, 'tapering', true);
   }
   if (tab === 'progress'){
-    const photos = await soft(api.photos(c.id), 'fotos', []); const urls = await soft(api.fileUrls(photos.map(p => p.path)), 'fotos', {});
+    const photos = await soft(api.photos(c.id), 'fotos', []);
+    const urls = await soft(api.fileUrls(photos.map(p => p.path)), 'fotos', {});
     S.cache.photos = photos; S.cache.urls = urls;
     body = lastCheckinHTML(c, mets) + progressHTML(c, logs, mets, true, photos, urls) + ckChatShellHTML(c);
   }
@@ -1957,6 +1991,10 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Día de revisión<select class="in" name="ck_day">${(() => { const f = ckFreqAll()[c.id], cur = f?.day != null ? String(f.day) : 'auto';
       return [['auto', `El general (los ${DOW[checkinDow()]})`], ...[1,2,3,4,5,6,0].map(d => [String(d), cap(DOW[d])])].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
     <p class="tiny muted" style="margin:-4px 0 0">Ese día, al abrir la app, verá en Hoy que le toca hacer el check-in. Si lo dejas en «El general», usa el día de tu Perfil.</p>
+    <div class="grid2"><label class="f">Inicio del bloque<input class="in" name="block_start" type="date" value="${esc(blockOf(c.id)?.start || '')}"></label>
+    <label class="f">Duración del bloque<select class="in" name="block_weeks">${(() => { const cur = blockOf(c.id)?.weeks || 0;
+      return [[0, 'Sin bloque'], [4, '4 semanas (1 mes)'], [12, '12 semanas (3 meses)'], [24, '24 semanas (6 meses)']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join(''); })()}</select></label></div>
+    <p class="tiny muted" style="margin:-4px 0 0">Con la fecha de inicio, en Progreso se ve la semana en la que estáis (semana 1 los 7 primeros días). Borra la fecha para quitarlo.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${(() => { const cp = compAll()[c.id] || {}; return `<div class="grid2"><label class="f">Próxima competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
@@ -1975,6 +2013,8 @@ VIEWS.client.mount = () => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
     const ck = fd.ck_every, ckDay = fd.ck_day, svc = fd.svc; delete fd.ck_every; delete fd.ck_day; delete fd.svc;
+    const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
+    delete fd.block_start; delete fd.block_weeks;
     const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
     const comp = {name: (fd.comp_name || '').trim(), date: fd.comp_date || '', taper: +fd.comp_taper || 10}; delete fd.comp_name; delete fd.comp_date; delete fd.comp_taper;
     try {
@@ -1995,6 +2035,11 @@ VIEWS.client.mount = () => {
         await refreshSettings(); const all = restrAll();
         if (Object.keys(rsNew).length) all[S.p.id] = rsNew; else delete all[S.p.id];
         await api.saveSetting('diet_restrict', JSON.stringify(all)); await refreshSettings();
+      }
+      if (JSON.stringify(block) !== JSON.stringify(blockOf(S.p.id))){
+        await refreshSettings(); const all = blockAll();
+        if (block) all[S.p.id] = block; else delete all[S.p.id];
+        await api.saveSetting('client_start', JSON.stringify(all)); await refreshSettings();
       }
       const c0 = compAll()[S.p.id];
       if (JSON.stringify(comp.date ? comp : null) !== JSON.stringify(c0 ? {name: c0.name || '', date: c0.date || '', taper: +c0.taper || 10} : null)){
@@ -4066,7 +4111,7 @@ function nutritionViewHTML(nut, canPick = false){
 /* ---------- Progreso (cliente y coach) ---------- */
 VIEWS.progress = async () => {
   const miss = [];
-  const [{logs, mets, miss: m0}, photos, h] = await Promise.all([myData(), softLoad(api.photos(S.me.id), 'tus fotos de progreso', [], miss), healthData(S.me.id).catch(() => ({}))]);
+  const [{logs, mets, miss: m0}, photos, h] = await Promise.all([myData(), softLoad(api.photos(S.me.id), 'tus fotos de progreso', [], miss), healthData(S.me.id).catch(() => ({})), refreshSettings()]);
   miss.push(...(m0 || []));
   const urls = await softLoad(api.fileUrls(photos.map(p => p.path)), 'tus fotos de progreso', {}, miss);
   S.cache.photos = photos; S.cache.urls = urls;
@@ -4085,6 +4130,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
   const MD = MET.find(m => m[0] === metric) || MET[0];
   const mPts = mets.filter(m => m[metric] != null).map(m => ({x: m.date, y: num(m[metric])}));
   return `
+    ${blockHTML(c, asCoach)}
     ${asCoach ? '' : `<button class="btn gold block" data-act="metricNew">${icon('scale')} Registrar medidas de hoy</button>`}
     ${compCalendarHTML(c, mets, asCoach)}
     <div class="sec-title">Medidas</div>
