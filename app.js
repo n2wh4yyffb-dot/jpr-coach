@@ -3478,6 +3478,10 @@ function habAuto(logs, hd, goal){
     sleep: hd?.sleep_h != null && hd.sleep_h >= 7,
   };
 }
+// Hábitos plegados en Hoy (petición de Julián 2026-12-14): cerrados al entrar en la app
+// para que check-in y entreno se vean primero. El estado vive en memoria de sesión:
+// al marcar un hábito la tarjeta se re-renderiza y debe seguir abierta.
+let habOpen = false;
 function habitsCardHTML(hist, auto){
   const t = today(), mine = {...(hist[t] || {})};
   // Lo automático cuenta como hecho salvo que el cliente lo haya desmarcado a mano (0)
@@ -3496,10 +3500,17 @@ function habitsCardHTML(hist, auto){
         <span class="tiny muted" style="display:block;margin-top:3px">${n} de 7${n >= HAB_GOAL ? ' · meta ✓' : ''}</span></span>
     </button>`;
   };
-  return `<div class="sec-title">Hábitos de hoy<span class="r muted">${doneToday} de ${HABITS.length}</span></div>
-  <div class="card" id="habCard" style="padding-top:4px;padding-bottom:4px">
+  return `<div id="habCard" style="margin-top:26px">
+  <button class="card tap item hab-head" data-act="habOpen" aria-expanded="${habOpen}" aria-controls="habBody">
+    <span class="mini ic-health">${icon('check')}</span>
+    <span class="grow"><b>Hábitos de hoy · ${doneToday} de ${HABITS.length}</b>
+      <span class="small muted" style="display:block">${doneToday === HABITS.length ? 'Todos marcados, buen trabajo' : 'Entreno o paseo, pasos, proteína y dormir'}</span></span>
+    <span class="hab-chev ${habOpen ? 'open' : ''}" aria-hidden="true">›</span>
+  </button>
+  ${habOpen ? `<div class="card" id="habBody" style="padding-top:4px;padding-bottom:4px;margin-top:10px">
     ${HABITS.map(row).join('')}
     <p class="tiny muted" style="margin:8px 2px 6px">Toca para marcar. La meta es ${HAB_GOAL} de cada 7 días: un día malo no rompe nada, mañana se sigue.</p>
+  </div>` : ''}
   </div>`;
 }
 
@@ -3650,18 +3661,19 @@ VIEWS.today = async () => {
     <div style="margin-bottom:10px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>
     ${missHTML(miss)}${payBanner(bill)}
+    <div class="sec-title" style="margin-top:10px">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
+    ${tr ? `<div class="sec-title">Entreno de hoy</div>${sessResumeHTML(S.me.id)}${trainCard}` : ''}
+    ${tr && plan ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
     ${obD ? onboardingHTML(S.me, obD, false) : ''}
     ${taperCardHTML(taperPhase(S.me.id), cur ? num(cur.weight_kg) : null)}
+    ${habitsCardHTML(habHist, habA)}
+    <div class="sec-title">Tu salud</div>${steps}
+    <div class="sec-title">Tu progreso</div>
     <div class="stats" ${tr ? '' : 'style="grid-template-columns:1fr 1fr"'}>
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(num(cur.weight_kg)) : '-'}</b>${cur ? '<i>kg</i>' : ''}</div>
       <div class="stat"><small>Desde el inicio</small><b class="${diff ? (diff > 0 ? 'up' : 'down') : ''}" style="font-size:30px">${diff == null ? '-' : diff === 0 ? '±0' : sign(diff)}</b>${diff == null ? '' : '<i>kg</i>'}</div>
       ${tr ? `<div class="stat"><small>Entrenos esta semana</small><b>${n7}</b></div>` : ''}
     </div>
-    ${habitsCardHTML(habHist, habA)}
-    <div class="sec-title">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
-    ${tr ? `<div class="sec-title">Entreno de hoy</div>${tr ? sessResumeHTML(S.me.id) : ''}${trainCard}` : ''}
-    ${tr && plan ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
-    <div class="sec-title">Tu salud</div>${steps}
   `, {tabs: clientTabs('today'), sub: CFG.BRAND});
 };
 
@@ -5481,7 +5493,17 @@ const ACT = {
   },
   metricNew: () => go('metricNew'),
   checkinNew: () => go('checkin'),
-  obHabits(){ document.getElementById('habCard')?.scrollIntoView({behavior:'smooth', block:'center'}); },
+  habOpen(){
+    habOpen = !habOpen;
+    const card = $('#habCard');
+    if (card && S.cache.hab) card.outerHTML = habitsCardHTML(S.cache.hab.hist, S.cache.hab.auto);
+  },
+  obHabits(){
+    habOpen = true;
+    const card = $('#habCard');
+    if (card && S.cache.hab) card.outerHTML = habitsCardHTML(S.cache.hab.hist, S.cache.hab.auto);
+    document.getElementById('habCard')?.scrollIntoView({behavior:'smooth', block:'center'});
+  },
   replyCheckin(){
     S.chatPrefill = `Hola ${firstName(S.cache.client?.full_name) || ''}, he revisado tu check-in.\n\nLo que veo: \n\nAjuste para estas semanas: \n\n`.replace('Hola ,', 'Hola,');
     S.p = {...S.p, tab: 'progress', chat: 1}; render();
