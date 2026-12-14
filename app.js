@@ -3895,7 +3895,8 @@ VIEWS.checkin = async () => {
       <div class="grid2">${f('weight_kg', 'Peso', 'kg', prev ? fmtNum(num(prev.weight_kg)) : '')}${f('waist_cm', 'Cintura', 'cm', prev?.waist_cm != null ? fmtNum(num(prev.waist_cm)) : '')}</div>
       ${f('hip_cm', 'Cadera', 'cm', prev?.hip_cm != null ? fmtNum(num(prev.hip_cm)) : '')}
       ${prev ? `<p class="tiny muted" style="margin:-4px 0 0">En gris, lo que apuntaste la última vez (${esc(relDate(prev.date))}).</p>` : ''}
-      <p class="tiny muted" style="margin:0">¿Tu báscula tiene app? Envía la captura con todos los datos por el chat y ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} la pasa a tus medidas.</p>
+      <label class="upl bia-up"><input type="file" accept="image/*" data-bia hidden><span class="upl-box ${S.ckBia ? 'has' : ''}" data-prev="bia" ${S.ckBia ? `style="background-image:url('${URL.createObjectURL(S.ckBia)}')"` : ''}>${icon('camera')}<b>📷 Captura de tu báscula</b><small>${S.ckBia ? 'Captura lista ✓ Toca para cambiarla' : 'Bioimpedancia: sube la captura de la app y relleno tus datos'}</small></span></label>
+      <p class="tiny muted" style="margin:0">La captura se adjunta aquí y ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} la ve en Progreso › Fotos. Si no se leen los datos, escríbelos a mano en «Más medidas».</p>
       <details${BIA_K.some(k => m[k] !== '' && m[k] != null) ? ' open' : ''}><summary class="small">Más medidas (báscula de bioimpedancia, perímetros)</summary>
         <div class="stack" style="margin-top:10px">
         <div class="grid3">${f('body_fat','Grasa','%')}${f('visceral_fat','Visceral','nivel')}${f('muscle_kg','Músculo','kg')}</div>
@@ -5010,7 +5011,7 @@ function photosHTML(photos, urls){
       <div class="seg">${poses.map(p => `<button class="${p === pose ? 'on' : ''}" data-act="cmpPose" data-v="${p}">${cap(p)}</button>`).join('')}</div>
       <div class="grid2">${sel('cmpA', A)}${sel('cmpB', B)}</div><div class="cmp">${fig(A)}${fig(B)}</div></div>` : ''}
     ${dates.slice().reverse().map(d => `<div class="pdate">${esc(fmtDate(d, {weekday:'short', day:'numeric', month:'short', year:'numeric'}))}</div>
-      <div class="pgrid">${photos.filter(p => p.date === d).map(p => `<button class="ph" data-act="photoView" data-id="${esc(p.id)}">${urls[p.path] ? `<img src="${esc(urls[p.path])}" loading="lazy" alt="">` : ''}<span>${esc(p.pose)}</span></button>`).join('')}</div>`).join('')}
+      <div class="pgrid">${photos.filter(p => p.date === d).map(p => `<button class="ph" data-act="photoView" data-id="${esc(p.id)}">${urls[p.path] ? `<img src="${esc(urls[p.path])}" loading="lazy" alt="">` : ''}<span>${esc(cap(p.pose))}</span></button>`).join('')}</div>`).join('')}
     <div style="margin-top:10px">${btn}</div>`;
 }
 function photoModal(cid){
