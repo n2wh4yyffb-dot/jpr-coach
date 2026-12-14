@@ -237,6 +237,48 @@ function blockHTML(c, asCoach){
       <button class="btn gold sm" data-act="renewMsg" data-id="${esc(c.id)}">${icon('chat')} Escribirle para renovar</button>
       <button class="btn light sm" data-act="renewSnooze" data-id="${esc(c.id)}">Ya le escribí</button></div>` : ''}</div>`;
 }
+/* Mensaje de invitación para nuevos clientes: el coach lo copia y lo pega donde
+   quiera (WhatsApp, Instagram…). Texto dictado por Julián; puede retocarlo en su
+   Perfil y se guarda en app_settings.invite_message. Solo lo ve el coach. */
+const INVITE_DEFAULT = `¡Hola! Aquí tienes tu app de JPR Coach, donde vas a tener tu entreno, tu plan de alimentación y el chat conmigo 💪
+
+👉 https://n2wh4yyffb-dot.github.io/jpr-coach/
+
+Para tenerla en la pantalla de inicio como una app más:
+
+📱 iPhone
+1. Abre el enlace con Safari
+2. Pulsa el botón de compartir (el cuadrado con la flecha hacia arriba)
+3. Toca "Añadir a pantalla de inicio" y luego "Añadir"
+
+🤖 Android
+1. Abre el enlace con Chrome
+2. Toca los tres puntos de arriba a la derecha
+3. Toca "Instalar aplicación" o "Añadir a pantalla de inicio"
+
+A partir de ahí entra siempre desde el icono de JPR Coach. Crea tu cuenta con tu email y ya me aparecerás a mí.
+
+Cualquier duda me dices 🙌`;
+const inviteMsg = () => { const v = (S.settings || {}).invite_message; return v && v.trim() ? v : INVITE_DEFAULT; };
+async function doCopyInvite(){
+  // En el Perfil copia lo que se ve en el cuadro (aunque aún no lo haya guardado);
+  // en la lista de clientes, el texto guardado o el de por defecto.
+  const ta = document.querySelector('#fInvite textarea[name=text]');
+  const txt = ta && ta.value.trim() ? ta.value : inviteMsg();
+  try { await navigator.clipboard.writeText(txt); }
+  catch(e){
+    const t = document.createElement('textarea');
+    t.value = txt; t.setAttribute('readonly', '');
+    t.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(t); t.focus(); t.select();
+    try { t.setSelectionRange(0, txt.length); } catch(_){}
+    let okCopy = false;
+    try { okCopy = document.execCommand('copy'); } catch(_){}
+    t.remove();
+    if (!okCopy) return toast('No se ha podido copiar. Mantén pulsado el texto para copiarlo a mano.', 4000);
+  }
+  toast('Mensaje copiado. Pégalo donde quieras');
+}
 const initials = n => (n || '?').trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase() || '?';
 const firstName = n => (n || '').trim().split(/\s+/)[0] || '';
 const getPath = (o, p) => p.split('.').reduce((a,k) => a?.[k], o);
@@ -1613,7 +1655,9 @@ VIEWS.clients = async () => {
     ${pend.length ? `<div class="sec-title">Pendientes de activar</div><div class="list">${pend.map(row).join('')}</div>` : ''}
     <div class="sec-title">Tus clientes <span class="r muted">${rest.length}</span></div>
     <div class="list">${rest.map(row).join('') || empty('Aún no hay clientes', DEMO ? '' : 'Pásales el enlace de la app para que se registren. Aparecerán aquí para que los actives.')}</div>
-    ${DEMO ? '' : `<div class="card cream" style="margin-top:14px"><b>Invitar clientes</b><p class="small muted" style="margin:4px 0 10px">Comparte este enlace. Se registran y te aparecen aquí como pendientes.</p><div class="row"><input class="in grow" readonly value="${esc(location.origin + location.pathname)}"><button class="btn sm" data-act="copyLink">${icon('copy')}</button></div></div>`}
+    ${DEMO ? '' : `<div class="card cream" style="margin-top:14px"><b>Invitar clientes</b><p class="small muted" style="margin:4px 0 10px">Comparte este enlace. Se registran y te aparecen aquí como pendientes.</p><div class="row"><input class="in grow" readonly value="${esc(location.origin + location.pathname)}"><button class="btn sm" data-act="copyLink">${icon('copy')}</button></div>
+      <button class="btn gold block" style="margin-top:10px" data-act="copyInvite">${icon('copy')} Copiar mensaje para nuevo cliente</button>
+      <p class="tiny muted" style="margin:8px 0 0">El mensaje lleva el enlace y cómo poner la app en la pantalla de inicio en iPhone y Android. Lo puedes retocar en tu Perfil.</p></div>`}
   `, {sub: 'Panel del coach', tabs: coachTabs('clients')});
 };
 VIEWS.clients.mount = () => {
@@ -1785,6 +1829,14 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <p class="tiny muted" style="margin:-4px 0 0">Deja una línea en blanco para separar párrafos.</p>
     <div class="grid2"><button class="btn light" type="button" data-act="welcomePreview">Ver cómo queda</button><button class="btn" type="submit">${icon('check')} Guardar</button></div>
   </form>
+  <div class="sec-title">Mensaje para nuevos clientes</div>
+  <form class="card stack" id="fInvite">
+    <p class="small muted" style="margin:0">Este es el mensaje que copias para enviar a un cliente nuevo: lleva el enlace de la app y cómo ponerla en la pantalla de inicio. Retócalo si quieres y guarda; el botón de copiar usará tu versión.</p>
+    <label class="f">Mensaje<textarea class="in" name="text" rows="16" maxlength="3000">${esc(inviteMsg())}</textarea></label>
+    <button class="btn gold block" type="button" data-act="copyInvite">${icon('copy')} Copiar mensaje para nuevo cliente</button>
+    <button class="btn block" type="submit">${icon('check')} Guardar</button>
+    <p class="tiny muted" style="margin:-4px 0 0">Si lo dejas vacío y guardas, vuelve el mensaje original.</p>
+  </form>
   <div class="stack" style="margin-top:14px">
     <button class="btn light block" data-act="privacy">Ver política de privacidad (borrador)</button>
     ${DEMO ? '<button class="btn light block" data-act="resetDemo">Reiniciar datos de la demo</button>' : ''}
@@ -1824,6 +1876,16 @@ VIEWS.coachProfile.mount = () => {
   if (fn) fn.onsubmit = async e => { e.preventDefault(); const b = fn.querySelector('[type=submit]'); b.disabled = true;
     try { await nudgeSave(fn); toast(fn.on.value === 'on' ? `Aviso guardado. Se envía a las ${fn.hour.value}:00 a quien le toque.` : 'Aviso guardado (desactivado)', 3500); } catch(err){ toast(err.message); }
     b.disabled = false; };
+  const fi = $('#fInvite');
+  if (fi) fi.onsubmit = async e => {
+    e.preventDefault(); const b = fi.querySelector('[type=submit]'); b.disabled = true;
+    try {
+      await api.saveSetting('invite_message', fi.text.value.trim());
+      await refreshSettings(); fi.text.value = inviteMsg();
+      toast('Mensaje para nuevos clientes guardado');
+    } catch(err){ toast(err.message); }
+    b.disabled = false;
+  };
   const f = $('#fWelcome'); if (!f) return;
   f.onsubmit = async e => {
     e.preventDefault(); const b = f.querySelector('[type=submit]'); b.disabled = true;
@@ -5393,6 +5455,7 @@ const ACT = {
     clearLocalData(); await api.signOut(); S.me = null; S.stack = []; go('login', {}, false); },
   async resetDemo(){ if (!(await confirmBox('Reiniciar demo', 'Se borrarán los cambios y vuelven los datos de ejemplo.', 'Reiniciar', true))) return; api.reset(); toast('Demo reiniciada'); render(); },
   privacy: () => modal(PRIVACY_HTML + '<button class="btn block" data-x="ok" style="margin-top:12px">Cerrar</button>', (m, close) => m.querySelector('[data-x=ok]').onclick = close),
+  copyInvite: () => doCopyInvite(),
   copyLink: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('Enlace copiado'); } catch(e){ toast('Mantén pulsado el enlace para copiarlo'); } },
 
   // Avisos en el móvil
