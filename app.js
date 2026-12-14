@@ -183,8 +183,10 @@ const isCheckin = m => m && (m.weight_kg != null || m.waist_cm != null) && (m.sl
 const checkinOf = (mets, w = checkinWindow(S.me?.id)) => [...mets].reverse().find(m => m.date >= w.start && isCheckin(m)) || null;
 /* Bloque del cliente: el coach pone en la Ficha la fecha de inicio y la duración
    (client_start {clientId: {start: 'AAAA-MM-DD', weeks: 4 | 12 | 24 | 0}}; 0 = sin duración).
-   Semana actual: días desde el inicio ÷ 7 (hacia abajo) + 1; el día de inicio ya es semana 1
-   (días 0-6 semana 1, 7-13 semana 2…). Sin fecha no se inventa nada. */
+   La fecha de inicio es la semana 0 (medidas iniciales): semana = días desde el inicio ÷ 7
+   hacia abajo, sin +1 (días 0-6 semana 0, 7-13 semana 1, 14-20 semana 2…). El bloque de
+   Y semanas termina al cumplirse la semana Y: fin = inicio + Y*7 días. Sin fecha no se
+   inventa nada. */
 const blockAll = () => { try { return JSON.parse((S.settings || {}).client_start || '{}') || {}; } catch(e){ return {}; } };
 const blockOf = cid => { const b = blockAll()[cid];
   if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(b.start || '')) return null;
@@ -193,13 +195,24 @@ function blockState(cid, on = today()){
   const b = blockOf(cid); if (!b) return null;
   const days = Math.round((parseDate(on) - parseDate(b.start)) / 864e5);
   if (days < 0) return {...b, days, week: 0, state: 'future', end: null, pct: 0};
-  const week = Math.floor(days / 7) + 1, done = !!b.weeks && week > b.weeks;
+  const week = Math.floor(days / 7), done = !!b.weeks && days > b.weeks * 7;
   return {...b, days, week, state: done ? 'done' : 'active',
-    end: b.weeks ? addIso(b.start, b.weeks * 7 - 1) : null,
-    pct: b.weeks ? Math.min(100, Math.round(week / b.weeks * 100)) : null};
+    end: b.weeks ? addIso(b.start, b.weeks * 7) : null,
+    pct: b.weeks ? Math.min(100, Math.round(days / (b.weeks * 7) * 100)) : null};
 }
-/* Aviso de renovación, solo para el coach: última semana del bloque (faltan 7 días o
-   menos para el último día, start + weeks*7 - 1) o bloque ya terminado. Solo clientes
+/* Título del mensaje de check-in con la semana del bloque («Check-in de semana 3 de 12»),
+   para que el coach la vea sin mirar la ficha. La semana 0 no cuenta como check-in: en los
+   primeros 7 días es «Check-in inicial». Sin fecha de inicio (o si el bloque aún no ha
+   empezado) se queda «Check-in» a secas, como hasta ahora. Pasado el bloque, semana sin
+   «de Y» («Check-in de semana 13»), que «13 de 12» despista. */
+function checkinTitle(cid, on = today()){
+  const st = blockState(cid, on);
+  if (!st || st.state === 'future') return 'Check-in';
+  if (st.week === 0) return 'Check-in inicial';
+  return `Check-in de semana ${st.week}${st.weeks && st.state !== 'done' ? ` de ${st.weeks}` : ''}`;
+}
+/* Aviso de renovación, solo para el coach: en los 7 días previos al fin del bloque
+   (fin = start + weeks*7, el día del check-in de semana Y) o bloque ya terminado. Solo clientes
    activos con duración; pausados no avisan y nada se manda al cliente solo.
    «Ya le escribí» lo silencia 7 días (renewal_snooze {clientId: {until, end}}; el end
    ata el silencio a ese bloque: si pone un bloque nuevo, el aviso vuelve a contar). */
@@ -207,8 +220,8 @@ const renewalSnoozeAll = () => { try { return JSON.parse((S.settings || {}).rene
 function renewalOf(c, on = today()){
   if (!c || c.status !== 'active') return null;
   const b = blockOf(c.id); if (!b || !b.weeks) return null;
-  const end = addIso(b.start, b.weeks * 7 - 1), left = dayDiff(on, end);
-  if (left > 7) return null;
+  const end = addIso(b.start, b.weeks * 7), left = dayDiff(on, end);
+  if (left > 6) return null;
   const sn = renewalSnoozeAll()[c.id];
   if (sn && sn.end === end && /^\d{4}-\d{2}-\d{2}$/.test(sn.until || '') && on < sn.until) return null;
   return left >= 0
@@ -2082,7 +2095,7 @@ function clientInfoHTML(c, wmode = 'always'){
     <div class="grid2"><label class="f">Inicio del bloque<input class="in" name="block_start" type="date" value="${esc(blockOf(c.id)?.start || '')}"></label>
     <label class="f">Duración del bloque<select class="in" name="block_weeks">${(() => { const cur = blockOf(c.id)?.weeks || 0;
       return [[0, 'Sin bloque'], [4, '4 semanas (1 mes)'], [12, '12 semanas (3 meses)'], [24, '24 semanas (6 meses)']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join(''); })()}</select></label></div>
-    <p class="tiny muted" style="margin:-4px 0 0">Con la fecha de inicio, en Progreso se ve la semana en la que estáis (semana 1 los 7 primeros días). Borra la fecha para quitarlo.</p>
+    <p class="tiny muted" style="margin:-4px 0 0">Esa fecha es la semana 0, la de las medidas iniciales: el check-in de semana 1 llega a los 7 días. En Progreso se ve la semana en la que estáis. Borra la fecha para quitarlo.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${(() => { const cp = compAll()[c.id] || {}; return `<div class="grid2"><label class="f">Próxima competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
@@ -5939,7 +5952,8 @@ const ACT = {
         catch(e){ biaUp = `Captura de la báscula: no se ha podido subir (${isNetErr(e) ? 'sin conexión' : (e && e.message) || 'error'})`; } }
       const p = d._prev, dw = p && m.weight_kg != null ? m.weight_kg - num(p.weight_kg) : null;
       const line = (l, v, u, pv) => v == null ? null : `${l}: ${fmtNum(v)} ${u}${pv != null ? ` (${v - num(pv) === 0 ? '±0' : sign(v - num(pv))})` : ''}`;
-      const body = ['Check-in',
+      await refreshSettings(); // fecha de inicio al día por si el coach la acaba de poner
+      const body = [checkinTitle(d.client_id, d.date),
         line('Peso', m.weight_kg, 'kg', p?.weight_kg), line('Cintura', m.waist_cm, 'cm', p?.waist_cm), line('Cadera', m.hip_cm, 'cm', p?.hip_cm),
         (bia => bia.length ? `Báscula: ${bia.join(' · ')}` : null)([['body_fat','Grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X].filter(([k]) => m[k] != null).map(([k, l, u]) => `${l} ${fmtNum(m[k])}${u ? ' ' + u : ''}`)),
         trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/5 · Sueño ${d.sleep}/5 · Estrés ${d.stress}/5 · Energía ${d.energy}/5`,
