@@ -602,6 +602,36 @@
         var PUBLISHABLE_KEY = "sb_publishable_KM2PankEj8jbXzgIan3yHA_KYi97AnG";
         var reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+        /* Contacto válido: WhatsApp español (9 dígitos desde 6-9, con o sin
+           +34/0034), WhatsApp internacional con + y código de país, o
+           usuario de Instagram con o sin @. Un número que empieza por 0 sin
+           prefijo internacional (p. ej. 0511386540) no es un WhatsApp. */
+        function validateContacto(v) {
+          var generic = "Ese número no parece un WhatsApp válido. Revísalo o pon tu Instagram.";
+          var withPrefix = "Ese número no parece un WhatsApp válido. Si es de fuera de España, pon el prefijo con + (ej.: +52…). O pon tu Instagram.";
+          if (!v) return "Déjame tu WhatsApp o tu @ de Instagram.";
+          // Número con letras mezcladas no es ni WhatsApp ni Instagram
+          if (/^\d/.test(v) && (v.match(/\d/g) || []).length >= 5 && /[A-Za-z]/.test(v)) return generic;
+          // Instagram: usuario con letras (un todo-dígitos se trata como teléfono)
+          if (/^@?[A-Za-z0-9._]{3,30}$/.test(v) && /[A-Za-z]/.test(v)) return "";
+          // Teléfono: solo dígitos, espacios, guiones, paréntesis y un + inicial
+          if (!/^\+?[0-9\s().-]+$/.test(v)) return generic;
+          var compact = v.replace(/[\s().-]/g, "");
+          // Español con prefijo: el resto debe ser móvil/fijo español válido
+          if (/^(\+34|0034)/.test(compact)) {
+            return /^(\+34|0034)[6789]\d{8}$/.test(compact) ? "" : generic;
+          }
+          // Internacional con + y código de país (8-15 dígitos, sin 0 tras el +)
+          if (compact.charAt(0) === "+") {
+            return /^\+[1-9]\d{7,14}$/.test(compact) ? "" : generic;
+          }
+          // Español sin prefijo
+          if (/^[6789]\d{8}$/.test(compact)) return "";
+          // Parece extranjero sin prefijo (empieza por 0 o es largo y no español)
+          if (/^0\d{8,}$/.test(compact) || /^\d{10,15}$/.test(compact)) return withPrefix;
+          return generic;
+        }
+
         var steps = [
           {
             key: "nombre",
@@ -662,11 +692,7 @@
             autocomplete: "off",
             inputmode: "text",
             hint: "Solo lo uso para responderte.",
-            validate: function (v) {
-              var digits = v.replace(/\D/g, "");
-              var ok = digits.length >= 7 || /^@?[A-Za-z0-9._]{3,}$/.test(v);
-              return ok ? "" : "Déjame tu WhatsApp o tu @ de Instagram.";
-            }
+            validate: validateContacto
           }
         ];
 
