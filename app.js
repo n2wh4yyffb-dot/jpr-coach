@@ -198,6 +198,25 @@ function blockState(cid, on = today()){
     end: b.weeks ? addIso(b.start, b.weeks * 7 - 1) : null,
     pct: b.weeks ? Math.min(100, Math.round(week / b.weeks * 100)) : null};
 }
+/* Aviso de renovación, solo para el coach: última semana del bloque (faltan 7 días o
+   menos para el último día, start + weeks*7 - 1) o bloque ya terminado. Solo clientes
+   activos con duración; pausados no avisan y nada se manda al cliente solo.
+   «Ya le escribí» lo silencia 7 días (renewal_snooze {clientId: {until, end}}; el end
+   ata el silencio a ese bloque: si pone un bloque nuevo, el aviso vuelve a contar). */
+const renewalSnoozeAll = () => { try { return JSON.parse((S.settings || {}).renewal_snooze || '{}') || {}; } catch(e){ return {}; } };
+function renewalOf(c, on = today()){
+  if (!c || c.status !== 'active') return null;
+  const b = blockOf(c.id); if (!b || !b.weeks) return null;
+  const end = addIso(b.start, b.weeks * 7 - 1), left = dayDiff(on, end);
+  if (left > 7) return null;
+  const sn = renewalSnoozeAll()[c.id];
+  if (sn && sn.end === end && /^\d{4}-\d{2}-\d{2}$/.test(sn.until || '') && on < sn.until) return null;
+  return left >= 0
+    ? {kind: 'soon', end, weeks: b.weeks, daysLeft: left, tag: '🔁 Renueva',
+       reason: `🔁 Renueva esta semana (termina el ${fmtDate(end)})`}
+    : {kind: 'done', end, weeks: b.weeks, daysOver: -left, tag: '🔁 Terminado',
+       reason: `🔁 Bloque terminado hace ${-left} ${-left === 1 ? 'día' : 'días'}`};
+}
 function blockHTML(c, asCoach){
   const st = blockState(c.id), fD = s => fmtDate(s, {day:'numeric', month:'short', year:'numeric'});
   if (!st) return asCoach ? `<div class="card row between" style="gap:10px;margin-bottom:12px"><div class="grow"><b>Semana del bloque</b>
@@ -208,10 +227,15 @@ function blockHTML(c, asCoach){
     : `Semana ${st.week}${st.weeks ? ` de ${st.weeks}` : ''}`;
   const sub = st.state === 'future' ? (st.weeks ? `Bloque de ${st.weeks} semanas` : 'Sin duración de bloque')
     : `Inicio: ${fD(st.start)}${st.end ? ` · ${st.state === 'done' ? 'terminó' : 'fin previsto'}: ${fD(st.end)}` : ''}`;
+  const rn = asCoach ? renewalOf(c) : null;
   return `<div class="card" style="margin-bottom:12px"><div class="row between" style="gap:10px">
       <b>${esc(title)}</b>${st.weeks && st.state !== 'future' ? `<span class="small muted">${st.pct} %</span>` : ''}</div>
     ${st.weeks ? `<div class="bar"><i style="width:${st.pct}%"></i></div>` : ''}
-    <div class="small muted">${esc(sub)}</div></div>`;
+    <div class="small muted">${esc(sub)}</div>
+    ${rn ? `<div class="small" style="margin-top:8px"><b>${esc(rn.reason)}</b></div>
+    <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <button class="btn gold sm" data-act="renewMsg" data-id="${esc(c.id)}">${icon('chat')} Escribirle para renovar</button>
+      <button class="btn light sm" data-act="renewSnooze" data-id="${esc(c.id)}">Ya le escribí</button></div>` : ''}</div>`;
 }
 const initials = n => (n || '?').trim().split(/\s+/).slice(0,2).map(w => w[0]).join('').toUpperCase() || '?';
 const firstName = n => (n || '').trim().split(/\s+/)[0] || '';
@@ -1498,6 +1522,8 @@ function riskOf(c, x){
   const age = c.created_at ? daysAgo(c.created_at.slice(0,10)) : 99;
   const fresh = age < 7;
   if (x.pay === 'late') sig.push([50, 'red', 'pago fallido']);
+  // Renovación del bloque: terminado (rojo) más urgente que por terminar (ámbar)
+  if (x.renewal) sig.push(x.renewal.kind === 'done' ? [45, 'red', x.renewal.reason] : [30, 'amber', x.renewal.reason]);
   if (c.status === 'active' && !x.ckDone && x.ckOverdue >= 3)
     sig.push(x.ckOverdue >= 8 && !fresh ? [45, 'red', x.lastCk ? `sin check-in hace ${daysAgo(x.lastCk)} días` : 'nunca ha hecho check-in']
                                          : [25, 'amber', x.lastCk ? `check-in pendiente desde hace ${x.ckOverdue} días` : 'aún sin primer check-in']);
@@ -1544,7 +1570,7 @@ VIEWS.clients = async () => {
   clients.forEach(c => {
     const lm = lastMsg[c.id], unansweredH = lm && lm.sender_id === c.id ? (Date.now() - new Date(lm.created_at)) / 36e5 : null;
     const acts = [lastLog[c.id], lastCk[c.id], lastPick[c.id], lastClientMsg[c.id]?.created_at?.slice(0,10)].filter(Boolean).sort();
-    risks[c.id] = riskOf(c, {pay: payState(billOf[c.id]).k, ckDone: !!ckDone[c.id], ckOverdue: cwOf(c.id).back,
+    risks[c.id] = riskOf(c, {pay: payState(billOf[c.id]).k, renewal: renewalOf(c), ckDone: !!ckDone[c.id], ckOverdue: cwOf(c.id).back,
       lastCk: lastCk[c.id], training: trainingFor(c.id), lastLog: lastLog[c.id], unansweredH,
       habEver: !!habEver[c.id], hab7: hab7[c.id] || 0, lastAct: acts.at(-1) || null});
   });
@@ -1559,13 +1585,13 @@ VIEWS.clients = async () => {
   const trained7 = trCl.filter(c => lastLog[c.id] && daysAgo(lastLog[c.id]) <= 7).length;
   const row = c => {
     const tr = trainingFor(c.id), d = lastLog[c.id], since = d || (c.created_at || '').slice(0,10), late = tr && c.status === 'active' && !!since && daysAgo(since) > 7;
-    const bs = c.status === 'active' ? blockState(c.id) : null;
+    const bs = c.status === 'active' ? blockState(c.id) : null, rn = renewalOf(c);
     const ps = payState(billOf[c.id]);
     return `<div class="card tap item ${c.status === 'pending' ? 'pend' : (late || ps.k === 'late') ? 'late' : ''}" data-act="openClient" data-id="${esc(c.id)}">
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -5422,6 +5448,29 @@ const ACT = {
   demoHealthSend: async () => { await api.demoHealthSend(S.me.id); toast('Datos enviados'); },
   hMetric: el => { S.p.hm = el.dataset.v; const h = S.cache.health, box = $('#healthBox'); if (h?.link && box) box.innerHTML = healthBoxHTML(h.link, h.days, S.me.role === 'coach'); },
   healthAsk: () => { S.p.tab = 'chat'; S.p.prefill = `Hola. Si te parece bien, conecta la app de salud de tu iPhone en JPR Coach: Perfil › Conectar mi salud. Así veo tus pasos, tu sueño y tus pulsaciones en reposo, y ajusto mejor tu plan. Eliges tú qué compartes y lo puedes quitar cuando quieras.`; render(); },
+
+  // Renovación del bloque: abre el chat con el mensaje escrito, sin enviar
+  renewMsg(el){
+    const c = S.cache.client?.id === el.dataset.id ? S.cache.client : {id: el.dataset.id, status: 'active'};
+    const rn = renewalOf(c), weeks = rn?.weeks || blockOf(c.id)?.weeks;
+    const name = firstName(c.full_name) || '';
+    S.p.tab = 'chat'; S.p.chat = 0;
+    S.p.prefill = (rn?.kind === 'done'
+      ? `Hola ${name}, tu bloque de ${weeks} semanas ya ha terminado. ¿Seguimos con el siguiente bloque?`
+      : `Hola ${name}, esta semana cerramos tu bloque de ${weeks} semanas. ¿Seguimos con el siguiente bloque?`).replace('Hola ,', 'Hola,');
+    render();
+  },
+  async renewSnooze(el){
+    const c = S.cache.client?.id === el.dataset.id ? S.cache.client : {id: el.dataset.id, status: 'active'};
+    const rn = renewalOf(c); if (!rn) return render();
+    el.disabled = true;
+    try {
+      await refreshSettings(); const all = renewalSnoozeAll();
+      all[c.id] = {until: addIso(today(), 7), end: rn.end};
+      await api.saveSetting('renewal_snooze', JSON.stringify(all)); await refreshSettings();
+      toast('Aviso silenciado 7 días'); render();
+    } catch(err){ el.disabled = false; toast(err.message || 'No se ha podido guardar'); }
+  },
 
   // Coach
   openClient: el => go('client', {id: el.dataset.id, tab: 'summary'}),
