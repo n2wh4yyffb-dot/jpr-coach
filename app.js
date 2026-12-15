@@ -911,6 +911,7 @@ async function render(){
   document.body.classList.toggle('no-tabs', !$('#app .tabs'));
   const segOn = $('#app .seg button.on'); if (segOn && segOn.parentElement.scrollWidth > segOn.parentElement.clientWidth) segOn.parentElement.scrollLeft = segOn.offsetLeft - 40;
   V.mount && V.mount();
+  chatTrCoach(document);
   updateBadges();
 }
 
@@ -991,15 +992,25 @@ async function trFetch(){
   } catch(e){ console.warn('Traducción', e); if (++TR.fails < 3) batch.forEach(k => TR.pend.add(k)); }
   TR.busy = false; if (TR.pend.size) TR.timer = setTimeout(trFetch, TR.fails ? 3000 * TR.fails : 40);
 }
-/* Mensajes del cliente en otro idioma: al coach le salen en español, con el original al tocar */
+/* Texto del cliente en otro idioma (mensajes, notas de entreno y de check-in): al coach le sale en español,
+   con el original al tocar. Automático solo si el cliente tiene idioma distinto del español, igual que el chat:
+   se reutiliza la misma función translate (DeepL, origen automático, destino español) y su caché en Supabase,
+   así cada texto se paga una sola vez. Si la traducción falla, se queda el original tal cual. */
 const MSGTR = {};
+const coachTrLang = lang => S.me?.role === 'coach' && LANGS[lang] && lang !== 'es';
+/* Nota escrita por el cliente, lista para traducir si su idioma no es el español. El dato guardado no se toca. */
+function clientNoteHTML(text, lang, cls = '', style = ''){
+  const t = String(text ?? ''); if (!t.trim()) return '';
+  return `<div class="${cls}"${style ? ` style="${style}"` : ''}${coachTrLang(lang) ? ` data-tr-note="${esc(t)}"` : ''}>${esc(t).replace(/\n/g, '<br>')}</div>`;
+}
 async function chatTrCoach(root = document){
   if (S.me?.role !== 'coach') return;
-  const els = [...root.querySelectorAll('.bub:not(.me) .bt[data-tr]')].filter(e => !e._tr);
-  const todo = [...new Set(els.map(e => e.dataset.tr).filter(t => MSGTR[t] == null && trNeeds(trNorm(t))))];
+  const els = [...root.querySelectorAll('.bub:not(.me) .bt[data-tr], [data-tr-note]')].filter(e => !e._tr);
+  const txtOf = e => e.dataset.tr ?? e.dataset.trNote;
+  const todo = [...new Set(els.map(txtOf).filter(t => MSGTR[t] == null && trNeeds(trNorm(t))))];
   if (todo.length){ try { const out = await api.translate(todo, 'es', 'auto'); todo.forEach((t, i) => { MSGTR[t] = out[i] ?? t; }); } catch(e){ return; } }
-  els.forEach(e => { const t = e.dataset.tr, tr = MSGTR[t]; if (tr == null || trNorm(tr) === trNorm(t)) return; e._tr = true;
-    e.innerHTML = `${esc(tr)}<button class="lnk tiny trorig" data-act="msgOrig">Traducido. Ver original</button>`; e._orig = t; e._trd = tr; });
+  els.forEach(e => { const t = txtOf(e), tr = MSGTR[t]; if (tr == null || trNorm(tr) === trNorm(t)) return; e._tr = true;
+    e.innerHTML = `${esc(tr).replace(/\n/g, '<br>')}<button class="lnk tiny trorig" data-act="msgOrig">Traducido. Ver original</button>`; e._orig = t; e._trd = tr; });
 }
 function langSelectHTML(cur, name = 'lang'){ return `<select class="in notranslate" name="${name}">${Object.entries(LANGS).map(([k, l]) => `<option value="${k}" ${(cur || 'es') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`; }
 
@@ -2077,7 +2088,7 @@ function lastCheckinHTML(c, mets){
     <div class="row between"><b>${esc(cap(fmtDate(ck.date, {weekday:'long', day:'numeric', month:'long'})))}</b><span class="ck-tag ${due ? '' : 'ok'}">${due ? 'Toca nueva' : 'Al día'}</span></div>
     <div class="small">${[ck.weight_kg != null && `Peso ${fmtNum(num(ck.weight_kg))} kg${dw != null ? ` (${dw === 0 ? '±0' : sign(dw)})` : ''}`, ck.waist_cm != null && `Cintura ${fmtNum(num(ck.waist_cm))} cm`, ck.hip_cm != null && `Cadera ${fmtNum(num(ck.hip_cm))} cm`].filter(Boolean).join(' · ')}</div>
     ${sc ? `<div class="small muted">${esc(sc)}</div>` : ''}
-    ${ck.notes ? `<div class="exnote">${esc(ck.notes).replace(/\n/g, '<br>')}</div>` : ''}
+    ${clientNoteHTML(ck.notes, c.lang, 'exnote')}
     <button class="btn gold" data-act="replyCheckin">${icon('chat')} Responder con el ajuste</button>
   </div>`;
 }
@@ -2104,7 +2115,7 @@ function summaryHTML(c, plans, nuts, logs, mets){
       <div class="card tap item" data-act="ctab" data-v="food"><span class="mini ic-food">${icon('food')}</span><div class="grow"><b>${activeNut ? esc(activeNut.name) : 'Sin plan de alimentación'}</b><div class="small muted">${activeNut ? `${activeNut.kcal || '-'} kcal, ${activeNut.meals.length} comidas` : 'Toca para crear uno'}</div></div><span class="chev">›</span></div>
     </div>
     ${tr ? `<div class="sec-title">Últimos entrenos</div>
-    ${logsListHTML(logs.slice(0, 5))}` : ''}
+    ${logsListHTML(logs.slice(0, 5), false, c.lang)}` : ''}
     ${c.notes ? `<div class="sec-title">Tus notas</div><div class="card cream prose">${esc(c.notes)}</div>` : ''}`;
 }
 function plansListHTML(c, plans, kind){
@@ -4309,20 +4320,21 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
         ${lineChart(exPts, {unit: 'kg', good: 1})}
         ${exPts.length ? `<div class="row between small"><span class="muted">Mejor serie de cada día (kg)</span><b>Récord: ${fmtNum(Math.max(...exPts.map(p => p.y)))} kg</b></div>` : ''}` : '<p class="muted small center">Cuando registres entrenos verás aquí tu evolución en cada ejercicio.</p>'}
     </div>
-    <div class="sec-title">Entrenos</div>${logsListHTML(logs.slice(0, 20), true)}` : ''}`;
+    <div class="sec-title">Entrenos</div>${logsListHTML(logs.slice(0, 20), true, asCoach ? c.lang : null)}` : ''}`;
 }
 function mountProgress(){
   document.querySelectorAll('.tbl.prog').forEach(t => { t.parentElement.scrollLeft = t.parentElement.scrollWidth; });
   const s = $('#exSel'); if (s) s.onchange = () => { S.p.ex = s.value; render(); };
 }
-function logsListHTML(logs, canDelete = false){
+function logsListHTML(logs, canDelete = false, lang = null){
   if (!logs.length) return empty('Sin entrenos registrados', 'Aparecerán aquí en cuanto se guarde el primero.');
   S.cache.logsById = {...(S.cache.logsById || {}), ...Object.fromEntries(logs.map(l => [l.id, l]))};
   return `<div class="list">${logs.map(l => `
     <details class="card"><summary class="row between" style="cursor:pointer;list-style:none">
       <div class="grow"><b>${esc(l.day_name || 'Entreno')}</b>${l._pending ? ' <span class="badge warn">pendiente</span>' : ''}<div class="small muted">${fmtDate(l.date, {weekday:'short', day:'numeric', month:'short'})}${l.rpe ? `, RPE ${esc(l.rpe)}` : ''}${l.duration_min ? `, ${durTxt(l.duration_min)}` : ''}, ${fmtNum(volume(l) / 1000, 1)} t</div></div><span class="chev">›</span></summary>
-      <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}`).join(', ')}</div>`).join('')}
-      ${l.notes ? `<div class="card cream" style="margin-top:8px;padding:10px">${esc(l.notes)}</div>` : ''}
+      <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}`).join(', ')}
+        ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${clientNoteHTML(x.note, lang)}</div>` : '').join('')}</div>` : ''}</div>`).join('')}
+      ${clientNoteHTML(l.notes, lang, 'card cream', 'margin-top:8px;padding:10px')}
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="logSummary" data-id="${esc(l.id)}" data-cid="${esc(curCid())}">${icon('chart')} Ver resumen</button>
  ${!l._pending ? `<button class="btn sm light" data-act="logEdit" data-id="${esc(l.id)}">${icon('edit')} Corregir</button>` : ''}
       ${canDelete && !l._pending ? `<button class="btn sm danger" data-act="delLog" data-id="${esc(l.id)}">${icon('trash')} Borrar entreno</button>` : ''}</div></div>
@@ -4409,7 +4421,7 @@ VIEWS.logSummary = async () => {
     const txt = !p ? 'Primera vez' : cls === 'better' ? 'Mejor que la última vez' : cls === 'worse' ? 'Por debajo de la última vez' : 'Igual que la última vez';
     return `<div class="exr"><div class="grow"><b>${esc(e.exercise)}</b>${isPR ? ' <span class="badge gold">Récord</span>' : ''}
         <div class="small muted">${(e.sets || []).map(x => (x.kg ? `${esc(x.kg)} x ${esc(x.reps || '-')}` : esc(x.reps || '-')) + (x.drops?.length ? ' → ' + x.drops.map(d => d.kg ? `${esc(d.kg)} x ${esc(d.reps || '-')}` : esc(d.reps || '-')).join(' → ') : '')).join(', ')}</div>
-        ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${esc(x.note)}</div>` : '').join('')}</div>` : ''}
+        ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${clientNoteHTML(x.note, coach ? c.lang : null)}</div>` : '').join('')}</div>` : ''}
         <div class="small"><span class="${cls}">${txt}</span>${p ? `<span class="muted">. Antes: ${fmtSet(p)} (${relDate(prevE.date)})</span>` : ''}</div></div>
       <div class="exr-top"><small>Mejor serie</small><b>${fmtSet(t)}</b></div></div>`;
   }).join('');
@@ -4424,7 +4436,7 @@ VIEWS.logSummary = async () => {
       <div class="stat"><small>Ejercicios que mejoran</small><b>${better}</b><i>de ${(log.entries || []).length}</i></div>
     </div>
     <p class="small" style="margin:12px 2px 0">${records ? `${coach ? `${esc(who)} ha batido` : 'Has batido'} ${records === 1 ? 'un récord' : `${records} récords`} hoy. ` : ''}${dvol == null ? (prevSame ? '' : 'Es la primera vez que se registra este día, así que hoy marca el punto de partida.') : `${coach ? 'Ha' : 'Has'} movido un ${fmtNum(Math.abs(dvol), 0)} % ${dvol >= 0 ? 'más' : 'menos'} de kilos que la última vez que ${coach ? 'hizo' : 'hiciste'} este día.`} Esta semana ${coach ? 'lleva' : 'llevas'} ${wLogs.length} ${wLogs.length === 1 ? 'entreno' : 'entrenos'}.</p>
-    ${log.notes ? `<div class="card cream" style="margin-top:10px;padding:10px 12px">${esc(log.notes)}</div>` : ''}
+    ${clientNoteHTML(log.notes, coach ? c.lang : null, 'card cream', 'margin-top:10px;padding:10px 12px')}
     <div class="sec-title">Ejercicio a ejercicio</div>
     <div class="card flush">${exRows}</div>
     ${log._pending ? '' : `<button class="btn light sm" style="margin-top:8px" data-act="logEdit" data-id="${esc(log.id)}">${icon('edit')} ¿Algún dato mal? Corregir entreno</button>`}
@@ -5864,8 +5876,8 @@ const ACT = {
   },
   ckChat(){ S.p.chat ? closeCkChat() : (S.p.chat = 1, openCkChat(S.p.id)); },
   ckChatClose: () => closeCkChat(),
-  msgOrig(el, ev){ ev?.stopPropagation?.(); const b = el.closest('.bt'); if (!b) return; const showO = !b._showO; b._showO = showO;
-    b.innerHTML = `${esc(showO ? b._orig : b._trd)}<button class="lnk tiny trorig" data-act="msgOrig">${showO ? 'Ver traducción' : 'Traducido. Ver original'}</button>`; },
+  msgOrig(el, ev){ ev?.stopPropagation?.(); const b = el.closest('.bt, [data-tr-note]'); if (!b) return; const showO = !b._showO; b._showO = showO;
+    b.innerHTML = `${esc(showO ? b._orig : b._trd).replace(/\n/g, '<br>')}<button class="lnk tiny trorig" data-act="msgOrig">${showO ? 'Ver traducción' : 'Traducido. Ver original'}</button>`; },
   msgEdit(el){
     const m = S.msgById[el.dataset.id]; if (!m || m.sender_id !== S.me.id) return;
     modal(`<h2>Editar o eliminar</h2><textarea class="in" id="msgEditTa" rows="6" maxlength="4000" style="margin-top:12px;resize:vertical">${esc(m.body)}</textarea>
