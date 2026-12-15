@@ -240,7 +240,7 @@ function reviewQueue(clients, mets, msgs, ckMsgs, reviewed){
     const mark = useMsg ? msg.created_at : met.date;
     if (reviewed && reviewed[c.id] && reviewed[c.id] >= mark) return;
     if (lastCoachMsg[c.id] && lastCoachMsg[c.id] > sentAt) return;
-    out.push({client: c, sentAt, mark, exact: !!useMsg,
+    out.push({client: c, sentAt, mark, exact: !!useMsg, noMsg: !useMsg && !!met, met: useMsg ? null : met,
       title: useMsg ? ckMsgTitle(msg.body) : checkinTitle(c.id, met.date)});
   });
   return out.sort((a, b) => a.sentAt < b.sentAt ? -1 : a.sentAt > b.sentAt ? 1 : 0);
@@ -506,7 +506,7 @@ function SupabaseAPI(){
     async activity(){
       const [logs, mets] = await Promise.all([
         sb.from('workout_logs').select('client_id,date').order('date', {ascending:false}).limit(2000).then(ok),
-        sb.from('body_metrics').select('client_id,date,weight_kg,waist_cm,sleep,energy').order('date', {ascending:false}).limit(2000).then(ok),
+        sb.from('body_metrics').select('client_id,date,weight_kg,waist_cm,hip_cm,body_fat,visceral_fat,sleep,energy').order('date', {ascending:false}).limit(2000).then(ok),
       ]);
       return {logs, mets};
     },
@@ -867,6 +867,18 @@ async function flushOutbox(){
     try { await SAVE[it.kind](it.row); } catch(e){ rest.push(it); } }
   outbox.set(rest);
   if (rest.length < q.length){ toast('Datos pendientes enviados'); if (['train','progress'].includes(S.view)) render(); }
+}
+/* Mensaje del check-in: nunca se pierde en silencio. Se reintenta una vez y, si
+   sigue fallando (error no de red), queda en la cola sin conexión para reintentarlo
+   al abrir la app o al volver internet, y checkinSave avisa al cliente. El id es
+   siempre el mismo y el envío es upsert, así que reintentar no duplica el mensaje. */
+async function sendCheckinMsg(row){
+  for (let i = 0; i < 2; i++){
+    try { const r = await saveOrQueue('msg', row); return r._pending ? 'pending' : 'ok'; }
+    catch(e){ if (i === 0) await new Promise(r => setTimeout(r, 900)); }
+  }
+  const q = outbox.get().filter(x => x.row.id !== row.id); q.push({kind: 'msg', row}); outbox.set(q);
+  return 'failed';
 }
 /* Al cerrar sesión se borra todo lo personal guardado en el móvil: cola sin conexión,
    borrador de entreno, formulario de inicio (datos de salud), caché de traducciones,
@@ -1747,7 +1759,8 @@ VIEWS.clients = async () => {
       <span class="badge gold" style="flex:0 0 auto">${i + 1}º</span>
       ${avatarHTML(q.client)}
       <div class="grow"><b>${esc(q.client.full_name || q.client.email)}</b>
-        <div class="small muted">${esc(q.title)} · enviado ${esc(q.exact ? ago(q.sentAt) : relDate(q.mark))}</div></div>
+        <div class="small muted">${esc(q.title)} · enviado ${esc(q.exact ? ago(q.sentAt) : relDate(q.mark))}</div>
+        ${q.noMsg ? `<div class="small">⚠️ Sin mensaje en el chat${q.met ? `: ${esc([['Peso', q.met.weight_kg, 'kg'], ['Cintura', q.met.waist_cm, 'cm'], ['Cadera', q.met.hip_cm, 'cm'], ['Grasa', q.met.body_fat, '%']].filter(([, v]) => v != null).map(([l, v, u]) => `${l} ${fmtNum(v)} ${u}`).join(' · '))}` : ''}</div>` : ''}</div>
       <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
         <button class="btn gold sm" data-act="openReview" data-id="${esc(q.client.id)}">Revisar</button>
         <button class="btn light sm" data-act="ckReviewed" data-id="${esc(q.client.id)}" data-mark="${esc(q.mark)}">Marcar revisada</button></span>
@@ -5673,7 +5686,7 @@ const ACT = {
   birthdayMsg(el, ev){
     ev.stopPropagation();
     const name = el.dataset.name || '';
-    go('client', {id: el.dataset.id, tab: 'chat', prefill: `¡Feliz cumpleaños, ${name}! 🎂 Te escribo en persona para desearte un día genial.`.replace(', !', '!')});
+    go('client', {id: el.dataset.id, tab: 'chat', prefill: birthdayCfg().text.replaceAll('{nombre}', name).replaceAll('{edad}', '').replace(', !', '!').replace(/\s{2,}/g, ' ')});
   },
   // Renovación del bloque: abre el chat con el mensaje escrito, sin enviar
   renewMsg(el){
@@ -6119,8 +6132,19 @@ const ACT = {
         (bia => bia.length ? `Báscula: ${bia.join(' · ')}` : null)([['body_fat','Grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X].filter(([k]) => m[k] != null).map(([k, l, u]) => `${l} ${fmtNum(m[k])}${u ? ' ' + u : ''}`)),
         trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/5 · Sueño ${d.sleep}/5 · Estrés ${d.stress}/5 · Energía ${d.energy}/5`,
         up ? `Fotos: ${up}` : null, biaUp || null, photoErr ? `Fotos: no se han podido subir (${photoErr})` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
-      await saveOrQueue('msg', {id: uid(), client_id: d.client_id, sender_id: S.me.id, body}).catch(() => {});
-      toast(photoErr ? `Check-in enviado, pero alguna foto no se ha subido (${photoErr}). Súbela luego en Progreso.` : r._pending ? 'Guardado en el móvil. Se enviará al volver la conexión.' : (dw != null && dw < 0 ? '¡Check-in enviado! Vas por buen camino' : '¡Check-in enviado!'), 4000);
+      const msgRow = {id: uid(), client_id: d.client_id, sender_id: S.me.id, body};
+      el.textContent = 'Enviando el mensaje a tu coach';
+      let msgState = await sendCheckinMsg(msgRow);
+      while (msgState === 'failed'){
+        const again = await confirmBox('El mensaje no ha llegado', 'Tus medidas están guardadas, pero el mensaje del check-in no se ha podido enviar a tu coach. ¿Lo reintentamos ahora?', 'Reintentar envío');
+        if (!again) break;
+        el.textContent = 'Reenviando el mensaje...';
+        msgState = await sendCheckinMsg(msgRow);
+      }
+      toast(msgState === 'failed' ? 'Medidas guardadas, pero el mensaje no se ha enviado. Se reintentará al abrir la app; si no llega, avisa a tu coach.'
+        : photoErr ? `Check-in enviado, pero alguna foto no se ha subido (${photoErr}). Súbela luego en Progreso.`
+        : (r._pending || msgState === 'pending') ? 'Guardado en el móvil. Se enviará al volver la conexión.'
+        : (dw != null && dw < 0 ? '¡Check-in enviado! Vas por buen camino' : '¡Check-in enviado!'), msgState === 'failed' ? 7000 : 4000);
       S.ckPhotos = {}; S.ckBia = null; S.stack = []; go('today', {}, false);
     } catch(e){ toast(e.message); el.disabled = false; el.textContent = 'Enviar check-in'; }
   },
