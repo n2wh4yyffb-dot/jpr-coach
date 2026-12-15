@@ -1817,11 +1817,30 @@ function showWelcome({title, body}, name, onDone, {intro = null, form = false} =
 /* Vídeo de entrada con el logo y música: solo la primera vez que el cliente entra.
    Si el móvil no deja ponerlo con sonido solo, sale "Toca para empezar". Si el vídeo no carga, se salta.
    Al terminar (o al tocar Saltar) se queda de fondo, sin sonido y en bucle con el logo ya montado, detrás de la bienvenida. */
-const INTRO_SRC = 'assets/intro.mp4', INTRO_LOOP = 7;
-function playIntro(){
+const INTRO_LOOP = 7;
+/* El vídeo viaja en base64 dentro de assets/intro.js (la publicación no acepta binarios);
+   se carga solo la primera vez que un cliente entra, no en cada visita. */
+function introSrc(){
+  return new Promise(res => {
+    const make = () => {
+      try {
+        const bin = atob(window.JPR_INTRO_B64 || ''), bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        res(URL.createObjectURL(new Blob([bytes], {type: 'video/mp4'})));
+      } catch(e){ res(null); }
+    };
+    if (window.JPR_INTRO_B64) return make();
+    const s = document.createElement('script');
+    s.src = 'assets/intro.js'; s.onload = make; s.onerror = () => res(null);
+    document.head.appendChild(s);
+  });
+}
+async function playIntro(){
+  const src = await introSrc();
+  if (!src) return null;
   return new Promise(res => {
     const w = document.createElement('div'); w.className = 'intro';
-    w.innerHTML = `<video playsinline webkit-playsinline preload="auto" src="${INTRO_SRC}"></video>
+    w.innerHTML = `<video playsinline webkit-playsinline preload="auto" src="${src}"></video>
       <button class="intro-skip" data-x="skip">Saltar</button>
       <button class="intro-tap hidden" data-x="tap">${icon('play')}<span>Toca para empezar</span></button>`;
     document.body.appendChild(w);
