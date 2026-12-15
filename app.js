@@ -4647,7 +4647,7 @@ function chatInner(msgs){
    Línea con ❌ = esa semana no le enviaron revisión; si lleva número, el dato se guarda igual
    (decisión de Julián 2026-12-14). Sin número = sin dato. ---------- */
 const DUMP_FIELDS = [['weight_kg', 'Peso', 'kg'], ['waist_cm', 'Cintura', 'cm'], ['hip_cm', 'Cadera', 'cm'], ['body_fat', '% grasa', '%'], ['visceral_fat', 'Visceral', '']];
-function parseSeguimiento(text, fechaManual){
+function parseSeguimiento(text, fechaManual, refSemana){
   const MESES = {enero:0, febrero:1, marzo:2, abril:3, mayo:4, junio:5, julio:6, agosto:7, septiembre:8, setiembre:8, octubre:9, noviembre:10, diciembre:11};
   const iso = (y, m, d) => { const x = new Date(Date.UTC(y, m, d)); return x.getUTCFullYear() === y && x.getUTCMonth() === m && x.getUTCDate() === d ? x.toISOString().slice(0, 10) : null; };
   let fecha = null;
@@ -4655,7 +4655,8 @@ function parseSeguimiento(text, fechaManual){
     || String(text || '').match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b/);
   if (mFecha) fecha = MESES[mFecha[2].toLowerCase()] != null ? iso(+mFecha[3], MESES[mFecha[2].toLowerCase()], +mFecha[1])
     : iso(+mFecha[3] < 100 ? 2000 + +mFecha[3] : +mFecha[3], +mFecha[2] - 1, +mFecha[1]);
-  if (!fecha && /^\d{4}-\d{2}-\d{2}$/.test(fechaManual || '')) fecha = fechaManual;
+  const fechaCabecera = fecha; // fecha de la última semana si viene en el mensaje
+  fecha = /^\d{4}-\d{2}-\d{2}$/.test(fechaManual || '') ? fechaManual : null; // fecha de la semana de referencia elegida
   const RANGO = {weight_kg:[30, 300], waist_cm:[40, 250], hip_cm:[40, 250], body_fat:[2, 70], visceral_fat:[1, 60]};
   const METRICA = [
     [/grasa\s+visceral|visceral/i, 'visceral_fat'],
@@ -4698,27 +4699,81 @@ function parseSeguimiento(text, fechaManual){
     }
     if (/semana/i.test(l) && !/^\d{1,2}\s*[ªº°]?\s*semana\s*:/i.test(l)) avisos.push(`No he entendido esta línea: «${l}»`);
   }
-  const fechaDe = n => { if (!fecha || !ultima) return null; const d = new Date(fecha + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - (ultima - n) * 7); return d.toISOString().slice(0, 10); };
+  // Semana de referencia: aquella cuya fecha se conoce (por defecto la última, como antes).
+  // Todas las demás se colocan de 7 en 7 días desde ella, antes y después; la inicial (0)
+  // queda una semana antes de la 1. Así se pueden meter revisiones antiguas poniendo la
+  // fecha de cualquier semana que se sepa, sin calcular la de la última.
+  const ref = refSemana == null || isNaN(+refSemana) ? ultima : Math.max(0, Math.min(ultima, +refSemana));
+  if (!fecha && ref === ultima) fecha = fechaCabecera;
+  const fechaDe = n => { if (!fecha) return null; const d = new Date(fecha + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + (n - ref) * 7); return d.toISOString().slice(0, 10); };
   const rows = Object.keys(porSemana).map(Number).sort((a, b) => a - b)
     .filter(n => Object.keys(porSemana[n]).length)
     .map(n => ({semana: n, date: fechaDe(n), ...porSemana[n]}));
-  return {fecha, ultima, rows, avisos, sinDato, conCruz};
+  return {fecha, fechaCabecera, ref, ultima, rows, avisos, sinDato, conCruz};
+}
+/* Al volcar sobre una fecha que ya existe NO se pisa ningún valor guardado:
+   solo se completan los campos vacíos. Los valores distintos se devuelven como
+   conflicto para avisar en la vista previa y se conserva lo guardado. */
+function dumpMerge(x, old){
+  const campos = {}, conflictos = [];
+  for (const [k, nombre] of DUMP_FIELDS){
+    if (x[k] == null) continue;
+    if (!old || old[k] == null) campos[k] = x[k];
+    else if (+old[k] !== +x[k]) conflictos.push({campo: k, nombre, nuevo: x[k], guardado: old[k]});
+  }
+  return {campos, conflictos};
 }
 function dumpProgressModal(cid){
   modal(`<h2>Volcar datos en progreso</h2>
     <p class="small muted" style="margin:4px 0 8px">Pega tu mensaje de seguimiento semanal tal cual lo envías. Leo peso, cintura, cadera, % de grasa y grasa visceral, semana a semana, y te enseño lo entendido antes de guardar. No se envía nada al cliente.</p>
     <textarea class="in" id="dumpTxt" rows="10" placeholder="Pega aquí tu mensaje de seguimiento"></textarea>
-    <label class="f" style="margin-top:8px">Fecha de la última semana (solo si no viene en el mensaje)<input class="in" type="date" id="dumpFecha"></label>
+    <div class="grid2" style="margin-top:8px">
+      <label class="f">Esta fecha es de…<select class="in" id="dumpRef"><option value="">La última semana del mensaje</option></select></label>
+      <label class="f">Fecha<input class="in" type="date" id="dumpFecha"></label>
+    </div>
+    <p class="tiny muted" style="margin:6px 0 0">Pon la fecha de la semana que sepas (la inicial, la 1ª, la última…): las demás se colocan solas de 7 en 7 días. Lo que ya tengas guardado no se pisa: solo se completan los huecos.</p>
     <div id="dumpPrev"></div>
     <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="leer">Leer datos</button></div>`, (md, close) => {
     md.querySelector('[data-x=no]').onclick = close;
     const prev = md.querySelector('#dumpPrev'), leer = md.querySelector('[data-x=leer]');
+    const selRef = md.querySelector('#dumpRef'), inFecha = md.querySelector('#dumpFecha');
+    let ultimaConocida = -1, refAnterior = null, previa = false;
+    const nombreSemana = n => n === 0 ? 'la semana inicial' : `la semana ${n}ª`;
+    // Al cambiar la semana de referencia, la fecha se desplaza lo mismo para que
+    // las semanas no se muevan: solo cambia de cuál de ellas es la fecha puesta.
+    selRef.onchange = () => {
+      const nueva = selRef.value === '' ? ultimaConocida : +selRef.value;
+      if (inFecha.value && refAnterior != null && nueva >= 0){
+        const d = new Date(inFecha.value + 'T12:00:00Z');
+        d.setUTCDate(d.getUTCDate() + (nueva - refAnterior) * 7);
+        inFecha.value = d.toISOString().slice(0, 10);
+      }
+      refAnterior = nueva;
+      if (previa) leer.onclick();
+    };
+    inFecha.onchange = () => { if (previa) leer.onclick(); };
     leer.onclick = async () => {
       const txt = md.querySelector('#dumpTxt').value;
       if (!txt.trim()) return toast('Pega primero el mensaje de seguimiento');
-      const r = parseSeguimiento(txt, md.querySelector('#dumpFecha').value);
-      if (!r.rows.length){ prev.innerHTML = `<p class="small" style="margin-top:10px">No he encontrado datos con ese formato. Revisa que vengan los bloques (Peso, Cintura…) y las líneas «1ª semana …».</p>`; return; }
-      if (!r.fecha){ prev.innerHTML = `<p class="small" style="margin-top:10px"><b>Falta la fecha de la última semana.</b> Ponla arriba y pulsa «Leer datos» otra vez: las demás semanas se calculan de 7 en 7 días hacia atrás.</p>`; md.querySelector('#dumpFecha').focus(); return; }
+      const base = parseSeguimiento(txt, null, null);
+      if (!base.rows.length){ previa = false; prev.innerHTML = `<p class="small" style="margin-top:10px">No he encontrado datos con ese formato. Revisa que vengan los bloques (Peso, Cintura…) y las líneas «1ª semana …».</p>`; return; }
+      // Selector con todas las semanas del mensaje (inicial + 1ª…última)
+      if (base.ultima !== ultimaConocida){
+        const elegida = selRef.value;
+        selRef.innerHTML = `<option value="">La última semana del mensaje (${base.ultima}ª)</option>`
+          + Array.from({length: base.ultima + 1}, (_, n) => `<option value="${n}">${n === 0 ? 'Inicial' : 'Semana ' + n + 'ª'}</option>`).join('');
+        if (elegida !== '' && +elegida <= base.ultima) selRef.value = elegida;
+        ultimaConocida = base.ultima;
+      }
+      const ref = selRef.value === '' ? base.ultima : +selRef.value;
+      refAnterior = ref;
+      if (!inFecha.value && ref === base.ultima && base.fechaCabecera) inFecha.value = base.fechaCabecera;
+      const r = parseSeguimiento(txt, inFecha.value, ref);
+      if (!r.fecha){
+        previa = false;
+        prev.innerHTML = `<p class="small" style="margin-top:10px"><b>Falta la fecha de ${esc(nombreSemana(ref))}.</b> Ponla arriba (o elige otra semana de la que sí sepas la fecha) y pulsa «Leer datos» otra vez: las demás se calculan de 7 en 7 días.</p>`;
+        inFecha.focus(); return;
+      }
       leer.disabled = true; leer.textContent = 'Leyendo…';
       const mets = await api.metrics(cid).catch(() => []);
       leer.disabled = false; leer.textContent = 'Leer datos';
@@ -4726,10 +4781,21 @@ function dumpProgressModal(cid){
       const cel = v => v == null ? '<span class="muted">—</span>' : fmtNum(v);
       const sin = r.sinDato.map(s => `${DUMP_FIELDS.find(f => f[0] === s.campo)[1].toLowerCase()} semana ${s.semana}`);
       const cruz = (r.conCruz || []).map(s => `${DUMP_FIELDS.find(f => f[0] === s.campo)[1].toLowerCase()} semana ${s.semana}`);
+      const estado = x => {
+        const old = existe.get(x.date);
+        if (!old) return 'nueva';
+        const m = dumpMerge(x, old);
+        if (m.conflictos.length) return 'ya existe con datos distintos, se conserva lo guardado';
+        return Object.keys(m.campos).length ? 'ya existe, se completa' : 'ya existe, sin cambios';
+      };
+      const conflictos = r.rows.flatMap(x => dumpMerge(x, existe.get(x.date)).conflictos
+        .map(c => `${x.semana === 0 ? 'inicial' : 'semana ' + x.semana + 'ª'} ${c.nombre.toLowerCase()}: en el mensaje ${fmtNum(c.nuevo)}, guardado ${fmtNum(c.guardado)}`));
+      previa = true;
       prev.innerHTML = `
-        <p class="small" style="margin:12px 0 6px"><b>${r.rows.length} ${r.rows.length === 1 ? 'semana' : 'semanas'}</b> · última semana (${r.ultima}) el ${esc(fmtDate(r.fecha, {day:'numeric', month:'long', year:'numeric'}))}. Revisa y guarda:</p>
+        <p class="small" style="margin:12px 0 6px"><b>${r.rows.length} ${r.rows.length === 1 ? 'semana' : 'semanas'}</b> · ${esc(nombreSemana(r.ref))} el ${esc(fmtDate(r.fecha, {day:'numeric', month:'long', year:'numeric'}))}. Revisa y guarda:</p>
         <div class="tbl-wrap"><table class="tbl bodyt"><thead><tr><th>Semana</th><th>Fecha</th>${DUMP_FIELDS.map(f => `<th>${f[1]}</th>`).join('')}<th></th></tr></thead>
-        <tbody>${r.rows.map(x => `<tr><td>${x.semana === 0 ? 'Inicial' : x.semana + 'ª'}</td><td>${esc(fmtDate(x.date))}</td>${DUMP_FIELDS.map(f => `<td>${cel(x[f[0]])}</td>`).join('')}<td class="tiny muted">${existe.has(x.date) ? 'ya existe, se completa' : 'nueva'}</td></tr>`).join('')}</tbody></table></div>
+        <tbody>${r.rows.map(x => `<tr><td>${x.semana === 0 ? 'Inicial' : x.semana + 'ª'}</td><td>${esc(fmtDate(x.date))}</td>${DUMP_FIELDS.map(f => `<td>${cel(x[f[0]])}</td>`).join('')}<td class="tiny muted">${esc(estado(x))}</td></tr>`).join('')}</tbody></table></div>
+        ${conflictos.length ? `<p class="tiny" style="margin:8px 0 0">⚠️ No piso lo que ya tienes guardado, se queda como está: ${esc(conflictos.join(' · '))}.</p>` : ''}
         ${cruz.length ? `<p class="tiny muted" style="margin:8px 0 0">Con ❌ (sin revisión esa semana), el dato se guarda igual: ${esc(cruz.join(' · '))}.</p>` : ''}
         ${sin.length ? `<p class="tiny muted" style="margin:8px 0 0">Sin dato: ${esc(sin.join(' · '))}.</p>` : ''}
         ${r.avisos.length ? `<p class="tiny" style="margin:8px 0 0">⚠️ ${r.avisos.map(esc).join('<br>⚠️ ')}</p>` : ''}
@@ -4737,17 +4803,21 @@ function dumpProgressModal(cid){
       const guardar = prev.querySelector('[data-x=guardar]');
       guardar.onclick = async () => {
         guardar.disabled = true; guardar.textContent = 'Guardando…';
-        let ok = 0;
+        let ok = 0, sinCambio = 0;
         try {
           for (const x of r.rows){
-            const campos = {}; DUMP_FIELDS.forEach(([k]) => { if (x[k] != null) campos[k] = x[k]; });
             const old = existe.get(x.date);
+            const {campos} = dumpMerge(x, old); // nunca pisa valores ya guardados
+            if (old && !Object.keys(campos).length){ sinCambio++; continue; }
             const row = old ? {...old, ...campos} : {id: uid(), client_id: cid, date: x.date, ...campos,
               ...(x.semana === 0 ? {notes: 'Medidas de inicio (volcado del seguimiento)'} : {})};
             delete row._pending;
             await api.saveMetric(row); ok++;
           }
-          close(); toast(`${ok} ${ok === 1 ? 'semana guardada' : 'semanas guardadas'} en progreso`); render();
+          close();
+          toast(ok ? `${ok} ${ok === 1 ? 'semana guardada' : 'semanas guardadas'} en progreso${sinCambio ? ` · ${sinCambio} ya estaba${sinCambio === 1 ? '' : 'n'} igual` : ''}`
+                   : 'Nada nuevo que guardar: ya estaba todo', 5000);
+          render();
         } catch(e){
           guardar.disabled = false; guardar.textContent = 'Guardar en progreso';
           toast(`Guardadas ${ok} de ${r.rows.length}. Error: ${e.message || 'sin conexión'}`, 6000);
