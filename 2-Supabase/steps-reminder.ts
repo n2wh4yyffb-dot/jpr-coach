@@ -1,6 +1,7 @@
 // JPR Coach · función steps-reminder
 // Cada hora la llama la base de datos (pg_cron). A la hora elegida (21:00 por defecto, hora de Madrid)
 // manda un aviso al móvil a cada cliente con Salud conectada que no llega a la meta de pasos.
+// También felicita el cumpleaños a cada cliente activo el día que cumple años.
 // También sirve para que un usuario se mande un aviso de prueba a sí mismo ({"test": true} con su sesión).
 // Verify JWT desactivado: comprueba la clave del cron o la sesión del usuario por su cuenta.
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -205,6 +206,55 @@ async function healthNudge(now: ReturnType<typeof madrid>, force = false) {
   return { results: out };
 }
 
+// ---------- Felicitación de cumpleaños ----------
+// El día del cumpleaños de cada cliente activo, a la hora elegida (9:00 por defecto, hora de Madrid),
+// le llega un mensaje del coach en Mensajes y un aviso al móvil. Una vez al año por cliente:
+// lo enviado se apunta en app_settings.birthday_log {clientId: año}, así aunque el cron pase
+// cada hora no se repite. Si a la hora elegida la función no corrió, sale en la siguiente pasada
+// del mismo día. Quien nació un 29 de febrero lo celebra el 28 en años no bisiestos.
+// Ajustes (Perfil del coach): birthday (on/off), birthday_hour, birthday_text con {nombre} y {edad}.
+const BIRTHDAY_DEFAULT = '¡Feliz cumpleaños, {nombre}! 🎂 Que tengas un día genial, rodeado de los tuyos. Hoy se celebra sin culpa: disfruta, que mañana seguimos a por ello. Un abrazo fuerte 💪';
+function birthdayDue(birth: string | null | undefined, day: string) {
+  const b = String(birth || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b)) return null;
+  const [by, bm, bd] = b.split('-').map(Number), y = +day.slice(0, 4);
+  const chk = new Date(Date.UTC(by, bm - 1, bd));
+  if (chk.getUTCFullYear() !== by || chk.getUTCMonth() !== bm - 1 || chk.getUTCDate() !== bd) return null;
+  if (b > day || by < y - 110) return null;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const md = b.slice(5) === '02-29' && !leap ? '02-28' : b.slice(5);
+  return day.slice(5) === md ? { age: y - by, year: y } : null;
+}
+async function birthdayMessages(now: ReturnType<typeof madrid>, force = false) {
+  const { data: st } = await sb.from('app_settings').select('key, value').in('key', ['birthday', 'birthday_hour', 'birthday_text', 'birthday_log']);
+  const set = Object.fromEntries((st || []).map(x => [x.key, x.value]));
+  const on = set.birthday !== 'off';
+  const hour = Math.min(23, Math.max(0, parseInt(set.birthday_hour ?? '9')));
+  if (!force && (!on || now.hour < hour)) return { skip: `no toca (a las ${hour}:00${on ? '' : ', desactivado'})` };
+  let log: Record<string, number> = {};
+  try { log = JSON.parse(set.birthday_log || '{}') || {}; } catch { /* sin datos */ }
+  const { data: coach } = await sb.from('profiles').select('id, full_name').eq('role', 'coach').limit(1).maybeSingle();
+  if (!coach) return { error: 'sin coach' };
+  const coachName = String(coach.full_name || 'tu coach').trim().split(/\s+/)[0];
+  const { data: clients } = await sb.from('profiles').select('id, full_name, birth_date').eq('role', 'client').eq('status', 'active');
+  const text = String(set.birthday_text || '').trim() ? String(set.birthday_text) : BIRTHDAY_DEFAULT;
+  const out: unknown[] = []; let changed = false;
+  for (const c of clients || []) {
+    const due = birthdayDue(c.birth_date, now.day);
+    if (!due) continue;
+    if (log[c.id] === due.year) { out.push({ c: c.id, skip: 'ya felicitado este año' }); continue; }
+    const name = String(c.full_name || '').trim().split(/\s+/)[0];
+    const body = text.replace(/\{nombre\}/gi, name).replace(/\{edad\}/gi, String(due.age)).replace(/\s+,/g, ',').trim();
+    const { error } = await sb.from('messages').insert({ client_id: c.id, sender_id: coach.id, body });
+    if (error) { out.push({ c: c.id, error: error.message }); continue; }
+    const r = await pushTo(c.id, { title: `Mensaje de ${coachName}`, body: body.length > 160 ? body.slice(0, 157) + '…' : body, url: APP_URL + '?go=chat', tag: 'cumpleanos-' + due.year });
+    log[c.id] = due.year; changed = true;
+    out.push({ c: c.id, sent_msg: true, age: due.age, ...r });
+  }
+  if (changed) await sb.from('app_settings').upsert({ key: 'birthday_log', value: JSON.stringify(log), updated_at: new Date().toISOString() });
+  return { results: out };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
@@ -232,6 +282,15 @@ Deno.serve(async (req) => {
     return json({ ok: true, ...r });
   }
 
+  if (body.birthday_now) {
+    const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+    const { data: u } = await sb.auth.getUser(jwt);
+    if (!u?.user) return json({ ok: false, error: 'Sin sesión' }, 401);
+    const { data: me } = await sb.from('profiles').select('role').eq('id', u.user.id).maybeSingle();
+    if (me?.role !== 'coach') return json({ ok: false, error: 'Solo el coach' }, 403);
+    return json({ ok: true, birthday: await birthdayMessages(madrid(), true) });
+  }
+
   if (body.nudge_now) {
     const jwt = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
     const { data: u } = await sb.auth.getUser(jwt);
@@ -244,13 +303,14 @@ Deno.serve(async (req) => {
   if (!CRON_KEY || req.headers.get('x-cron-key') !== CRON_KEY) return json({ ok: false, error: 'No autorizado' }, 401);
   const checkin = await checkinReminders(madrid(), body.force_checkin === true).catch(e => ({ error: String(e) }));
   const nudge = await healthNudge(madrid()).catch(e => ({ error: String(e) }));
+  const birthday = await birthdayMessages(madrid()).catch(e => ({ error: String(e) }));
   const { data: st } = await sb.from('app_settings').select('key, value').in('key', ['steps_reminder', 'steps_goal', 'steps_hour']);
   const set = Object.fromEntries((st || []).map(x => [x.key, x.value]));
   const on = (set.steps_reminder ?? 'on') !== 'off';
   const goal = Math.max(1000, parseInt(set.steps_goal) || 10000);
   const hour = Math.min(23, Math.max(0, parseInt(set.steps_hour ?? '21')));
   const now = madrid();
-  if (!body.force && (!on || now.hour !== hour)) return json({ ok: true, skip: `${now.hm}: no toca (aviso a las ${hour}:00${on ? '' : ', desactivado'})`, checkin, nudge });
+  if (!body.force && (!on || now.hour !== hour)) return json({ ok: true, skip: `${now.hm}: no toca (aviso a las ${hour}:00${on ? '' : ', desactivado'})`, checkin, nudge, birthday });
 
   const { data: links } = await sb.from('health_links').select('client_id, metrics, last_sync_at');
   const out: unknown[] = [];
@@ -268,5 +328,5 @@ Deno.serve(async (req) => {
     await sb.from('health_reminders').upsert({ client_id: l.client_id, day: now.day, steps: row.steps, goal, sent: r.sent });
     out.push({ c: l.client_id, steps: row.steps, ...r });
   }
-  return json({ ok: true, day: now.day, goal, results: out, checkin, nudge });
+  return json({ ok: true, day: now.day, goal, results: out, checkin, nudge, birthday });
 });

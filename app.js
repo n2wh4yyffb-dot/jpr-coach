@@ -264,6 +264,29 @@ function renewalOf(c, on = today()){
     : {kind: 'done', end, weeks: b.weeks, daysOver: -left, tag: '🔁 Terminado',
        reason: `🔁 Bloque terminado hace ${-left} ${-left === 1 ? 'día' : 'días'}`};
 }
+/* Cumpleaños: la fecha ya se guarda en profiles.birth_date (la pide el formulario
+   de inicio y se puede corregir en la Ficha y en el Perfil del cliente).
+   El mensaje automático lo envía steps-reminder el día del cumpleaños a la hora
+   elegida en el Perfil del coach (birthday / birthday_hour / birthday_text en
+   app_settings; birthday_log {clientId: año} lo escribe la función para no
+   repetir). Quien nació un 29 de febrero lo celebra el 28 en años no bisiestos. */
+const BIRTHDAY_DEFAULT = '¡Feliz cumpleaños, {nombre}! 🎂 Que tengas un día genial, rodeado de los tuyos. Hoy se celebra sin culpa: disfruta, que mañana seguimos a por ello. Un abrazo fuerte 💪';
+const birthdayCfg = () => { const st = S.settings || {}; return {on: st.birthday !== 'off', hour: String(st.birthday_hour || '9'),
+  text: (st.birthday_text || '').trim() ? st.birthday_text : BIRTHDAY_DEFAULT}; };
+function validBirthDate(v, on = today()){
+  if (!v) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = parseDate(v);
+  return isoOf(d) === v && v <= on && +v.slice(0, 4) >= +on.slice(0, 4) - 110;
+}
+function birthdayOf(c, on = today()){
+  const b = String(c?.birth_date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(b) || !validBirthDate(b, on)) return null;
+  const y = +on.slice(0, 4), leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const md = b.slice(5) === '02-29' && !leap ? '02-28' : b.slice(5);
+  return {today: on.slice(5) === md, age: y - +b.slice(0, 4), md};
+}
+const birthdaysToday = (clients, on = today()) => (clients || []).filter(c => c.status === 'active' && birthdayOf(c, on)?.today);
 function blockHTML(c, asCoach){
   const st = blockState(c.id), fD = s => fmtDate(s, {day:'numeric', month:'short', year:'numeric'});
   if (!st) return asCoach ? `<div class="card row between" style="gap:10px;margin-bottom:12px"><div class="grow"><b>Semana del bloque</b>
@@ -569,6 +592,7 @@ function SupabaseAPI(){
     async pushDelete(endpoint){ return ok(await sb.from('push_subs').delete().eq('endpoint', endpoint)); },
     async pushCount(cid){ const {count, error} = await sb.from('push_subs').select('id', {count: 'exact', head: true}).eq('user_id', cid); if (error) throw error; return count || 0; },
     lastReminder: cid => sb.from('health_reminders').select('*').eq('client_id', cid).order('day', {ascending: false}).limit(1).maybeSingle().then(ok),
+    async birthdayNow(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {birthday_now: true}}); if (error) throw new Error('No se han podido enviar las felicitaciones'); return data; },
     async nudgeNow(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {nudge_now: true}}); if (error) throw new Error('No se han podido enviar los avisos'); return data; },
     async notify(n){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {notify: n}}); if (error) throw error; return data; },
     async pushTest(){ const {data, error} = await sb.functions.invoke('steps-reminder', {body: {test: true}}); if (error) throw new Error('No se ha podido enviar el aviso de prueba'); return data; },
@@ -734,6 +758,7 @@ function DemoAPI(){
     lastReminder: cid => wait(cid === 'demo-ana' ? {day: isoDaysAgo(1), steps: 7420, goal: 10000, sent: 1} : null),
     async pushTest(){ return wait({ok: true}); },
     async translate(texts, lang, source = 'es', html = false){ return wait(texts.map(t => `[${lang}] ${t}`)); },
+    async birthdayNow(){ return wait({ok: true, birthday: {results: []}}); },
     async nudgeNow(){ return wait({ok: true, nudge: {results: []}}); },
     mealPicks: (cid, n = 14) => wait((db.meal_picks || []).filter(x => x.client_id === cid && x.day >= isoDaysAgo(n)).sort((a, b) => b.day.localeCompare(a.day))),
     async mealPickSave(cid, day, picks, nutId){ db.meal_picks = (db.meal_picks || []).filter(x => !(x.client_id === cid && x.day === day)); db.meal_picks.push({client_id: cid, day, picks, nutrition_id: nutId || null, updated_at: now()}); save(); return wait(true); },
@@ -1672,6 +1697,7 @@ VIEWS.clients = async () => {
     const hb = r.picks?._habits; if (!hb) return; habEver[r.client_id] = true;
     if (r.day >= isoDaysAgo(6)) hab7[r.client_id] = (hab7[r.client_id] || 0) + Object.values(hb).filter(v => v === 1).length; });
   const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll());
+  const bdays = birthdaysToday(clients);
   const inQueue = {}; queue.forEach(q => { inQueue[q.client.id] = true; });
   const risks = {};
   clients.forEach(c => {
@@ -1698,7 +1724,7 @@ VIEWS.clients = async () => {
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -1709,6 +1735,13 @@ VIEWS.clients = async () => {
       <div class="stat"><small>Entrenaron 7 días</small><b>${trained7}</b><i class="muted">de ${trCl.length}</i></div>
       <div class="stat"><small>Pagos fallidos</small><b class="${bills.some(b => payState(b).k === 'late') ? 'up' : ''}">${bills.filter(b => payState(b).k === 'late').length}</b></div>
     </div>
+    ${bdays.length ? `<div class="sec-title">🎂 Cumpleaños hoy<span class="r muted">${bdays.length}</span></div>
+    <div class="list">${bdays.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
+      ${avatarHTML(c)}
+      <div class="grow"><b>${esc(c.full_name || c.email)}</b>
+        <div class="small muted">Cumple ${birthdayOf(c).age} años hoy${birthdayCfg().on ? ` · la felicitación automática sale a las ${esc(birthdayCfg().hour)}:00` : ' · felicitación automática desactivada'}</div></div>
+      <button class="btn gold sm" data-act="birthdayMsg" data-id="${esc(c.id)}" data-name="${esc(firstName(c.full_name))}">${icon('chat')} Escribirle</button>
+      </div>`).join('')}</div>` : ''}
     ${queue.length ? `<div class="sec-title">Revisiones pendientes<span class="r muted">${queue.length} · por orden de envío</span></div>
     <div class="list">${queue.map((q, i) => `<div class="card tap item" data-act="openReview" data-id="${esc(q.client.id)}">
       <span class="badge gold" style="flex:0 0 auto">${i + 1}º</span>
@@ -1843,6 +1876,25 @@ async function nudgeSave(fn){
   await api.saveSetting('health_nudge_text', fn.text.value.trim() || NUDGE_TEXT); await api.saveSetting('health_nudge_skip', JSON.stringify(skip));
   await refreshSettings();
 }
+function birthdayHTML(cl){
+  const bc = birthdayCfg(), act = cl.filter(c => c.status === 'active');
+  const hoy = birthdaysToday(cl), sin = act.filter(c => !birthdayOf(c));
+  const prox = act.map(c => ({c, b: birthdayOf(c)})).filter(x => x.b && !x.b.today)
+    .map(x => ({...x, d: dayDiff(today(), `${today().slice(0, 4)}-${x.b.md}`)})).filter(x => x.d > 0 && x.d <= 30)
+    .sort((a, b) => a.d - b.d);
+  return `<div class="sec-title">Cumpleaños</div>
+  <form class="card stack" id="fBirthday">
+    <p class="small muted" style="margin:0">El día del cumpleaños de cada cliente activo le llega este mensaje en Mensajes, como si lo escribieras tú, y un aviso al móvil. Una vez al año por cliente. La fecha sale de su Ficha (la pide el formulario de inicio al entrar).</p>
+    <div class="grid2"><label class="f">Felicitación automática<select class="in" name="on"><option value="on" ${bc.on ? 'selected' : ''}>Activada</option><option value="off" ${bc.on ? '' : 'selected'}>Desactivada</option></select></label>
+      <label class="f">Hora del envío<select class="in" name="hour">${[8,9,10,11,12,13].map(h => `<option value="${h}" ${bc.hour === String(h) ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label></div>
+    <label class="f">Mensaje<textarea class="in" name="text" rows="5" maxlength="1000">${esc(bc.text)}</textarea></label>
+    <p class="tiny muted" style="margin:-4px 0 0">{nombre} se cambia por el nombre de cada cliente y {edad} por los años que cumple. Si lo dejas vacío y guardas, vuelve el mensaje original. A un cliente en otro idioma el mensaje se le traduce solo en el chat; el aviso al móvil le llega en español.</p>
+    ${hoy.length ? `<p class="small" style="margin:0">🎂 <b>Hoy cumplen años:</b> ${hoy.map(c => esc(c.full_name || c.email)).join(', ')}.</p>` : ''}
+    ${prox.length ? `<p class="small muted" style="margin:0">Próximos 30 días: ${prox.map(x => `${esc(firstName(x.c.full_name) || x.c.email)} (${fmtDate(`${today().slice(0, 4)}-${x.b.md}`)})`).join(' · ')}.</p>` : ''}
+    ${sin.length ? `<p class="small muted" style="margin:0">Sin fecha de nacimiento (${sin.length}): ${sin.map(c => esc(c.full_name || c.email)).join(', ')}. Sin fecha no les llega la felicitación: pónsela en su Ficha.</p>` : '<p class="small muted" style="margin:0">Todos tus clientes activos tienen fecha de nacimiento.</p>'}
+    <div class="grid2"><button class="btn light" type="button" data-act="birthdayNow">Enviar ahora a quien cumpla hoy</button><button class="btn" type="submit">${icon('check')} Guardar</button></div>
+  </form>`;
+}
 VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await welcomeText(true); await refreshSettings();
   const [ncl, nhov] = await Promise.all([api.clients().catch(() => []), api.healthOverview().catch(() => ({links: []}))]);
   return shell('Perfil', `
@@ -1888,6 +1940,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <p class="tiny muted" style="margin:-4px 0 0">Cada día a esa hora (hora de España), los clientes con Salud conectada que no lleguen a la meta reciben un aviso en el móvil, si han activado los avisos en su Perfil. Se cuenta con los pasos del último envío recibido.</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
+  ${birthdayHTML(ncl)}
   ${nudgeHTML(ncl, nhov.links || [])}
   <div class="sec-title">Formulario de inicio</div>
   <div class="card row between" style="gap:12px"><div class="grow"><b>Preguntas para clientes nuevos</b><div class="small muted">${(S.settings || {}).intake_form ? 'Tu versión personalizada' : 'Versión original'} · ${IFS().length} apartados. Cambia, añade o quita apartados, preguntas y opciones.</div></div>
@@ -1948,6 +2001,14 @@ VIEWS.coachProfile.mount = () => {
     if (!(g >= 1000 && g <= 50000)) return toast('Pon una meta entre 1.000 y 50.000 pasos');
     try { await api.saveSetting('steps_reminder', fs.on.value); await api.saveSetting('steps_goal', String(g)); await api.saveSetting('steps_hour', fs.hour.value); await refreshSettings(); toast('Aviso de pasos guardado'); } catch(err){ toast(err.message); }
   };
+  const fb = $('#fBirthday');
+  if (fb) fb.onsubmit = async e => { e.preventDefault(); const b = fb.querySelector('[type=submit]'); b.disabled = true;
+    try {
+      await api.saveSetting('birthday', fb.on.value); await api.saveSetting('birthday_hour', fb.hour.value);
+      await api.saveSetting('birthday_text', fb.text.value.trim()); await refreshSettings(); fb.text.value = birthdayCfg().text;
+      toast(fb.on.value === 'on' ? `Cumpleaños guardado. La felicitación sale a las ${fb.hour.value}:00.` : 'Cumpleaños guardado (desactivado)', 3500);
+    } catch(err){ toast(err.message); }
+    b.disabled = false; };
   const fn = $('#fNudge');
   if (fn) fn.onsubmit = async e => { e.preventDefault(); const b = fn.querySelector('[type=submit]'); b.disabled = true;
     try { await nudgeSave(fn); toast(fn.on.value === 'on' ? `Aviso guardado. Se envía a las ${fn.hour.value}:00 a quien le toque.` : 'Aviso guardado (desactivado)', 3500); } catch(err){ toast(err.message); }
@@ -2144,6 +2205,7 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Estado<select class="in" name="status">${[['pending','Pendiente'],['active','Activo'],['paused','En pausa']].map(([v,l]) => `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <div class="grid2"><label class="f">Fecha de nacimiento<input class="in" name="birth_date" type="date" value="${esc(c.birth_date)}"></label>
     <label class="f">Altura (cm)<input class="in" name="height_cm" inputmode="decimal" value="${esc(c.height_cm)}"></label></div>
+    <p class="tiny muted" style="margin:-4px 0 0">${c.birth_date ? 'Con esta fecha le llega la felicitación automática de cumpleaños (se configura en tu Perfil).' : 'Sin fecha de nacimiento no le llega la felicitación automática de cumpleaños.'}</p>
     <label class="f">Objetivo<input class="in" name="goal" value="${esc(c.goal)}"></label>
     <label class="f">Idioma de su app${langSelectHTML(c.lang)}</label>
     <p class="tiny muted" style="margin:-4px 0 0">Tú lo sigues viendo todo en español. Él ve la app, sus planes y tus mensajes en su idioma, y sus mensajes te llegan traducidos al español.</p>
@@ -2176,6 +2238,7 @@ VIEWS.client.mount = () => {
   if (f) f.onsubmit = async e => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
+    if (!validBirthDate(fd.birth_date)) return toast('Revisa la fecha de nacimiento: no puede ser futura ni de hace más de 110 años.', 4000);
     const ck = fd.ck_every, ckDay = fd.ck_day, svc = fd.svc; delete fd.ck_every; delete fd.ck_day; delete fd.svc;
     const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
     delete fd.block_start; delete fd.block_weeks;
@@ -4524,6 +4587,7 @@ VIEWS.profile.mount = () => {
   const f = $('#fMe');
   f.onsubmit = async e => {
     e.preventDefault(); const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
+    if (!validBirthDate(fd.birth_date)) return toast('Revisa tu fecha de nacimiento.', 4000);
     try { S.me = await api.updateProfile(S.me.id, fd, false); toast('Datos guardados'); render(); } catch(err){ toast(err.message); }
   };
 };
@@ -5556,6 +5620,19 @@ const ACT = {
     try { const reg = await swReady(); const sub = await reg.pushManager.getSubscription(); if (sub){ await api.pushDelete(sub.endpoint).catch(() => {}); await sub.unsubscribe(); } toast('Avisos desactivados'); render(); }
     catch(err){ toast(err.message); }
   },
+  async birthdayNow(el){
+    const fb = $('#fBirthday'); if (!fb) return;
+    if (!(await confirmBox('Enviar la felicitación ahora', 'Se guardan los cambios y el mensaje sale ya a quien cumpla años hoy y aún no lo haya recibido este año. A quien ya lo recibió no se le repite.', 'Enviar'))) return;
+    el.disabled = true;
+    try {
+      await api.saveSetting('birthday', fb.on.value); await api.saveSetting('birthday_hour', fb.hour.value);
+      await api.saveSetting('birthday_text', fb.text.value.trim()); await refreshSettings();
+      const r = await api.birthdayNow(); const sent = ((r && r.birthday && r.birthday.results) || []).filter(x => x.sent_msg).length;
+      toast(sent ? `Felicitación enviada a ${sent === 1 ? '1 cliente' : `${sent} clientes`}` : 'Nadie cumple años hoy o ya la habían recibido', 3500);
+      await refreshSettings(); render();
+    } catch(err){ toast(err.message); }
+    el.disabled = false;
+  },
   async nudgeNow(el){
     const fn = $('#fNudge'); if (!fn) return;
     const n = [...fn.querySelectorAll('input[name^=sk_]')].filter(x => !x.checked).length;
@@ -5592,6 +5669,12 @@ const ACT = {
   hMetric: el => { S.p.hm = el.dataset.v; const h = S.cache.health, box = $('#healthBox'); if (h?.link && box) box.innerHTML = healthBoxHTML(h.link, h.days, S.me.role === 'coach'); },
   healthAsk: () => { S.p.tab = 'chat'; S.p.prefill = `Hola. Si te parece bien, conecta la app de salud de tu iPhone en JPR Coach: Perfil › Conectar mi salud. Así veo tus pasos, tu sueño y tus pulsaciones en reposo, y ajusto mejor tu plan. Eliges tú qué compartes y lo puedes quitar cuando quieras.`; render(); },
 
+  // Cumpleaños: abre su chat con una felicitación personal escrita, sin enviar
+  birthdayMsg(el, ev){
+    ev.stopPropagation();
+    const name = el.dataset.name || '';
+    go('client', {id: el.dataset.id, tab: 'chat', prefill: `¡Feliz cumpleaños, ${name}! 🎂 Te escribo en persona para desearte un día genial.`.replace(', !', '!')});
+  },
   // Renovación del bloque: abre el chat con el mensaje escrito, sin enviar
   renewMsg(el){
     const c = S.cache.client?.id === el.dataset.id ? S.cache.client : {id: el.dataset.id, status: 'active'};
