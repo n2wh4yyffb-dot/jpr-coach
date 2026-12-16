@@ -1814,12 +1814,13 @@ function showWelcome({title, body}, name, onDone, {intro = null, form = false} =
   const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
   b.onclick = () => { w.classList.add('out'); intro?.classList.add('out'); setTimeout(() => { w.remove(); intro?.remove(); }, 250); onDone && onDone(); };
 }
-/* Vídeo de entrada con el logo y música: solo la primera vez que el cliente entra.
+/* Vídeo de entrada con el logo y música: lo ve cada cliente activo una vez en su
+   próxima apertura, sea nuevo o veterano, y también el coach una vez para comprobarlo.
    Si el móvil no deja ponerlo con sonido solo, sale "Toca para empezar". Si el vídeo no carga, se salta.
    Al terminar (o al tocar Saltar) se queda de fondo, sin sonido y en bucle con el logo ya montado, detrás de la bienvenida. */
 const INTRO_LOOP = 7;
 /* El vídeo viaja en base64 dentro de assets/intro.js (la publicación no acepta binarios);
-   se carga solo la primera vez que un cliente entra, no en cada visita. */
+   se carga solo cuando toca mostrarlo, no en cada visita. */
 function introSrc(){
   return new Promise(res => {
     const make = () => {
@@ -1859,16 +1860,45 @@ async function playIntro(){
   });
 }
 const WKEY = id => 'jpr-welcomed-' + id;
+/* Marca del vídeo del logo, por cliente y dispositivo: clave nueva (v2) para que
+   también lo vean una vez los veteranos que ya vieron la bienvenida. Si en el mismo
+   móvil entra otro cliente, su clave es distinta y también lo ve una vez. */
+const INTRO_KEY = id => 'jpr-intro-vista-v2-' + id;
+const introShownSession = new Set();   // por si el móvil no deja guardar en localStorage
+const introSeen = id => {
+  if (introShownSession.has(id)) return true;
+  try { return !!localStorage.getItem(INTRO_KEY(id)); } catch(e){ return false; }
+};
+const introMarkSeen = id => {
+  introShownSession.add(id);
+  try { localStorage.setItem(INTRO_KEY(id), '1'); } catch(e){}
+};
 async function maybeWelcome(){
   const me = S.me;
-  if (document.querySelector('.welcome')) return;
-  if (!me || me.role !== 'client' || me.status !== 'active') return;
+  if (document.querySelector('.welcome, .intro')) return;
+  if (!me) return;
+  const introPending = !introSeen(me.id);
+  if (me.role === 'coach'){
+    // El coach también lo ve una vez, para comprobarlo tal como lo ven los clientes.
+    if (!introPending) return;
+    const intro = await playIntro();
+    if (!intro) return;   // si el vídeo falla no se marca: lo intentará en la próxima apertura
+    introMarkSeen(me.id);
+    showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro});
+    return;
+  }
+  if (me.role !== 'client' || me.status !== 'active') return;
   const txt = await welcomeText(!trainingOn());
   let seen = !!me.welcomed_at; try { if (localStorage.getItem(WKEY(me.id))) seen = true; } catch(e){}
-  if (txt.mode === 'first' && seen) return;
-  if (document.querySelector('.intro')) return;
-  const intro = seen ? null : await playIntro();   // el vídeo, solo la primera vez que entra
+  const welcomeDue = !(txt.mode === 'first' && seen);
+  if (!welcomeDue && !introPending) return;
+  if (document.querySelector('.welcome, .intro')) return;
+  const intro = introPending ? await playIntro() : null;
+  if (intro) introMarkSeen(me.id);
+  // Veterano sin bienvenida pendiente: si el vídeo falló, no se le enseña nada y se reintenta al abrir otra vez.
+  if (!welcomeDue && !intro) return;
   showWelcome(txt, me.full_name, async () => {
+    if (me.welcomed_at) return;   // veterano: no tocar su fecha de bienvenida original
     try { localStorage.setItem(WKEY(me.id), '1'); } catch(e){}
     try { S.me = await api.updateProfile(me.id, {welcomed_at: new Date().toISOString()}, false) || S.me; localStorage.removeItem(WKEY(me.id)); } catch(e){}
   }, {intro, form: !!S.intakeReq});
