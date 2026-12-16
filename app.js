@@ -3562,6 +3562,9 @@ function calcOption(o){
   // "pan de hamburguesa integral (60 g)": la cantidad entre paréntesis cuenta si no hay otra
   t = t.replace(/(^|\+\s*|,\s*)(?!(?:un|una|uno|medio|media|dos|tres|cuatro)\s)([^\s\d+(,½¼][^\d+(,½¼]{2,59}?)\s*\((?:unos\s+|aprox\.?\s+)?(\d+(?:[.,]\d+)?)\s*(g|ml)\)/gi, '$1$3 $4 de $2');
   t = t.replace(/\((\d+(?:[.,]\d+)?)\s*(g|ml)\s+de\s+([^)]+)\)/gi, '+ $1 $2 de $3');
+  // "Bocadillo para el barco: 90 g de pan + …": se quita solo la etiqueta y el pan cuenta;
+  // sin cantidad tras los dos puntos ("1 bocadillo de jamón") se descarta el tramo, como antes
+  t = t.replace(/(^|\+)\s*\d*\s*bocadillo[^+:]*:\s*(?=\d)/gi, '$1');
   t = t.replace(/(^|\+)\s*\d*\s*bocadillo[^+]*?(?=\+|$)/gi, '$1');
   t = t.replace(/caf[eé] con leche/i, 'café + 150 ml de leche').replace(/\+\s*\+/g, '+');
   t = t.replace(/^[^:+]{2,40}:\s*(?=\d)/, m => /\d/.test(m) ? '' : m);
