@@ -2030,6 +2030,10 @@ const WKEY = id => 'jpr-welcomed-' + id;
    y música seguida sin corte) para que lo vean una vez todos, también quien ya vio
    la versión anterior. Si en el mismo móvil entra otro cliente, su clave es distinta. */
 const INTRO_KEY = id => 'jpr-intro-vista-v4-' + id;
+/* Repetición puntual solo para el coach (2026-12-16): Julián quiere comprobar
+   otra vez el logo con la bienvenida tras el arreglo. Clave aparte para no
+   repetirla a los clientes que ya vieron la versión corregida. */
+const INTRO_COACH_REPEAT_KEY = id => 'jpr-intro-coach-repetir-20261216-' + id;
 const introShownSession = new Set();   // por si el móvil no deja guardar en localStorage
 const introSeen = id => {
   if (introShownSession.has(id)) return true;
@@ -2039,17 +2043,27 @@ const introMarkSeen = id => {
   introShownSession.add(id);
   try { localStorage.setItem(INTRO_KEY(id), '1'); } catch(e){}
 };
+const introCoachRepeatSeen = id => {
+  if (introShownSession.has('coach-repeat-' + id)) return true;
+  try { return !!localStorage.getItem(INTRO_COACH_REPEAT_KEY(id)); } catch(e){ return false; }
+};
+const introCoachRepeatMarkSeen = id => {
+  introShownSession.add('coach-repeat-' + id);
+  try { localStorage.setItem(INTRO_COACH_REPEAT_KEY(id), '1'); } catch(e){}
+};
 async function maybeWelcome(){
   const me = S.me;
   if (document.querySelector('.welcome, .intro')) return;
   if (!me) return;
   const introPending = !introSeen(me.id);
   if (me.role === 'coach'){
-    // El coach también lo ve una vez, para comprobarlo tal como lo ven los clientes.
-    if (!introPending) return;
+    // El coach lo ve una vez y, con la clave puntual de arriba, otra vez para
+    // comprobar el arreglo. Los clientes siguen solo con su clave v4.
+    if (introCoachRepeatSeen(me.id)) return;
     const intro = await playIntro();
     if (!intro) return;   // si el vídeo falla no se marca: lo intentará en la próxima apertura
     introMarkSeen(me.id);
+    introCoachRepeatMarkSeen(me.id);
     showIntroFinal(me.full_name, false, () =>
       showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro}), intro);
     return;
