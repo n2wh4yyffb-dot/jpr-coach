@@ -1814,6 +1814,25 @@ function showWelcome({title, body}, name, onDone, {intro = null, form = false} =
   const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
   b.onclick = () => { w.classList.add('out'); intro?.classList.add('out'); setTimeout(() => { w.remove(); intro?.remove(); }, 250); onDone && onDone(); };
 }
+/* Final del vídeo del logo: mensaje corto en blanco desplegándose línea a línea
+   sobre el fondo final del vídeo, con el botón en el rojo del logo (sin verde).
+   Al tocar Empezar sigue la tarjeta larga de bienvenida si toca verla. */
+function showIntroFinal(name, female, onDone){
+  const first = firstName(name);
+  const lines = [
+    `${female ? 'Bienvenida' : 'Bienvenido'} a tu plan${first ? `, ${esc(first)}` : ''}.`,
+    'Tú pones las ganas,',
+    'yo pongo el camino.',
+    'Empezamos.',
+  ];
+  const w = document.createElement('div'); w.className = 'welcome intro-final'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+  w.innerHTML = `<div class="intro-final-in">${lines.map((l, i) =>
+    `<p class="intro-final-line${i === 0 ? ' big' : ''}" style="--d:${(0.15 + i * 0.55).toFixed(2)}s">${l}</p>`).join('')}
+    <button class="intro-final-btn" data-x="go" style="--d:${(0.15 + lines.length * 0.55).toFixed(2)}s">Empezar</button></div>`;
+  document.body.appendChild(w);
+  const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
+  b.onclick = () => { w.classList.add('out'); setTimeout(() => w.remove(), 250); onDone && onDone(); };
+}
 /* Vídeo de entrada con el logo y música: lo ve cada cliente activo una vez en su
    próxima apertura, sea nuevo o veterano, y también el coach una vez para comprobarlo.
    Si el móvil no deja ponerlo con sonido solo, sale "Toca para empezar". Si el vídeo no carga, se salta.
@@ -1860,10 +1879,10 @@ async function playIntro(){
   });
 }
 const WKEY = id => 'jpr-welcomed-' + id;
-/* Marca del vídeo del logo, por cliente y dispositivo: clave nueva (v2) para que
-   también lo vean una vez los veteranos que ya vieron la bienvenida. Si en el mismo
-   móvil entra otro cliente, su clave es distinta y también lo ve una vez. */
-const INTRO_KEY = id => 'jpr-intro-vista-v2-' + id;
+/* Marca del vídeo del logo, por cliente y dispositivo: clave nueva (v3, con el
+   mensaje final) para que lo vean una vez todos, también quien ya vio la versión
+   sin mensaje. Si en el mismo móvil entra otro cliente, su clave es distinta. */
+const INTRO_KEY = id => 'jpr-intro-vista-v3-' + id;
 const introShownSession = new Set();   // por si el móvil no deja guardar en localStorage
 const introSeen = id => {
   if (introShownSession.has(id)) return true;
@@ -1884,7 +1903,8 @@ async function maybeWelcome(){
     const intro = await playIntro();
     if (!intro) return;   // si el vídeo falla no se marca: lo intentará en la próxima apertura
     introMarkSeen(me.id);
-    showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro});
+    showIntroFinal(me.full_name, false, () =>
+      showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro}));
     return;
   }
   if (me.role !== 'client' || me.status !== 'active') return;
@@ -1893,15 +1913,25 @@ async function maybeWelcome(){
   const welcomeDue = !(txt.mode === 'first' && seen);
   if (!welcomeDue && !introPending) return;
   if (document.querySelector('.welcome, .intro')) return;
+  // Sexo del formulario de inicio, para «Bienvenida» a las clientas; si no consta, genérico.
+  if (introPending && !S.intake?.answers?.sex){ try { S.intake = await api.intake(me.id) || S.intake; } catch(e){} }
+  const female = S.intake?.answers?.sex === 'Mujer';
   const intro = introPending ? await playIntro() : null;
   if (intro) introMarkSeen(me.id);
   // Veterano sin bienvenida pendiente: si el vídeo falló, no se le enseña nada y se reintenta al abrir otra vez.
   if (!welcomeDue && !intro) return;
-  showWelcome(txt, me.full_name, async () => {
+  const card = () => showWelcome(txt, me.full_name, async () => {
     if (me.welcomed_at) return;   // veterano: no tocar su fecha de bienvenida original
     try { localStorage.setItem(WKEY(me.id), '1'); } catch(e){}
     try { S.me = await api.updateProfile(me.id, {welcomed_at: new Date().toISOString()}, false) || S.me; localStorage.removeItem(WKEY(me.id)); } catch(e){}
   }, {intro, form: !!S.intakeReq});
+  if (!intro) return card();   // sin vídeo (ya visto o falló): tarjeta de siempre, sin bloquear
+  // Con vídeo: primero el mensaje corto sobre su fondo y después la tarjeta larga
+  // con la explicación de Entreno/Dieta/Hoy; el veterano sin tarjeta cierra ahí.
+  showIntroFinal(me.full_name, female, () => {
+    if (welcomeDue) return card();
+    intro.classList.add('out'); setTimeout(() => intro.remove(), 250);
+  });
 }
 
 /* ---------- Aviso automático para conectar Salud ----------
