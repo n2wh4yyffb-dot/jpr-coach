@@ -704,6 +704,8 @@ function SupabaseAPI(){
     },
     // Aviso por Telegram al coach (función risk-alert; ver 2-Supabase/risk-alert.ts)
     async riskAlert(clients){ const {data, error} = await sb.functions.invoke('risk-alert', {body: {clients}}); if (error) throw error; return data; },
+    // Informe de revisión del plan a Bombón por Telegram (función review-notify)
+    async reviewNotify(report){ const {data, error} = await sb.functions.invoke('review-notify', {body: {report}}); if (error) throw await fnError(error); return data; },
     async checkout(){ const {data, error} = await sb.functions.invoke('create-checkout', {body: {}}); if (error) throw await fnError(error); return data; },
     async portal(){ const {data, error} = await sb.functions.invoke('customer-portal', {body: {}}); if (error) throw await fnError(error); return data; },
   };
@@ -830,6 +832,7 @@ function DemoAPI(){
       picks: (db.meal_picks || []).filter(x => x.day >= isoDaysAgo(21)),
       ckMsgs: db.messages.filter(m => /^Check-in/.test(m.body || ''))}); },
     async riskAlert(){ return wait({ok: true, demo: true}); },
+    async reviewNotify(){ return wait({ok: true, demo: true}); },
     async checkout(){
       const b = db.billing.find(x => x.client_id === sess);
       if (!b || !b.amount_cents) throw new Error('Tu coach todavía no ha configurado tu plan de pago.');
@@ -4039,15 +4042,26 @@ async function reviewTrainPlan(p){
   await Promise.all(checks);
   return {errs, warns, lines, summary: `${days.length} ${days.length === 1 ? 'día' : 'días'}, ${nEx} ejercicios, ${nVid} vídeos enlazados y comprobados.`};
 }
-function reviewModal(titulo, r){
+function reviewModal(titulo, r, meta = {}){
   const li = (arr, color) => arr.map(x => `<li style="margin:4px 0;color:${color}">${esc(x)}</li>`).join('');
   modal(`<h2>${esc(titulo)}</h2>
     ${r.errs.length ? `<p style="color:#b3261e"><b>${r.errs.length} ${r.errs.length === 1 ? 'error' : 'errores'} a corregir:</b></p><ul style="padding-left:18px;margin:6px 0">${li(r.errs, '#b3261e')}</ul>`
       : `<p style="color:#1c7c3c"><b>Sin errores.</b> Todo cuadra.</p>`}
     ${r.warns.length ? `<p style="color:#9a6a00;margin-top:10px"><b>Avisos:</b></p><ul style="padding-left:18px;margin:6px 0">${li([...new Set(r.warns)], '#9a6a00')}</ul>` : ''}
     <div class="card cream small" style="margin-top:12px"><b>Resumen</b><br>${esc(r.summary)}${r.lines.length ? '<br>' + r.lines.map(esc).join('<br>') : ''}</div>
-    <button class="btn block" data-x="ok" style="margin-top:14px">Cerrar</button>`,
-    (m, close) => { m.querySelector('[data-x=ok]').onclick = close; }, {esc: true});
+    <button class="btn block" data-x="tg" style="margin-top:14px">${icon('send')} Enviar a Bombón por Telegram</button>
+    <button class="btn light block" data-x="ok" style="margin-top:8px">Cerrar</button>`,
+    (m, close) => { m.querySelector('[data-x=ok]').onclick = close;
+      m.querySelector('[data-x=tg]').onclick = async e => {
+        const b = e.target; b.disabled = true; b.textContent = 'Enviando…';
+        try {
+          const res = await api.reviewNotify({cliente: meta.cliente || 'Sin cliente', tipo: meta.tipo || titulo, plan: meta.plan || '',
+            errores: r.errs, avisos: [...new Set(r.warns)], resumen: r.summary, lineas: r.lines});
+          b.textContent = res?.demo ? 'En la demo no se envía de verdad' : 'Enviado a Bombón ✓';
+          toast(res?.demo ? 'En la demo no se envía de verdad. Con la función desplegada le llegaría a Bombón.' : 'Informe enviado a Bombón por Telegram', 4000);
+        } catch(err){ console.warn(err); b.disabled = false; b.innerHTML = icon('send') + ' Enviar a Bombón por Telegram';
+          toast('No se ha podido enviar. Si es la primera vez, falta desplegar la función review-notify en Supabase.', 5000); }
+      }; }, {esc: true});
 }
 async function runReview(kind, plan){
   if (!plan) return toast('No hay plan que revisar');
@@ -4055,7 +4069,8 @@ async function runReview(kind, plan){
   try {
     const r = kind === 'food' ? reviewFoodPlan(plan) : await reviewTrainPlan(plan);
     $('#toast')?.classList.remove('show');
-    reviewModal(kind === 'food' ? 'Revisión de alimentación' : 'Revisión de entreno', r);
+    reviewModal(kind === 'food' ? 'Revisión de alimentación' : 'Revisión de entreno', r,
+      {cliente: S.cache.client?.full_name || S.cache.client?.email || 'Plantilla', tipo: kind === 'food' ? 'Alimentación' : 'Entreno', plan: plan.name || ''});
   } catch(e){ toast('No he podido revisar: ' + (e.message || e)); }
 }
 
