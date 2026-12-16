@@ -1271,7 +1271,7 @@ lcBind();
 /* ---------- Cálculos ---------- */
 const bestSet = sets => sets.reduce((b, s) => { const kg = num(s.kg), r = num(s.reps); if (kg == null) return b; if (!b || kg > b.kg || (kg === b.kg && (r || 0) > (b.reps || 0))) return {kg, reps: r}; return b; }, null);
 const e1rm = s => s && s.kg ? s.kg * (1 + (s.reps || 1) / 30) : null;
-const volume = log => (log.entries || []).reduce((a, e) => a + (e.sets || []).reduce((b, s) => b + (num(s.kg) || 0) * (num(s.reps) || 0), 0), 0);
+const volume = log => (log.entries || []).reduce((a, e) => a + (e.sets || []).reduce((b, s) => b + (num(s.kg) || 0) * (num(s.reps) || 0) + (s.drops || []).reduce((c, d) => c + (num(d.kg) || 0) * (num(d.reps) || 0), 0), 0), 0);
 // Repeticiones objetivo de la serie i: "15/12/10/8" da 15, 12, 10, 8
 /* Biblioteca de vídeos: un vídeo por ejercicio que sale en todos los planes. El vídeo puesto en un plan concreto manda.
    Esta lista de partida (vídeos cortos de YouTube de otros canales, de 6 a 60 segundos) es la base;
@@ -1457,10 +1457,10 @@ const cleanDays = days => days.map(d => d.tabata ? {name: (d.name || '').trim() 
     exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => ({name: x.name.trim(), notes: (x.notes || '').trim(), video: (x.video || '').trim()}))}
   : ({name: (d.name || '').trim() || 'Día', notes: (d.notes || '').trim(), exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => {
       const o = {...x, name: x.name.trim(), video: (x.video || '').trim()};
-      if (o.detail?.length){ o.detail = o.detail.map(z => { const ty = z.type || (/back\s*-?\s*off|backoff|drop\s*set/i.test(z.note || '') ? 'backoff' : '');
+      if (o.detail?.length){ o.detail = o.detail.map(z => { const ty = z.type || (/back\s*-?\s*off|backoff|drop\s*set|\bbajadas\b|bajada\s+(de\s+peso|al\s+fallo)/i.test(`${z.reps || ''} ${z.note || ''}`) ? 'backoff' : '');
           const dr = (Array.isArray(z.drops) ? z.drops : []).map(d => ({reps: String(d?.reps || '').trim(), kg: String(d?.kg || '').trim().replace('.', ','), rir: String(d?.rir ?? '').trim()}));
           while (ty === 'backoff' && dr.length < 2) dr.push({reps: '', kg: '', rir: '0'});
-          return {reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: ty, note: String(z.note || '').trim(), ...(ty === 'backoff' ? {drops: dr} : {})}; });
+          return {reps: ty === 'backoff' && /back\s*-?\s*off|backoff/i.test(String(z.reps || '')) && !/\d/.test(String(z.reps || '')) ? '6-10' : String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: ty, note: String(z.note || '').trim(), ...(ty === 'backoff' ? {drops: dr} : {})}; });
         o.sets = String(o.detail.length); const rs = o.detail.map(z => z.reps || '-'); o.reps = rs.every(r => r === rs[0]) ? rs[0] : rs.join('/'); o.load = ''; o.rir = ''; }
       else delete o.detail;
       return o; })}));
@@ -1473,7 +1473,11 @@ const phOf = (t, st, i) => { const d = detOf(t, i), lk = t?.load ? String(parseF
            : {kg: String(st._ph.kg || lk || ''), reps: String(st._ph.reps || repsFor(t, i) || ''), rir: String(t?.rir || st._ph.rir || '')}; };
 /* Serie de back-off: la nota de la serie dice "back off" (o "drop"). Se apunta la serie inicial y hasta 3 bajadas de peso. */
 const BO_DROPS = 3;
-const isBackoff = d => /back\s*-?\s*off|backoff|drop\s*set/i.test(d?.note || '');
+const BO_RE = /back\s*-?\s*off|backoff|drop\s*set|\bbajadas\b|bajada\s+(de\s+peso|al\s+fallo)/i;
+const isBackoff = d => BO_RE.test(`${d?.reps || ''} ${d?.note || ''}`);
+/* «2 bajadas de peso al fallo» / «tres bajadas»: cuántas casillas salen en la sesión */
+const boCount = txt => { const m = String(txt || '').toLowerCase().match(/(\d+|una|dos|tres|cuatro)\s+bajadas?\b/);
+  return m ? ({una: 1, dos: 2, tres: 3, cuatro: 4}[m[1]] || parseInt(m[1]) || 0) : 0; };
 /* Tipo de cada serie: normal, superserie (sin descanso, enlazada con el siguiente ejercicio) o back off (serie inicial + bajadas).
    Por defecto todas son series normales: el coach añade una superserie o un back off con sus botones cuando quiere. */
 const SET_TYPES = [['', 'Serie'], ['super', 'Superserie'], ['backoff', 'Back off']];
@@ -1483,16 +1487,17 @@ const setTypeOf = (t, i) => {
      muchos planes lo traen así y antes no salían las casillas de las bajadas. */
   if (d){ if (d.type) return d.type; if (isBackoff(d)) return 'backoff'; return t?.kind === 'super' ? 'super' : ''; }
   const n = Math.max(1, parseInt(t?.sets) || 1);
-  const boTxt = /back\s*-?\s*off|backoff|drop\s*set/i.test(`${t?.reps || ''} ${t?.notes || ''}`);
+  const boTxt = BO_RE.test(`${t?.reps || ''} ${t?.notes || ''}`);
   return t?.kind === 'super' ? 'super' : (t?.kind === 'backoff' || boTxt) && i === n - 1 ? 'backoff' : '';
 };
 /* Cuántas bajadas se enseñan: las que el cliente añadió ese día (_dropsN), o por defecto
    las de la vez anterior / las ya apuntadas, con un mínimo de 2 y sin tope de 3. */
-const dropsN = (st, t, i) => Math.max(0, st._dropsN ?? Math.max(2, (st.drops || []).length, (st._prev?.drops || []).length, (detOf(t, i)?.drops || []).length));
-const hasType = (t, ty) => (t?.detail?.length ? t.detail.map((_, i) => setTypeOf(t, i)) : [t?.kind === ty ? ty : '']).includes(ty);
-const dropsOf = st => (st.drops || []).filter(d => d && (String(d.kg || '').trim() || String(d.reps || '').trim() || String(d.rir ?? '').trim() !== ''))
-  .map(d => { const o = {kg: String(d.kg || '').trim().replace(',', '.'), reps: String(d.reps || '').trim()}; if (String(d.rir ?? '').trim() !== '') o.rir = String(d.rir).trim(); return o; });
-const repsFor = (t, i) => { const d = detOf(t, i); if (d && d.reps) return parseInt(d.reps) || d.reps; const rs = String(t?.reps || '').split('/'); return parseInt(rs[Math.min(i, rs.length - 1)]) || ''; };
+const dropsN = (st, t, i) => { const d = detOf(t, i); const plan = d ? boCount(`${d.reps || ''} ${d.note || ''}`) : boCount(`${t?.reps || ''} ${t?.notes || ''}`);
+  return Math.max(0, st._dropsN ?? Math.max(plan || 2, (st.drops || []).length, (st._prev?.drops || []).length, (d?.drops || []).length)); };
+const hasType = (t, ty) => (t?.detail?.length ? t.detail.map((_, i) => setTypeOf(t, i)) : [setTypeOf(t, Math.max(0, (parseInt(t?.sets) || 1) - 1))]).includes(ty);
+const dropsOf = st => (st.drops || []).filter(d => d && (String(d.kg || '').trim() || String(d.reps || '').trim()))
+  .map(d => ({kg: String(d.kg || '').trim().replace(',', '.'), reps: String(d.reps || '').trim(), rir: String(d.rir ?? '').trim() || '0'}));
+const repsFor = (t, i) => { const d = detOf(t, i); if (d && d.reps) return parseInt(d.reps) || (BO_RE.test(d.reps) ? '' : d.reps); const rs = String(t?.reps || '').split('/'); return parseInt(rs[Math.min(i, rs.length - 1)]) || ''; };
 /* Explicación corta de cada ejercicio. Se busca por palabras del nombre (de más concreto a más general).
    Si el coach escribe sus notas de técnica, salen además como "Nota del coach". */
 const EX_TIPS = [
@@ -4019,9 +4024,8 @@ async function reviewTrainPlan(p){
       } else if (x.detail?.length){
         x.detail.forEach((z, k) => { const ty = setTypeOf(x, k);
           if (ty === 'backoff'){
-            if (!String(z.reps || '').trim()) errs.push(`${donde}, serie ${k + 1}: back off sin serie principal (pon las reps, 6-10 con el máximo peso).`);
+            if (!String(z.reps || '').trim() || (BO_RE.test(z.reps) && !/\d/.test(z.reps))) warns.push(`${donde}, serie ${k + 1}: back off sin reps de la serie principal en el plan (en la sesión saldrá 6-10 y las bajadas con kg, reps y RIR).`);
             const dr = Array.isArray(z.drops) ? z.drops : [];
-            if (dr.length < 2) errs.push(`${donde}, serie ${k + 1}: back off sin casillas de bajadas (debe llevar 2-3 bajadas con kg, reps y RIR). Edítalo y guarda para que salgan.`);
             if (dr.length > 3) warns.push(`${donde}, serie ${k + 1}: back off con ${dr.length} bajadas; lo habitual son 2-3.`);
             dr.forEach((d, j) => { if (!String(d?.reps || '').trim() && !String(d?.kg || '').trim())
               warns.push(`${donde}, serie ${k + 1}, bajada ${j + 1}: casillas sin rellenar en el plan (el cliente apuntará kg, reps y RIR al entrenar).`); });
@@ -4031,8 +4035,8 @@ async function reviewTrainPlan(p){
         if (!String(x.sets || '').trim()) errs.push(`${donde}: sin series.`);
         if (!String(x.reps || '').trim()) errs.push(`${donde}: sin repeticiones.`);
         if (!String(x.rest || '').trim()) warns.push(`${donde}: sin descanso.`);
-        if (x.kind === 'backoff' || /back\s*-?\s*off|backoff|drop\s*set/i.test(`${x.reps || ''} ${x.notes || ''}`))
-          errs.push(`${donde}: back off sin serie principal detallada ni casillas de bajadas. Pulsa «+ Back off» en el editor para montarlo (principal 6-10 reps + 2-3 bajadas con kg, reps y RIR).`);
+        if (x.kind === 'backoff' || BO_RE.test(`${x.reps || ''} ${x.notes || ''}`))
+          warns.push(`${donde}: back off en la última serie; en la sesión saldrán la principal y las bajadas con kg, reps y RIR sin remontar el plan.`);
       }
       const raw = String(x.video || '').trim();
       if (raw && !/^https?:\/\//i.test(raw)) errs.push(`${donde}: el campo de vídeo no es un enlace («${raw}»).`);
@@ -4625,7 +4629,7 @@ VIEWS.session = async () => {
           <span class="n">${si + 1}</span>
           <span class="prev">${st._prev && (st._prev.kg || st._prev.reps) ? `${esc(st._prev.kg || '-')}<i>×</i>${esc(st._prev.reps || '-')}${st._prev.rir !== undefined && st._prev.rir !== '' ? `<em>RIR ${esc(st._prev.rir)}</em>` : ''}` : '-'}</span>
           <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.kg" value="${esc(st.kg)}" placeholder="${esc(phOf(t, st, si).kg)}">
-          <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.${si}.reps" value="${esc(st.reps)}" placeholder="${esc(phOf(t, st, si).reps)}">
+          <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.${si}.reps" value="${esc(st.reps)}" placeholder="${esc(phOf(t, st, si).reps || (ty === 'backoff' ? '6-10' : ''))}">
           <input class="in rir" inputmode="numeric" data-path="entries.${ei}.sets.${si}.rir" value="${esc(st.rir ?? '')}" placeholder="${esc(phOf(t, st, si).rir)}">
           <button class="tick" data-act="setDone" data-e="${ei}" data-s="${si}" aria-label="Hecha">${icon('check')}</button>
         </div>
@@ -4909,7 +4913,7 @@ function logsListHTML(logs, canDelete = false, lang = null){
   return `<div class="list">${logs.map(l => `
     <details class="card"><summary class="row between" style="cursor:pointer;list-style:none">
       <div class="grow"><b>${esc(l.day_name || 'Entreno')}</b>${l._pending ? ' <span class="badge warn">pendiente</span>' : ''}<div class="small muted">${fmtDate(l.date, {weekday:'short', day:'numeric', month:'short'})}${l.rpe ? `, RPE ${esc(l.rpe)}` : ''}${l.duration_min ? `, ${durTxt(l.duration_min)}` : ''}, ${fmtNum(volume(l) / 1000, 1)} t</div></div><span class="chev">›</span></summary>
-      <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}`).join(', ')}
+      <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}${s.drops?.length ? ' → ' + s.drops.map(d => `${esc(d.kg || '-')} kg x ${esc(d.reps || '-')}${d.rir !== undefined && d.rir !== '' ? ` (RIR ${esc(d.rir)})` : ''}`).join(' → ') : ''}`).join(', ')}
         ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${clientNoteHTML(x.note, lang)}</div>` : '').join('')}</div>` : ''}</div>`).join('')}
       ${clientNoteHTML(l.notes, lang, 'card cream', 'margin-top:8px;padding:10px')}
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="logSummary" data-id="${esc(l.id)}" data-cid="${esc(curCid())}">${icon('chart')} Ver resumen</button>
