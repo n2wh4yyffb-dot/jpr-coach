@@ -241,6 +241,204 @@ function checkinTitle(cid, on = today()){
   if (st.week === 0) return 'Check-in inicial';
   return `Check-in de semana ${st.week}${st.weeks && st.state !== 'done' ? ` de ${st.weeks}` : ''}`;
 }
+/* ---------- Cuaderno de dominadas ----------
+   Registro específico de dominadas por día/semana del bloque (p. ej. Francisco,
+   tercer bloque). Sin tabla nueva: cada apunte es una fila de workout_logs con
+   day_name «Cuaderno de dominadas» y entries [{exercise, notebook:true, sets:
+   [{reps, kg (lastre), assist (asistencia), rir}]}]; el cliente ya puede
+   escribir sus filas y el coach leerlas (pausado no escribe, por RLS).
+   Se aparta de los entrenos normales (historial, contadores, volumen) con
+   isPullLog. Sale solo si el plan activo incluye dominadas, si ya hay apuntes
+   o si el coach lo activa en la Ficha (client_start[clientId].pull, que viaja
+   al cliente con el resto de su bloque por my_settings). */
+const PULL_DAY = 'Cuaderno de dominadas';
+const isPullLog = l => !!l && l.day_name === PULL_DAY;
+const pullOn = cid => !!(blockAll()[cid] || {}).pull;
+const planHasPull = plan => !!(plan && (plan.days || []).some(d => (d.exercises || []).some(x => /dominada/i.test(x.name || ''))));
+const pullVisible = (cid, plan, logs) => pullOn(cid) || planHasPull(plan) || (logs || []).some(isPullLog);
+const pullEntry = l => ((l && l.entries) || []).find(e => e.notebook) || ((l && l.entries) || [])[0] || {exercise: 'Dominadas', sets: []};
+const pullSets = l => pullEntry(l).sets || [];
+/* Semana tipo del bloque de dominadas (Francisco): 7 sesiones, cada una con
+   sus casillas. kind se guarda en la entrada; sets lleva las filas y extra
+   los datos de sesión (tiempo, rondas, descanso hecho…). */
+const PULL_KINDS = [
+  {k: 'escalera',   l: 'Densidad escalera',            hint: 'Escalones de dominadas: apunta las reps de cada escalón y el tiempo total.'},
+  {k: 'horizontal', l: 'Tirón horizontal y core',      hint: 'Remo y core: ejercicio, series x reps o segundos, kilos y RIR.'},
+  {k: 'descanso',   l: 'Descanso',                     hint: 'Día de descanso: solo marca que lo has hecho y, si quieres, una nota.'},
+  {k: 'aislamiento',l: 'Aislamiento y técnica',        hint: 'Trabajo accesorio y técnica: ejercicio, series x reps, kilos y RIR.'},
+  {k: 'emom',       l: 'EMOM de 10 minutos',           hint: 'Reps de dominadas en cada minuto. El total sale solo.'},
+  {k: 'fuerza',     l: 'Pruebas de fuerza máxima con lastre', hint: 'Cada intento: lastre, reps y si ha salido.'},
+  {k: 'negativas',  l: 'Negativas parciales',          hint: 'Series de negativas: reps, segundos de bajada, lastre o ayuda y RIR.'},
+  {k: 'libre',      l: 'Dominadas (libre)',            hint: 'Series sueltas de dominadas: reps, lastre o ayuda y RIR.'},
+];
+const pullKindOf = l => { const e = pullEntry(l); return PULL_KINDS.find(x => x.k === e.kind) || PULL_KINDS.at(-1); };
+const pullReps = l => ['descanso', 'horizontal', 'aislamiento'].includes(pullEntry(l).kind) ? 0 : pullSets(l).reduce((a, x) => a + (num(x.series) || 1) * (num(x.reps) || 0), 0);
+// Mejor serie: manda más lastre y más reps; la asistencia resta
+const pullBest = logs => { let b = null;
+  (logs || []).forEach(l => { if (['horizontal', 'aislamiento', 'descanso', 'emom'].includes(pullEntry(l).kind)) return;
+    pullSets(l).forEach(x => { const r = num(x.reps); if (r == null || x.ok === 'no') return;
+    const kg = num(x.kg) || 0, as = num(x.assist) || 0, sc = (kg - as) * 100 + r;
+    if (!b || sc > b.sc) b = {reps: r, kg, assist: as, date: l.date, sc}; }); });
+  return b; };
+const pullSetTxt = (x, kind) => {
+  if (kind === 'horizontal' || kind === 'aislamiento')
+    return `${esc(x.label || 'Ejercicio')}: ${esc(x.series || 1)} x ${x.secs ? esc(x.secs) + ' s' : esc(x.reps ?? '-') + ' reps'}${num(x.kg) ? ` · ${fmtNum(num(x.kg))} kg` : ''}${x.rir ? ` (RIR ${esc(x.rir)})` : ''}`;
+  if (kind === 'fuerza')
+    return `${num(x.kg) ? '+' + fmtNum(num(x.kg)) + ' kg' : 'Sin lastre'} x ${esc(x.reps ?? '-')} reps${x.ok === 'no' ? ' · no ha salido' : x.ok === 'si' ? ' · conseguido' : ''}${x.rir ? ` (RIR ${esc(x.rir)})` : ''}`;
+  if (kind === 'negativas')
+    return `${esc(x.reps ?? '-')} reps · bajada ${esc(x.secs ?? '-')} s${num(x.kg) ? ` +${fmtNum(num(x.kg))} kg` : ''}${num(x.assist) ? ` con ${fmtNum(num(x.assist))} kg de ayuda` : ''}${x.rir ? ` (RIR ${esc(x.rir)})` : ''}`;
+  return `${esc(x.reps ?? '-')} reps${num(x.kg) ? ` +${fmtNum(num(x.kg))} kg` : ''}${num(x.assist) ? ` con ${fmtNum(num(x.assist))} kg de ayuda` : ''}${x.rir ? ` (RIR ${esc(x.rir)})` : ''}`;
+};
+const pullExtraTxt = l => { const e = pullEntry(l), x = e.extra || {}, out = [];
+  if (e.kind === 'escalera'){ if (x.rondas) out.push(`${esc(x.rondas)} rondas`); if (x.tiempo) out.push(`${esc(x.tiempo)} min`); }
+  if (e.kind === 'emom'){ const mins = pullSets(l).filter(s2 => num(s2.reps) != null).length; out.push(`${mins} de 10 minutos`);
+    if (num(x.kg)) out.push(`+${fmtNum(num(x.kg))} kg`); if (num(x.assist)) out.push(`${fmtNum(num(x.assist))} kg de ayuda`); }
+  if (e.kind === 'descanso') out.push(x.done ? 'Descanso hecho' : 'Descanso');
+  return out.join(' · '); };
+const pullBestTxt = b => !b ? '-' : `${b.reps} reps${b.kg ? ` +${fmtNum(b.kg)} kg` : ''}${b.assist ? ` con ${fmtNum(b.assist)} kg de ayuda` : ''}`;
+function pullWeekKey(cid, date){
+  const st = blockState(cid, date);
+  if (st && st.state !== 'future') return {k: 'b' + st.week, label: `Semana ${st.week}${st.weeks && st.state !== 'done' ? ` de ${st.weeks}` : ''} del bloque`, sort: st.week};
+  const d = parseDate(date); d.setDate(d.getDate() - (d.getDay() + 6) % 7);
+  const ws = d.toLocaleDateString('sv-SE');
+  return {k: 'w' + ws, label: `Semana del ${fmtDate(ws, {day: 'numeric', month: 'long'})}`, sort: ws};
+}
+function pullNotebookHTML(cid, logs, asCoach){
+  const rows = (logs || []).filter(isPullLog).slice().sort((a, b) => b.date.localeCompare(a.date) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
+  S.cache.pullLogs = {...(S.cache.pullLogs || {}), ...Object.fromEntries(rows.map(l => [l.id, l]))};
+  const curKey = pullWeekKey(cid, today()).k;
+  const thisWeek = rows.filter(l => pullWeekKey(cid, l.date).k === curKey);
+  const totalReps = rows.reduce((a, l) => a + pullReps(l), 0);
+  const best = pullBest(rows);
+  const groups = [];
+  rows.forEach(l => { const w = pullWeekKey(cid, l.date);
+    let g = groups.find(x => x.k === w.k); if (!g){ g = {...w, rows: []}; groups.push(g); } g.rows.push(l); });
+  return `<div class="sec-title">Cuaderno de dominadas<span class="r muted">${rows.length} ${rows.length === 1 ? 'día apuntado' : 'días apuntados'}</span></div>
+  <div class="card stack" style="margin-bottom:14px">
+    <div class="stats" style="grid-template-columns:1fr 1fr 1fr;margin:0">
+      <div class="stat"><small>Esta semana</small><b>${thisWeek.reduce((a, l) => a + pullReps(l), 0)}</b><i class="muted">reps en ${thisWeek.length} ${thisWeek.length === 1 ? 'día' : 'días'}</i></div>
+      <div class="stat"><small>Total bloque</small><b>${totalReps}</b><i class="muted">reps</i></div>
+      <div class="stat"><small>Mejor serie</small><b style="font-size:15px">${esc(pullBestTxt(best))}</b><i class="muted">${best ? fmtDate(best.date) : 'sin apuntes'}</i></div>
+    </div>
+    <div>
+      <b class="small">Sesiones de esta semana</b>
+      <div class="row wrap" style="gap:6px;margin-top:6px">${PULL_KINDS.slice(0, 7).map(kd => {
+        const done = thisWeek.some(l => pullEntry(l).kind === kd.k);
+        return `<button class="chip" data-act="pullAdd" data-cid="${esc(cid)}" data-kind="${kd.k}" style="cursor:pointer;${done ? 'background:var(--ok,#e7f6ec);font-weight:700' : ''}">${done ? '✓ ' : '+ '}${esc(kd.l)}</button>`; }).join('')}</div>
+      <p class="tiny muted" style="margin:6px 0 0">Toca una sesión para apuntarla. Con ✓ ya está hecha esta semana; puedes apuntarla otra vez si la repites.</p>
+    </div>
+    ${!rows.length ? `<p class="small muted" style="margin:0">${asCoach ? 'Todavía no ha apuntado ningún día. Le sale en su pestaña Entreno para que lo rellene cada día que toque dominadas.' : 'Apunta cada día que hagas dominadas: series, repeticiones, lastre o ayuda y cómo te ha salido. Así vemos la progresión semana a semana.'}</p>` : ''}
+    ${groups.map(g => { const gr = g.rows.reduce((a, l) => a + pullReps(l), 0), gb = pullBest(g.rows);
+      return `<div>
+      <div class="row between" style="margin-top:6px"><b class="small">${esc(g.label)}</b><span class="tiny muted">${gr} reps · mejor ${esc(pullBestTxt(gb))}</span></div>
+      ${g.rows.map(l => { const e = pullEntry(l); return `<div class="row between" style="gap:8px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--line,#eee)">
+        <div class="grow small"><b>${esc(cap(fmtDate(l.date, {weekday: 'long', day: 'numeric', month: 'short'})))}</b> · ${esc(pullKindOf(l).l)}${e.kind === 'descanso' ? '' : ['horizontal', 'aislamiento'].includes(e.kind) ? ` · ${pullSets(l).length} ejercicios` : ` · ${pullReps(l)} reps`}${pullExtraTxt(l) ? ` · ${esc(pullExtraTxt(l))}` : ''}
+          <div class="muted">${e.kind === 'emom' ? pullSets(l).map((x, i) => `Min ${i + 1}: ${esc(x.reps ?? '-')}`).join(' · ')
+            : pullSets(l).map((x, i) => `${e.kind === 'escalera' ? 'Escalón' : e.kind === 'fuerza' ? 'Intento' : 'S'}${i + 1}: ${pullSetTxt(x, e.kind)}`).join(' · ') || (e.kind === 'descanso' ? '' : 'Sin series')}</div>
+          ${l.notes ? `<div class="muted">${esc(l.notes)}</div>` : ''}</div>
+        <span class="row" style="gap:4px;flex-wrap:nowrap"><button class="mini" data-act="pullEdit" data-id="${esc(l.id)}" data-cid="${esc(cid)}" aria-label="Editar apunte">${icon('edit')}</button>
+        <button class="mini bad" data-act="pullDel" data-id="${esc(l.id)}" data-cid="${esc(cid)}" aria-label="Borrar apunte">${icon('trash')}</button></span>
+      </div>`; }).join('')}
+    </div>`; }).join('')}
+  </div>`;
+}
+function pullForm(cid, row, kind0){
+  const e0 = row ? pullEntry(row) : {kind: kind0 || 'escalera', sets: [], extra: {}};
+  let kind = PULL_KINDS.some(x => x.k === e0.kind) ? e0.kind : 'libre';
+  const F = {
+    reps:   x => `<label class="f">Reps<input class="in" name="p_reps" inputmode="numeric" value="${esc(x.reps ?? '')}" placeholder="8"></label>`,
+    kg:     (x, l = 'Lastre kg') => `<label class="f">${l}<input class="in" name="p_kg" inputmode="decimal" value="${esc(x.kg ?? '')}" placeholder="0"></label>`,
+    assist: x => `<label class="f">Ayuda kg<input class="in" name="p_assist" inputmode="decimal" value="${esc(x.assist ?? '')}" placeholder="0"></label>`,
+    rir:    x => `<label class="f">RIR<input class="in" name="p_rir" inputmode="numeric" value="${esc(x.rir ?? '')}" placeholder="-"></label>`,
+    secs:   (x, l = 'Segundos') => `<label class="f">${l}<input class="in" name="p_secs" inputmode="numeric" value="${esc(x.secs ?? '')}" placeholder="30"></label>`,
+    series: x => `<label class="f">Series<input class="in" name="p_series" inputmode="numeric" value="${esc(x.series ?? '')}" placeholder="3"></label>`,
+    label:  x => `<label class="f" style="grid-column:span 2">Ejercicio<input class="in" name="p_label" value="${esc(x.label ?? '')}" placeholder="Remo invertido, plancha…"></label>`,
+    ok:     x => `<label class="f">¿Ha salido?<select class="in" name="p_ok"><option value="si" ${x.ok !== 'no' ? 'selected' : ''}>Sí</option><option value="no" ${x.ok === 'no' ? 'selected' : ''}>No</option></select></label>`,
+  };
+  const del = `<button type="button" class="mini bad" data-x="delSet" aria-label="Quitar fila">${icon('trash')}</button>`;
+  const rowHTML = (x = {}) => {
+    const grid = cols => `<div class="pull-set" style="display:grid;grid-template-columns:${cols};gap:6px;align-items:end">`;
+    if (kind === 'horizontal' || kind === 'aislamiento')
+      return grid('1fr 1fr 1fr 1fr 34px') + F.label(x) + F.series(x) + F.reps(x) + F.secs(x, 'o segundos') + F.kg(x, 'Kilos') + F.rir(x) + del + '</div>';
+    if (kind === 'fuerza')
+      return grid('1fr 1fr 1fr 64px 34px') + F.kg(x) + F.reps(x) + F.ok(x) + F.rir(x) + del + '</div>';
+    if (kind === 'negativas')
+      return grid('1fr 1fr 1fr 1fr 64px 34px') + F.reps(x) + F.secs(x, 'Bajada (s)') + F.kg(x) + F.assist(x) + F.rir(x) + del + '</div>';
+    return grid('1fr 1fr 1fr 64px 34px') + F.reps(x) + F.kg(x) + F.assist(x) + F.rir(x) + del + '</div>';
+  };
+  const defaults = () => kind === 'emom' ? Array.from({length: 10}, () => ({}))
+    : kind === 'horizontal' ? [{label: 'Remo invertido'}, {label: 'Plancha'}]
+    : kind === 'aislamiento' ? [{label: 'Dominadas escapulares'}, {label: 'Curl de bíceps'}]
+    : kind === 'fuerza' ? [{}, {}, {}] : [{}, {}, {}];
+  const extraHTML = x => {
+    if (kind === 'escalera') return `<div class="grid2">
+      <label class="f">Rondas completadas<input class="in" name="x_rondas" inputmode="numeric" value="${esc(x.rondas ?? '')}" placeholder="5"></label>
+      <label class="f">Tiempo total (min)<input class="in" name="x_tiempo" inputmode="decimal" value="${esc(x.tiempo ?? '')}" placeholder="20"></label></div>`;
+    if (kind === 'emom') return `<div class="grid2">
+      <label class="f">Lastre kg<input class="in" name="x_kg" inputmode="decimal" value="${esc(x.kg ?? '')}" placeholder="0"></label>
+      <label class="f">Ayuda kg<input class="in" name="x_assist" inputmode="decimal" value="${esc(x.assist ?? '')}" placeholder="0"></label></div>
+      <p class="tiny muted" style="margin:0">Una casilla por minuto: las reps que haces al empezar cada minuto durante 10 minutos.</p>`;
+    if (kind === 'descanso') return `<label class="check"><input type="checkbox" name="x_done" ${x.done === false ? '' : 'checked'}><span>Descanso hecho</span></label>`;
+    return '';
+  };
+  const bodyHTML = (sets, extra) => `
+    <p class="small muted" style="margin:0">${esc(PULL_KINDS.find(x => x.k === kind).hint)}</p>
+    ${extraHTML(extra || {})}
+    ${kind === 'descanso' ? '' : kind === 'emom'
+      ? `<div id="pullSets" style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px">${Array.from({length: 10}, (_, i) =>
+          `<label class="f">Min ${i + 1}<input class="in" name="p_reps" inputmode="numeric" value="${esc(sets[i]?.reps ?? '')}" placeholder="-"></label>`).join('')}</div>`
+      : `<div id="pullSets" class="stack">${(sets.length ? sets : defaults()).map(rowHTML).join('')}</div>
+         <button type="button" class="btn light sm" data-x="addSet">${icon('plus')} Añadir ${kind === 'escalera' ? 'escalón' : kind === 'fuerza' ? 'intento' : 'fila'}</button>`}`;
+  modal(`<h2>${row ? 'Editar apunte' : 'Apuntar sesión'}</h2>
+    <form id="fPull" class="stack" style="margin-top:10px">
+      <div class="grid2"><label class="f">Fecha<input class="in" name="date" type="date" value="${esc(row?.date || today())}" max="${today()}"></label>
+      <label class="f">Sesión<select class="in" name="kind">${PULL_KINDS.map(x => `<option value="${x.k}" ${x.k === kind ? 'selected' : ''}>${esc(x.l)}</option>`).join('')}</select></label></div>
+      <div id="pullBody" class="stack">${bodyHTML(e0.sets || [], e0.extra || {})}</div>
+      <label class="f">Notas<input class="in" name="notes" value="${esc(row?.notes || '')}" placeholder="Cómo ha ido (opcional)"></label>
+      <div class="grid2"><button type="button" class="btn light" data-x="cancel">Cancelar</button>
+      <button type="submit" class="btn gold">${icon('check')} Guardar</button></div>
+    </form>`, (m, close) => {
+    m.querySelector('[data-x=cancel]').onclick = close;
+    m.querySelector('[name=kind]').onchange = ev => { kind = ev.target.value;
+      m.querySelector('#pullBody').innerHTML = bodyHTML(kind === (e0.kind || 'libre') ? (e0.sets || []) : [], kind === (e0.kind || 'libre') ? (e0.extra || {}) : {}); };
+    m.addEventListener('click', ev => {
+      if (ev.target.closest('[data-x=addSet]')){
+        const box = m.querySelector('#pullSets'), last = box.lastElementChild;
+        const carry = {};
+        ['p_kg', 'p_assist', 'p_label'].forEach(n => { const i = last?.querySelector(`[name=${n}]`); if (i && n !== 'p_label') carry[n.slice(2)] = i.value; });
+        box.insertAdjacentHTML('beforeend', rowHTML(carry));
+        box.lastElementChild.querySelector('input')?.focus();
+      }
+      const b = ev.target.closest('[data-x=delSet]');
+      if (b){ const box = m.querySelector('#pullSets'); if (box.children.length > 1) b.closest('.pull-set').remove(); }
+    });
+    m.querySelector('#fPull').onsubmit = async ev => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target), get = n => fd.getAll(n).map(v => String(v).trim());
+      const reps = get('p_reps'), kgs = get('p_kg'), as = get('p_assist'), rirs = get('p_rir'),
+            secs = get('p_secs'), series = get('p_series'), labels = get('p_label'), oks = get('p_ok');
+      let sets = reps.map((r, i) => ({reps: r, kg: kgs[i] || '', assist: as[i] || '', rir: rirs[i] || '',
+        secs: secs[i] || '', series: series[i] || '', label: labels[i] || '', ok: oks[i] || ''}))
+        .map(x => Object.fromEntries(Object.entries(x).filter(([, v]) => v !== '')));
+      if (kind === 'emom') sets = reps.map(r => r === '' ? {} : {reps: r});
+      else sets = sets.filter(x => x.reps || x.secs || x.label);
+      const extra = {};
+      if (kind === 'escalera'){ if (fd.get('x_rondas')) extra.rondas = String(fd.get('x_rondas')).trim();
+        if (fd.get('x_tiempo')) extra.tiempo = String(fd.get('x_tiempo')).trim(); }
+      if (kind === 'emom'){ if (fd.get('x_kg')) extra.kg = String(fd.get('x_kg')).trim();
+        if (fd.get('x_assist')) extra.assist = String(fd.get('x_assist')).trim(); }
+      if (kind === 'descanso') extra.done = !!fd.get('x_done');
+      if (!fd.get('date')) return toast('Pon la fecha del apunte');
+      if (kind !== 'descanso' && !sets.some(x => x.reps || x.secs))
+        return toast(kind === 'emom' ? 'Apunta las reps de al menos un minuto' : 'Apunta al menos una fila con repeticiones o segundos');
+      const out = {id: row?.id || uid(), client_id: cid, plan_id: row?.plan_id || null, day_name: PULL_DAY,
+        date: fd.get('date'), notes: String(fd.get('notes') || '').trim() || null,
+        entries: [{exercise: PULL_KINDS.find(x => x.k === kind).l, notebook: true, kind, sets, extra}]};
+      try { await api.saveLog(out); close(); toast('Sesión guardada en el cuaderno'); render(); }
+      catch(err){ toast(err.message || 'No se ha podido guardar. Revisa la conexión.', 4000); }
+    };
+  });
+}
 /* Cola de revisiones pendientes (solo coach): check-ins enviados y aún sin revisar,
    en orden de envío, el más antiguo primero, para que Julián no busque entre clientes.
    Marca de envío: la hora del mensaje de check-in (messages.created_at), que es la fiable;
@@ -2351,7 +2549,8 @@ async function loadClient(id){
 }
 VIEWS.client = async () => {
   const tab = S.p.tab || 'summary';
-  const {c, plans, nuts, logs, mets} = await loadClient(S.p.id);
+  const {c, plans, nuts, logs: allLogs, mets} = await loadClient(S.p.id);
+  const logs = allLogs.filter(l => !isPullLog(l)), pullLogs = allLogs.filter(isPullLog);
   S.cache.client = c; await avLoad([c]);
   await refreshSettings(); const bl = await api.billing(c.id).catch(() => null); S.rules = S.rules || {}; S.rules[c.id] = planRule(progOf(c.id, bl?.plan_name));
   const tr = trainingFor(c.id);
@@ -2367,7 +2566,7 @@ VIEWS.client = async () => {
     const picks = tab === 'food' ? await soft(api.mealPicks(c.id, 14), 'comidas marcadas', []) : [];
     const docs = await soft(api.docs(c.id), 'documentos', []); const urls = await soft(api.fileUrls(docs.map(d => d.path)), 'enlaces de documentos', {});
     S.cache.docs = docs;
-    body = tab === 'train' ? plansListHTML(c, plans, 'plan') + docsHTML(docs, urls, 'entreno', true) + docsHTML(docs, urls, 'tapering', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true) + docsHTML(docs, urls, 'tapering', true);
+    body = tab === 'train' ? plansListHTML(c, plans, 'plan') + (pullVisible(c.id, plans.find(x => x.active), pullLogs) ? pullNotebookHTML(c.id, pullLogs, true) : '') + docsHTML(docs, urls, 'entreno', true) + docsHTML(docs, urls, 'tapering', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true) + docsHTML(docs, urls, 'tapering', true);
   }
   if (tab === 'progress'){
     const photos = await soft(api.photos(c.id), 'fotos', []);
@@ -2530,6 +2729,8 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Duración del bloque<select class="in" name="block_weeks">${(() => { const cur = blockOf(c.id)?.weeks || 0;
       return [[0, 'Sin bloque'], [4, '4 semanas (1 mes)'], [12, '12 semanas (3 meses)'], [24, '24 semanas (6 meses)']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join(''); })()}</select></label></div>
     <p class="tiny muted" style="margin:-4px 0 0">Esa fecha es la semana 0, la de las medidas iniciales: el check-in de semana 1 llega a los 7 días. En Progreso se ve la semana en la que estáis. Borra la fecha para quitarlo.</p>
+    <label class="check"><input type="checkbox" name="pull_nb" ${pullOn(c.id) ? 'checked' : ''}><span>Cuaderno de dominadas en su Entreno, para que apunte series, repeticiones, lastre o ayuda y RIR cada día</span></label>
+    <p class="tiny muted" style="margin:-4px 0 0">También le sale solo si su plan activo incluye dominadas. Tú lo ves en su pestaña Entreno, semana a semana del bloque.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${compSectionHTML(c)}
@@ -2546,7 +2747,9 @@ VIEWS.client.mount = () => {
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
     if (!validBirthDate(fd.birth_date)) return toast('Revisa la fecha de nacimiento: no puede ser futura ni de hace más de 110 años.', 4000);
     const ck = fd.ck_every, ckDay = fd.ck_day, svc = fd.svc; delete fd.ck_every; delete fd.ck_day; delete fd.svc;
-    const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
+    const pullNb = !!fd.pull_nb; delete fd.pull_nb;
+    const blockBase = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
+    const block = blockBase || pullNb ? {...(blockBase || {}), ...(pullNb ? {pull: true} : {})} : null;
     delete fd.block_start; delete fd.block_weeks;
     const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
     const fdAll = new FormData(f), cNames = fdAll.getAll('comp_name'), cDates = fdAll.getAll('comp_date'),
@@ -2573,7 +2776,7 @@ VIEWS.client.mount = () => {
         if (Object.keys(rsNew).length) all[S.p.id] = rsNew; else delete all[S.p.id];
         await api.saveSetting('diet_restrict', JSON.stringify(all)); await refreshSettings();
       }
-      if (JSON.stringify(block) !== JSON.stringify(blockOf(S.p.id))){
+      if (JSON.stringify(block) !== JSON.stringify(blockAll()[S.p.id] || null)){
         await refreshSettings(); const all = blockAll();
         if (block) all[S.p.id] = block; else delete all[S.p.id];
         await api.saveSetting('client_start', JSON.stringify(all)); await refreshSettings();
@@ -4184,17 +4387,18 @@ async function myData(){
   const [plans, nuts, logs, mets] = await Promise.all([api.plans(id), api.nutrition(id), softLoad(api.logs(id), 'tus entrenos', [], miss), softLoad(api.metrics(id), 'tus medidas', [], miss)]);
   const pl = [...pendingFor('log', id), ...logs.filter(l => !outbox.get().some(o => o.row.id === l.id))].sort((a,b) => b.date.localeCompare(a.date));
   const pm = [...mets.filter(m => !outbox.get().some(o => o.row.id === m.id)), ...pendingFor('metric', id)].sort((a,b) => a.date.localeCompare(b.date));
-  return {plan: plans.find(p => p.active), nut: nuts.find(n => n.active), logs: pl, mets: pm, miss};
+  return {plan: plans.find(p => p.active), nut: nuts.find(n => n.active), logs: pl.filter(l => !isPullLog(l)), pull: pl.filter(isPullLog), mets: pm, miss};
 }
 VIEWS.train = async () => {
   const miss = [];
-  const [{plan, logs, miss: m0}, docs, bill] = await Promise.all([myData(), softLoad(api.docs(S.me.id), 'tus documentos', [], miss), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss)]);
+  const [{plan, logs, pull, miss: m0}, docs, bill] = await Promise.all([myData(), softLoad(api.docs(S.me.id), 'tus documentos', [], miss), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss)]);
   miss.push(...(m0 || []));
   const durls = await softLoad(api.fileUrls(docs.map(d => d.path)), 'los enlaces de tus documentos', {}, miss);
   const tapBlock = docsHTML(docs, durls, 'tapering', false), docBlock = docsHTML(docs, durls, 'entreno', false);
   await refreshSettings();
   const hello = missHTML(miss) + `<div style="margin-bottom:6px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1><p class="muted small" style="margin:2px 0 0">${logs[0] ? `Tu último entreno fue ${relDate(logs[0].date)}.` : '¡A por el primer entreno!'}</p></div>` + payBanner(bill);
-  if (!plan) return shell('Entreno', hello + tapBlock + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
+  const pullBlock = pullVisible(S.me.id, plan, pull) ? pullNotebookHTML(S.me.id, pull, false) : '';
+  if (!plan) return shell('Entreno', hello + tapBlock + pullBlock + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
   const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
   const nextIdx = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0;
   const n7 = logs.filter(l => daysAgo(l.date) < 7).length;
@@ -4219,6 +4423,7 @@ VIEWS.train = async () => {
           ${vidHTML(exVideo(x), x.name)}</div>`).join('')}</details>
         <button class="btn block ${i === nextIdx ? 'gold' : 'light'}" style="margin-top:10px" data-act="startDay" data-d="${i}">${icon('play', true)} Empezar</button>
       </div></div>`; }).join('')}</div>
+    ${pullBlock}
     ${docBlock}
     <div class="sec-title">Historial</div>${logsListHTML(logs.slice(0, 6))}
   `, {tabs: clientTabs('train'), sub: CFG.BRAND});
@@ -6313,6 +6518,13 @@ const ACT = {
   compAdd(){ const box = $('#compRows'); if (!box) return; box.querySelector('p')?.remove();
     box.insertAdjacentHTML('beforeend', compRowHTML({})); box.lastElementChild.querySelector('input')?.focus(); },
   compDel: el => el.closest('.comp-row')?.remove(),
+  pullAdd: el => pullForm(el.dataset.cid, null, el.dataset.kind || null),
+  pullEdit: el => pullForm(el.dataset.cid, (S.cache.pullLogs || {})[el.dataset.id] || null),
+  async pullDel(el){
+    if (!(await confirmBox('Borrar apunte', 'Se borra este día del cuaderno de dominadas. No se puede deshacer.', 'Borrar', true))) return;
+    try { await api.deleteLog(el.dataset.id); toast('Apunte borrado'); render(); }
+    catch(err){ toast(err.message || 'No se ha podido borrar', 4000); }
+  },
   copyInvite: () => doCopyInvite(),
   copyLink: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('Enlace copiado'); } catch(e){ toast('Mantén pulsado el enlace para copiarlo'); } },
 
