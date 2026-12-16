@@ -506,6 +506,12 @@ const TABLES = {
 const PROFILE_FIELDS_CLIENT = ['full_name','phone','birth_date','height_cm','goal','welcomed_at','avatar_path','lang'];
 const PROFILE_FIELDS_COACH = [...PROFILE_FIELDS_CLIENT, 'status', 'notes'];
 const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [k, o[k] === '' ? null : o[k]]));
+/* Archivo adjunto en el chat (PDF, documento, vídeo…): va al bucket privado y el mensaje
+   lleva al final una referencia oculta con la ruta y el nombre; la burbuja la pinta como
+   tarjeta descargable. Así no hace falta ninguna columna nueva en Supabase. */
+const FILE_MARK = /\n?📎\[jpr-file:([^\]|]+)\|([^\]]*)\]\s*$/;
+const fileMark = (path, name) => `📎[jpr-file:${path}|${String(name || 'archivo').replace(/[\]|]/g, '')}]`;
+const parseFileMark = body => { const m = String(body || '').match(FILE_MARK); return m ? {path: m[1], name: m[2] || 'archivo', text: String(body).replace(FILE_MARK, '').trim()} : null; };
 
 function SupabaseAPI(){
   const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
@@ -572,7 +578,7 @@ function SupabaseAPI(){
       const rows = await q.order('created_at', {ascending:false}).limit(500).then(ok); return rows.reverse(); },
     sendMessage: async row => { const r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single());
       if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at){
-        const ck = /he revisado tu check-in/i.test(row.body || ''), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : String(row.body || '');
+        const ck = /he revisado tu check-in/i.test(row.body || ''), fm = parseFileMark(row.body), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : fm ? (fm.text || `📎 ${fm.name}`) : String(row.body || '');
         notifyClient(row.client_id, 'msg-' + row.id, ck ? `${firstName(CFG.COACH_NAME) || 'Tu coach'} ha revisado tu check-in` : `Mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`, txt.length > 150 ? txt.slice(0, 147) + '…' : txt, 'chat', true); }
       return r; },
     async markRead(cid, meId){ await sb.from('messages').update({read_at: new Date().toISOString()}).eq('client_id', cid).neq('sender_id', meId).is('read_at', null).then(ok); },
@@ -596,7 +602,7 @@ function SupabaseAPI(){
       if (!data?.length) throw new Error(S.me.role === 'coach' && msg.sender_id && msg.sender_id !== S.me.id
         ? 'No se ha podido eliminar. Falta ejecutar en Supabase el archivo 2-Supabase/fase14-coach-eliminar-mensajes.sql'
         : 'No se ha podido eliminar. Falta ejecutar en Supabase el archivo 2-Supabase/fase9-eliminar-mensajes.sql');
-      const path = msg.image_path || msg.audio_path;
+      const path = msg.image_path || msg.audio_path || parseFileMark(msg.body)?.path;
       if (path && msg.sender_id === S.me.id){
         try {
           const [a, b, c, d] = await Promise.all([
@@ -630,6 +636,7 @@ function SupabaseAPI(){
     },
     async uploadChatImg(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg', upsert: true})); return path; },
     async uploadChatAudio(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'audio/mp4', upsert: true})); return path; },
+    async uploadChatFile(path, file){ ok(await sb.storage.from('jpr').upload(path, file, {contentType: file.type || 'application/octet-stream', upsert: true})); return path; },
     // Foto de perfil: un archivo nuevo cada vez (sin sobrescribir) y se borra el anterior
     async setAvatar(blob){
       const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.jpg` : null;
@@ -781,7 +788,7 @@ function DemoAPI(){
     async deleteMessage(m){ const msg = typeof m === 'object' ? m : db.messages.find(x => x.id === m); if (!msg) throw new Error('Mensaje no encontrado');
       const n = db.messages.length; db.messages = db.messages.filter(x => !(x.id === msg.id && (sess === 'demo-coach' || x.sender_id === sess)));
       if (db.messages.length === n) throw new Error('Mensaje no encontrado');
-      const path = msg.image_path || msg.audio_path;
+      const path = msg.image_path || msg.audio_path || parseFileMark(msg.body)?.path;
       if (path && msg.sender_id === sess && !db.messages.some(x => x.image_path === path || x.audio_path === path)
         && !db.progress_photos.some(x => x.path === path) && !db.documents.some(x => x.path === path)
         && !db.profiles.some(x => x.avatar_path === path)) delFile(path);
@@ -802,6 +809,7 @@ function DemoAPI(){
     },
     async uploadChatImg(path, blob){ await putFile(path, blob); return path; },
     async uploadChatAudio(path, blob){ await putFile(path, blob); return path; },
+    async uploadChatFile(path, file){ await putFile(path, file); return path; },
     async setAvatar(blob){ const p = db.profiles.find(x => x.id === sess), old = p.avatar_path, path = blob ? `${sess}/photos/avatar-${Date.now()}.jpg` : null;
       if (blob) await putFile(path, blob); if (old) delFile(old); p.avatar_path = path; save(); return wait({...p}); },
     async fileUrls(paths){ const m = {}; paths.forEach(p => { const u = getFile(p); if (u) m[p] = u; }); return m; },
@@ -5048,11 +5056,14 @@ function bubble(m){
   const canEdit = mine && !m._pending;
   const img = m.image_path || m._localImg ? `<img class="bimg" alt="Foto" data-act="imgView" data-img="${esc(m.image_path || '')}" ${m._localImg || CHATIMG[m.image_path] ? `src="${esc(m._localImg || CHATIMG[m.image_path])}"` : ''}>` : '';
   const aud = m.audio_path || m._localAud ? `<div class="baud">${icon('mic')}<audio controls preload="metadata" data-aud="${esc(m.audio_path || '')}" ${m._localAud || CHATIMG[m.audio_path] ? `src="${esc(m._localAud || CHATIMG[m.audio_path])}"` : ''}></audio>${m.audio_secs ? `<span>${Math.floor(m.audio_secs / 60)}:${String(m.audio_secs % 60).padStart(2, '0')}</span>` : ''}</div>` : '';
+  const fm = parseFileMark(m.body);
+  const fileCard = fm || m._localFile ? `<button type="button" class="bfile" data-act="chatFile" data-path="${esc(fm?.path || '')}" data-name="${esc(fm?.name || m._localFile || 'archivo')}">${icon('file')}<span><b>${esc(fm?.name || m._localFile || 'archivo')}</b><small>${m._pending ? 'Enviando…' : 'Toca para abrirlo'}</small></span></button>` : '';
+  const bodyTxt = fm ? fm.text : m.body;
   const trc = !mine && S.me.role === 'coach' && LANGS[S.cache.client?.lang] && S.cache.client.lang !== 'es';
-  const txt = (m.image_path && (m.body === 'Foto' || !m.body)) || (aud && (m.body === 'Audio' || !m.body)) ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(m.body)}"` : ''}>${esc(m.body)}</div>`;
+  const txt = !bodyTxt || (m.image_path && bodyTxt === 'Foto') || (aud && bodyTxt === 'Audio') ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(bodyTxt)}"` : ''}>${esc(bodyTxt)}</div>`;
   const del = S.me.role === 'coach' && !m._pending ? `<button type="button" class="msgdel" data-act="msgDel" data-id="${esc(m.id)}" aria-label="Eliminar mensaje">${icon('trash')}</button>` : '';
   const bia = img && S.me.role === 'coach' && m.image_path && (!mine || m.body === 'Captura de la báscula') ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
-  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${txt}${bia}
+  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${fileCard}${txt}${bia}
     <div class="bm">${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
@@ -5264,7 +5275,7 @@ function chatHTML(msgs, cid){
   const older = cid && msgs.length >= 500 && msgs[0]?.created_at ? `<div class="center" style="margin:4px 0 10px"><button class="btn sm light" data-act="chatOlder" data-id="${esc(cid)}" data-before="${esc(msgs[0].created_at)}">Ver mensajes anteriores</button></div>` : '';
   const volcar = S.me.role === 'coach' && cid && cid !== S.me.id ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn light sm" data-act="dumpProgress" data-id="${esc(cid)}">${icon('chart')} Volcar datos en progreso</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat"><label class="btn light att" aria-label="Enviar una foto">${icon('camera')}<input type="file" accept="image/*" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
+    <form class="composer" id="fChat"><div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar una foto o un archivo" title="Adjuntar foto o archivo (también puedes arrastrarlo al chat o pegarlo)">${icon('camera')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
@@ -5285,19 +5296,72 @@ function mountChat(cid){
   const ta = f.querySelector('textarea');
   if (S.chatPrefill){ ta.value = S.chatPrefill; S.chatPrefill = null; setTimeout(() => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; ta.focus(); ta.setSelectionRange(ta.value.indexOf('Lo que veo: ') + 12, ta.value.indexOf('Lo que veo: ') + 12); }, 50); }
   chatImgs(document); chatScroll();
-  // Enviar una foto (por ejemplo, la captura de la báscula)
-  const fi = f.querySelector('#chatImg');
-  if (fi) fi.onchange = async () => {
-    const file = fi.files && fi.files[0]; fi.value = ''; if (!file) return;
-    if (!navigator.onLine) return toast('Sin conexión. Las fotos necesitan internet.');
-    let blob; try { blob = await compressImage(file, 2000, .85); } catch(e){ return toast(e.message || 'No se ha podido leer esa foto'); }
-    const id = uid(), path = `${cid}/photos/chat-${id}.jpg`, body = ta.value.trim() || 'Foto', local = URL.createObjectURL(blob);
-    ta.value = ''; grow();
-    appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
-    try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, ...r}); }
-    catch(err){ toast(isNetErr(err) ? 'Sin conexión. Vuelve a enviar la foto.' : `No se ha podido enviar la foto: ${err.message || 'error'}`, 6000); $(`[data-mid="${id}"]`)?.remove(); }
-  };
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
+  /* Adjuntos: arrastrar y soltar sobre el chat, pegar (Ctrl+V) o el botón de la cámara.
+     Quedan en el cuadro de mensaje con vista previa y se envían al darle a enviar;
+     el texto escrito acompaña al primer adjunto. */
+  const attBar = f.querySelector('#chatAtt');
+  let atts = [];
+  const ATT_MAX = 15 * 1024 * 1024;   // mismo límite que los PDF de documentos
+  const attKind = file => /^image\//.test(file.type) ? 'img' : /^audio\//.test(file.type) ? 'aud' : 'file';
+  const paintAtts = () => {
+    attBar.classList.toggle('hidden', !atts.length);
+    attBar.innerHTML = atts.map((a, i) => `<span class="attchip">${a.kind === 'img' ? `<img src="${a.url}" alt="">` : icon(a.kind === 'aud' ? 'mic' : 'file')}<span class="attname">${esc(a.file.name || 'archivo')}</span><small>${fmtSize(a.file.size)}</small><button type="button" class="attx" data-attx="${i}" aria-label="Quitar adjunto">${icon('x')}</button></span>`).join('');
+    attBar.querySelectorAll('[data-attx]').forEach(b => b.onclick = () => { const [gone] = atts.splice(+b.dataset.attx, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts(); ta.focus(); });
+  };
+  const addFiles = list => {
+    const files = [...(list || [])].filter(x => x && x.size >= 0);
+    if (!files.length) return false;
+    let added = 0;
+    for (const file of files){
+      if (/\.(html?|js|exe|bat|sh|com|msi)$/i.test(file.name || '')){ toast(`«${file.name}» no se puede adjuntar por seguridad.`, 5000); continue; }
+      if (file.size > ATT_MAX){ toast(`«${file.name || 'El archivo'}» pesa más de 15 MB y no se puede enviar.`, 5000); continue; }
+      if (!file.size){ toast(`«${file.name || 'El archivo'}» está vacío.`, 4000); continue; }
+      const kind = attKind(file);
+      atts.push({file, kind, url: kind === 'img' ? URL.createObjectURL(file) : null}); added++;
+    }
+    if (added){ paintAtts(); ta.focus(); }
+    return added > 0;
+  };
+  const fi = f.querySelector('#chatImg');
+  if (fi) fi.onchange = () => { addFiles(fi.files); fi.value = ''; };
+  ta.addEventListener('paste', e => { if (e.clipboardData?.files?.length && addFiles(e.clipboardData.files)) e.preventDefault(); });
+  // Soltar sobre cualquier parte de la ventana mientras el chat está abierto (ordenador)
+  window._chatDrop = {f, addFiles};
+  if (!window._chatDropBound){
+    window._chatDropBound = true;
+    let depth = 0;
+    const cur = () => { const d = window._chatDrop; return d && d.f.isConnected ? d : null; };
+    const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+    window.addEventListener('dragenter', e => { if (!cur() || !hasFiles(e)) return; e.preventDefault(); depth++; document.body.classList.add('chat-drag'); });
+    window.addEventListener('dragover', e => { if (!cur() || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+    window.addEventListener('dragleave', e => { if (!cur() || !hasFiles(e)) return; if (--depth <= 0){ depth = 0; document.body.classList.remove('chat-drag'); } });
+    window.addEventListener('drop', e => { const d = cur(); depth = 0; document.body.classList.remove('chat-drag'); if (!d || !hasFiles(e)) return; e.preventDefault(); d.addFiles(e.dataTransfer.files); });
+  }
+  const sendAtt = async (a, text) => {
+    const id = uid();
+    if (a.kind === 'img'){
+      const blob = await compressImage(a.file, 2000, .85);
+      const path = `${cid}/photos/chat-${id}.jpg`, body = text || 'Foto', local = URL.createObjectURL(blob);
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, ...r}); }
+      catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
+    } else if (a.kind === 'aud'){
+      const ext = (a.file.name.split('.').pop() || 'm4a').toLowerCase().replace(/[^a-z0-9]/g, '') || 'm4a';
+      const path = `${cid}/audio/chat-${id}.${ext}`, body = text || 'Audio', local = URL.createObjectURL(a.file);
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, audio_path: path, _localAud: local, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatAudio(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, audio_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, audio_path: path, ...r}); }
+      catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
+    } else {
+      const name = a.file.name || 'archivo';
+      const safe = name.normalize('NFD').replace(/[^\w.-]+/g, '_');
+      const path = `${cid}/docs/chat-${id}-${safe}`;
+      const body = (text ? text + '\n' : '') + fileMark(path, name);
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, _localFile: name, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatFile(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body}); appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...r}); }
+      catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
+    }
+  };
   ta.addEventListener('input', grow);
   // Audios: se graban con el micrófono del móvil (máx. 5 min) y se mandan como un mensaje
   const mic = f.querySelector('#chatMic');
@@ -5333,7 +5397,23 @@ function mountChat(cid){
   if (S.p.prefill){ ta.value = S.p.prefill; S.p.prefill = null; grow(); ta.focus(); }
   f.onsubmit = async e => {
     e.preventDefault();
-    const body = ta.value.trim(); if (!body) return;
+    const body = ta.value.trim();
+    if (!body && !atts.length) return;
+    if (atts.length){
+      if (!navigator.onLine) return toast('Sin conexión. Los adjuntos necesitan internet.');
+      const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
+      let text = body;
+      try {
+        while (atts.length){
+          await sendAtt(atts[0], text); text = '';
+          const [gone] = atts.splice(0, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts();
+        }
+        ta.value = ''; grow();
+      } catch(err){
+        toast(isNetErr(err) ? 'Sin conexión. El adjunto se queda en el cuadro para reintentarlo.' : `No se ha podido enviar: ${err.message || 'error'}`, 6000);
+      } finally { btn.disabled = false; }
+      return;
+    }
     const row = {id: uid(), client_id: cid, sender_id: S.me.id, body};
     ta.value = ''; grow();
     appendMsg({...row, created_at: new Date().toISOString(), _pending: true});
@@ -6487,10 +6567,18 @@ const ACT = {
   ckChatClose: () => closeCkChat(),
   msgOrig(el, ev){ ev?.stopPropagation?.(); const b = el.closest('.bt, [data-tr-note]'); if (!b) return; const showO = !b._showO; b._showO = showO;
     b.innerHTML = `${esc(showO ? b._orig : b._trd).replace(/\n/g, '<br>')}<button class="lnk tiny trorig" data-act="msgOrig">${showO ? 'Ver traducción' : 'Traducido. Ver original'}</button>`; },
+  async chatFile(el, ev){
+    ev?.stopPropagation?.();
+    const path = el.dataset.path; if (!path) return;
+    const url = CHATIMG[path] || (await api.fileUrls([path]).catch(() => ({})))[path];
+    if (!url) return toast('No se ha podido abrir el archivo. Revisa la conexión.', 5000);
+    CHATIMG[path] = url;
+    window.open(url, '_blank', 'noopener');
+  },
   async msgDel(el, ev){
     ev?.stopPropagation?.();
     const m = S.msgById[el.dataset.id]; if (!m || S.me.role !== 'coach') return;
-    const que = m.image_path ? 'la imagen' : m.audio_path ? 'el audio' : 'el mensaje';
+    const que = m.image_path ? 'la imagen' : m.audio_path ? 'el audio' : parseFileMark(m.body) ? 'el archivo' : 'el mensaje';
     if (!await confirmBox(`¿Eliminar ${que}?`, 'Desaparece también del chat de la otra persona. No se puede deshacer.', 'Sí, eliminar', true)) return;
     try { await api.deleteMessage(m); onMsgDelete(m); toast('Mensaje eliminado'); } catch(err){ toast(err.message, 6000); }
   },

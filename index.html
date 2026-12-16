@@ -299,7 +299,7 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 .msgdel:active{opacity:1;color:var(--bad)}
 .daysep{align-self:center;font-size:13px;color:var(--steel);font-weight:600;margin:12px 0 4px}
 .daysep::first-letter{text-transform:uppercase}
-.composer{position:sticky;bottom:calc(var(--safe-b) + 74px);display:flex;gap:8px;align-items:flex-end;padding:10px 0 6px;background:var(--chalk);z-index:5}
+.composer{position:sticky;bottom:calc(var(--safe-b) + 74px);display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;padding:10px 0 6px;background:var(--chalk);z-index:5}
 body.no-tabs .composer{bottom:calc(var(--safe-b) + 6px)}
 .composer textarea{resize:none;min-height:48px;max-height:140px;line-height:1.35}
 .composer .btn{width:52px;padding:0;flex:0 0 auto}
@@ -711,6 +711,26 @@ label.prog input[type=radio]{margin-top:4px;accent-color:var(--gold)}
 .lc-tip{position:absolute;pointer-events:none;background:var(--navy);color:#fff;border-radius:10px;padding:6px 10px;font-size:12px;line-height:1.25;white-space:nowrap;box-shadow:0 6px 18px rgba(20,30,40,.25);display:flex;flex-direction:column;z-index:2}
 .lc-tip b{font-size:14px} .lc-tip span{opacity:.75}
 @media (prefers-reduced-motion:reduce){.lc-svg .pulse{animation:none;display:none}}
+/* Adjuntos del chat: arrastrar y soltar, pegar o botón; vista previa antes de enviar */
+.attbar{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:6px}
+.attbar.hidden{display:none}
+.attchip{display:inline-flex;align-items:center;gap:7px;background:#fff;border:1.5px solid var(--rule);border-radius:10px;padding:5px 6px 5px 8px;max-width:100%}
+.attchip img{width:38px;height:38px;object-fit:cover;border-radius:6px}
+.attchip>svg{width:20px;height:20px;opacity:.65;flex:0 0 auto}
+.attchip .attname{font-size:13px;font-weight:700;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attchip small{font-size:11px;color:var(--steel)}
+.attchip .attx{border:0;background:rgba(0,0,0,.06);border-radius:50%;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.attchip .attx svg{width:13px;height:13px}
+body.chat-drag .composer{outline:2.5px dashed var(--gold);outline-offset:4px;border-radius:14px}
+body.chat-drag .chat{outline:2.5px dashed var(--gold);outline-offset:-6px;border-radius:14px}
+.bfile{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1.5px solid var(--rule);background:rgba(0,0,0,.03);border-radius:10px;padding:9px 11px;cursor:pointer;color:inherit;font:inherit}
+.bub.me .bfile{border-color:rgba(255,255,255,.35);background:rgba(255,255,255,.12)}
+.bfile>svg{width:24px;height:24px;flex:0 0 auto;opacity:.75}
+.bfile span{display:flex;flex-direction:column;min-width:0}
+.bfile b{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:230px}
+.bfile small{font-size:11.5px;opacity:.7}
+.bfile+.bt{margin-top:6px}
+.composer.recording>.attbar{display:none}
 .composer .rec{display:none;flex:1;align-items:center;gap:10px;min-height:48px;padding:0 4px 0 12px;border-radius:12px;background:#fff;border:1.5px solid var(--rule)}
 .composer .rec .btn{width:44px;height:40px;min-height:0}
 .composer.recording .rec{display:flex}
