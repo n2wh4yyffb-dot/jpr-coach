@@ -2787,6 +2787,22 @@ function parsePlanLines(lines, fileName = ''){
     x.notes = [x._desc.join(' '), ...who].map(t => t.trim().replace(/[.\s]+$/, '')).filter(Boolean).join('. ');
     delete x._who; delete x._desc; delete x._named; delete x._plus; }));
   flushSup();
+  if (!out.days.some(d => d.exercises.length)){
+    // Formato libre (p. ej. PDF hecho fuera de la plantilla JPR): días por nombre y ejercicios "Nombre 3x10"
+    let fd = null;
+    for (const L of lines){
+      const raw = (L.t || '').trim(); if (!raw) continue;
+      const hd = raw.replace(/^[◆♦#*\s]+/, '').match(/^(?:D[IÍ]A\s*\d+|LUNES|MARTES|MI[EÉ]RCOLES|JUEVES|VIERNES|S[AÁ]BADO|DOMINGO)\b\s*[·.:\-]*\s*(.*)$/i);
+      if (hd && raw.length < 80){ fd = {name: cap1(raw.replace(/^[◆♦#*\s]+/, '').toLowerCase()), exercises: [], notes: []}; out.days.push(fd); continue; }
+      const m = raw.match(/^(.{3,70}?)\s*[|:\-–]?\s*(\d{1,2})\s*[x×]\s*(\d{1,3}(?:\s*-\s*\d{1,3})?|fallo)\b(.*)$/i);
+      if (!m) continue;
+      const name = clean(m[1].replace(/^[-•●*\d.)\s]+/, ''));
+      if (!name || /^(series|reps|ejercicio|descanso)$/i.test(name)) continue;
+      if (!fd){ fd = {name: 'Día 1', exercises: [], notes: []}; out.days.push(fd); }
+      const rir = (m[4].match(/RIR\s*(\d)/i) || [])[1] || '';
+      fd.exercises.push({name: cap1(name), sets: m[2], reps: /fallo/i.test(m[3]) ? 'Fallo' : m[3].replace(/\s+/g, ''), rest: '', load: '', rir, notes: clean(m[4].replace(/RIR\s*\d/i, '')), video: (L.links || []).join(' ')});
+    }
+  }
   out.days = out.days.filter(d => d.exercises.length || d.notes.length);
   out.days.forEach(d => d.exercises.forEach(x => { x.video = [...new Set(x.video)].join(' '); }));
   extra.forEach(x => { x.rows = x.rows.map(r => r.cells ? `| ${r.cells.join(' | ')} |` : r); });
@@ -2796,6 +2812,19 @@ function parsePlanLines(lines, fileName = ''){
   return out;
 }
 
+function pdfErrMsg(err){
+  const m = String((err && (err.name + ' ' + err.message)) || err || '');
+  if (/password/i.test(m)) return 'El PDF está protegido con contraseña. Quítasela y vuelve a subirlo.';
+  if (/invalidpdf|invalid pdf|missingpdf|no pdf|header/i.test(m)) return 'El archivo no es un PDF válido o está dañado. Vuelve a exportarlo y súbelo otra vez.';
+  if (/sin texto|no text/i.test(m)) return 'Este PDF no tiene texto que se pueda leer (parece una foto o escaneo). Súbelo exportado como PDF de texto, no como imagen.';
+  if (/worker|import|fetch|network|load/i.test(m)) return 'No se ha podido cargar el lector de PDF. Revisa la conexión y vuelve a intentarlo.';
+  return 'No he podido leer este PDF. ' + ((err && err.message) || 'Error desconocido.');
+}
+async function openPdf(data){
+  if (!data || !data.length) throw new Error('El PDF está vacío.');
+  const pdfjs = await loadPdfjs();
+  return pdfjs.getDocument({data, isEvalSupported: false}).promise;
+}
 let _pdfjs = null;
 async function loadPdfjs(){
   if (!_pdfjs){
@@ -2806,8 +2835,7 @@ async function loadPdfjs(){
 }
 // Saca las líneas del PDF (con " | " entre columnas) y los enlaces de cada línea
 async function pdfLines(data){
-  const pdfjs = await loadPdfjs();
-  const doc = await pdfjs.getDocument({data, isEvalSupported: false}).promise;
+  const doc = await openPdf(data);
   const out = [];
   for (let pn = 1; pn <= doc.numPages; pn++){
     const pg = await doc.getPage(pn);
@@ -2836,6 +2864,7 @@ async function pdfLines(data){
       out.push({t: join(14), tt: join(7, true), ttx: xs, links});
     }
   }
+  if (!out.length) throw new Error('PDF sin texto');
   return out;
 }
 async function planFromPdf(data, fileName){
@@ -2853,8 +2882,7 @@ async function offerImport(imp, cid, src){
 /* ---------- Importar dieta desde PDF (formato JPR: "◆ COMIDA (ELIGE UNA OPCIÓN)" + tabla Opción | Detalle) ---------- */
 // Filas del PDF con la posición de cada trozo de texto (para saber en qué columna cae)
 async function pdfRows(data){
-  const pdfjs = await loadPdfjs();
-  const doc = await pdfjs.getDocument({data, isEvalSupported: false}).promise;
+  const doc = await openPdf(data);
   const out = [];
   for (let pn = 1; pn <= doc.numPages; pn++){
     const pg = await doc.getPage(pn);
@@ -2868,6 +2896,7 @@ async function pdfRows(data){
     }
     rows.sort((a, b) => b.y - a.y).forEach(r => { r.items.sort((a, b) => a.x - b.x); out.push(r); });
   }
+  if (!out.length) throw new Error('PDF sin texto');
   return out;
 }
 // Une trozos de texto de una misma línea (separa con " | " si hay un hueco grande, como pdfLines)
@@ -2935,6 +2964,21 @@ function parseDietRows(rows, fileName = ''){
     if (/progresi[oó]n semanal|per[ií]metros secundarios|registro semanal/i.test(sec.title)) continue;
     const g = dietGuide(sec);
     if (g.length) out.guide.push(...g, '');
+  }
+  if (!out.meals.some(m => m.options.length)){
+    // Formato libre: comidas por nombre (Desayuno, Comida…) y opciones en líneas siguientes
+    const MEAL = /^(desayuno|media ma[nñ]ana|almuerzo|comida|merienda|cena|recena|pre[- ]?entreno|post[- ]?entreno|snack)\b\s*[·.:\-]*\s*(.*)$/i;
+    let fm = null;
+    for (const r of rows){
+      const t = rowText(r).replace(/^[◆♦#*\s]+/, '').trim(); if (!t || /^jpr coach\b/i.test(t)) continue;
+      const hd = t.match(MEAL);
+      if (hd && t.length < 70){ fm = {name: capFirst(hd[1].toLowerCase()), time: '', notes: [], options: []}; out.meals.push(fm); if (hd[2] && hd[2].length > 12) fm.options.push(hd[2]); continue; }
+      if (!fm) continue;
+      if (/^opci[oó]n\b/i.test(t) && t.length < 30) continue;
+      const opt = t.replace(/^(?:[-•●*]|\d{1,2}[.)]|opci[oó]n\s*\d+\s*[:.\-]?)\s*/i, '').trim();
+      if (opt.length >= 12) fm.options.push(opt);
+    }
+    out.meals = out.meals.filter(m => m.options.length);
   }
   out.meals.forEach(m => { out.nOpt += m.options.length; });
   while (out.guide.length && !out.guide.at(-1)) out.guide.pop();
@@ -5721,7 +5765,7 @@ function docsHTML(docs, urls, kind, asCoach){
     <div class="list">${list.map(d => `<div class="card item"><span class="mini">${icon('file')}</span>
       <div class="grow"><b>${esc(d.name)}</b><div class="small muted">PDF${d.size_bytes ? `, ${fmtSize(d.size_bytes)}` : ''}, ${relDate((d.created_at || '').slice(0,10))}</div></div>
       ${urls[d.path] ? `<a class="btn sm light" href="${esc(urls[d.path])}" target="_blank" rel="noopener">Abrir</a>` : ''}
-      ${asCoach && urls[d.path] && !tp ? `<button class="btn sm" data-act="${kind === 'entreno' ? 'planFromDoc' : 'nutFromDoc'}" data-id="${esc(d.id)}">Crear plan</button>` : ''}
+      ${asCoach && !tp ? `<button class="btn sm" data-act="${kind === 'entreno' ? 'planFromDoc' : 'nutFromDoc'}" data-id="${esc(d.id)}">Crear plan</button>` : ''}
       ${asCoach ? `<button class="mini bad" data-act="docDel" data-id="${esc(d.id)}" aria-label="Borrar">${icon('trash')}</button>` : ''}</div>`).join('')
       || `<p class="small muted" style="margin:0 2px">Todavía no has subido ningún PDF${tp ? ' de TAPERING' : ''}. Tu cliente lo verá aquí y en su app.</p>`}</div>
     ${asCoach ? `<label class="btn light block" style="margin-top:8px">${icon('upload')} ${tp ? 'Subir PDF de TAPERING' : 'Subir PDF'}<input type="file" accept="application/pdf,.pdf" hidden data-docup="${kind}"></label>` : ''}`;
@@ -5738,7 +5782,7 @@ document.addEventListener('change', async e => {
       if (!d.nOpt) return toast('No he encontrado comidas con opciones en este PDF. Puedes crear la plantilla a mano.', 5000);
       toast(`He leído ${d.nMeals} ${d.nMeals === 1 ? 'comida' : 'comidas'} y ${d.nOpt} opciones. Revísalo y guarda la plantilla.`, 4000);
       go('nutEdit', {tpl: true, imported: d, src: f.name}); }
-    catch(err){ toast('No he podido leer este PDF. ' + (err.message || '')); }
+    catch(err){ toast(pdfErrMsg(err), 7000); }
     return;
   }
   if (t.matches && t.matches('[data-tplpdf]')){
@@ -5750,7 +5794,7 @@ document.addEventListener('change', async e => {
       if (!imp.nEx) return toast('No he encontrado ejercicios con series en este PDF. Puedes crear la plantilla a mano.', 5000);
       toast(`He leído ${imp.nDays} ${imp.nDays === 1 ? 'día' : 'días'} y ${imp.nEx} ejercicios. Revísalo y guarda la plantilla.`, 4000);
       go('planEdit', {tpl: true, imported: imp, src: f.name}); }
-    catch(err){ toast('No he podido leer este PDF. ' + (err.message || '')); }
+    catch(err){ toast(pdfErrMsg(err), 7000); }
     return;
   }
   if (t.matches && t.matches('[data-docup]')){
@@ -5762,13 +5806,13 @@ document.addEventListener('change', async e => {
     try { const nm = f.name.replace(/\.pdf$/i, ''); await api.uploadDoc({id: uid(), client_id: cid, name: nm, kind}, f); toast('PDF subido. Tu cliente ya lo puede ver.'); render();
       notifyClient(cid, 'doc-' + nm, kind === 'tapering' ? 'Tienes tu plan de TAPERING' : 'Tienes un archivo nuevo', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te ha subido "${nm}".`, kind === 'alimentacion' ? 'food' : 'train', true); }
     catch(err){ return toast(isNetErr(err) ? 'Sin conexión. Inténtalo de nuevo.' : err.message); }
-    if (kind === 'entreno'){
-      try { const imp = await planFromPdf(new Uint8Array(await f.arrayBuffer()), f.name); if (imp.nEx) await offerImport(imp, cid, f.name); }
-      catch(err){ console.warn('No se ha podido leer el PDF', err); }
-    }
-    if (kind === 'alimentacion'){
-      try { const d = await dietFromPdf(new Uint8Array(await f.arrayBuffer()), f.name); if (d.nOpt) await offerDietImport(d, cid, f.name); }
-      catch(err){ console.warn('No se ha podido leer la dieta', err); }
+    if (kind === 'entreno' || kind === 'alimentacion'){
+      toast('Leyendo el PDF para crear el plan', 15000);
+      try {
+        const data = new Uint8Array(await f.arrayBuffer());
+        if (kind === 'entreno') await offerImport(await planFromPdf(data, f.name), cid, f.name);
+        else await offerDietImport(await dietFromPdf(data, f.name), cid, f.name);
+      } catch(err){ console.warn('No se ha podido leer el PDF', err); toast('PDF subido, pero no he podido crear el plan desde él. ' + pdfErrMsg(err), 7000); }
     }
   }
 });
@@ -6471,10 +6515,10 @@ const ACT = {
     const d = (S.cache.docs || []).find(x => x.id === el.dataset.id); if (!d) return;
     el.disabled = true; toast('Leyendo el PDF', 15000);
     try {
-      const urls = await api.fileUrls([d.path]); const res = await fetch(urls[d.path]); if (!res.ok) throw new Error('No se ha podido descargar el PDF');
+      const urls = await api.fileUrls([d.path]); if (!urls[d.path]) throw new Error('No se ha podido abrir el PDF guardado. Recarga la app e inténtalo otra vez.'); const res = await fetch(urls[d.path]); if (!res.ok) throw new Error('No se ha podido descargar el PDF (error ' + res.status + ').');
       const imp = await dietFromPdf(new Uint8Array(await res.arrayBuffer()), d.name + '.pdf');
       $('#toast')?.classList.remove('show'); await offerDietImport(imp, S.p.id, d.name);
-    } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : 'No he podido leer este PDF. ' + (e.message || '')); }
+    } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : pdfErrMsg(e), 7000); }
     el.disabled = false;
   },
 
@@ -6767,10 +6811,10 @@ const ACT = {
     const d = (S.cache.docs || []).find(x => x.id === el.dataset.id); if (!d) return;
     el.disabled = true; toast('Leyendo el PDF', 15000);
     try {
-      const urls = await api.fileUrls([d.path]); const res = await fetch(urls[d.path]); if (!res.ok) throw new Error('No se ha podido descargar el PDF');
+      const urls = await api.fileUrls([d.path]); if (!urls[d.path]) throw new Error('No se ha podido abrir el PDF guardado. Recarga la app e inténtalo otra vez.'); const res = await fetch(urls[d.path]); if (!res.ok) throw new Error('No se ha podido descargar el PDF (error ' + res.status + ').');
       const imp = await planFromPdf(new Uint8Array(await res.arrayBuffer()), d.name + '.pdf');
       $('#toast')?.classList.remove('show'); await offerImport(imp, S.p.id, d.name);
-    } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : 'No he podido leer este PDF. ' + (e.message || '')); }
+    } catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : pdfErrMsg(e), 7000); }
     el.disabled = false;
   },
   welcomePreview: async () => { const f = $('#fWelcome'); showWelcome({title: f.title.value || WELCOME_DEFAULT.title, body: f.body.value || WELCOME_DEFAULT.body}, 'Ana García', () => setTimeout(() => showWelcome({title: f.title.value || WELCOME_NUTRI_DEFAULT.title, body: f.nbody.value || WELCOME_NUTRI_DEFAULT.body}, 'Ana García (solo nutrición)'), 300)); },
