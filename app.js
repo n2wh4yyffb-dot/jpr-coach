@@ -1446,7 +1446,10 @@ const cleanDays = days => days.map(d => d.tabata ? {name: (d.name || '').trim() 
     exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => ({name: x.name.trim(), notes: (x.notes || '').trim(), video: (x.video || '').trim()}))}
   : ({name: (d.name || '').trim() || 'Día', notes: (d.notes || '').trim(), exercises: d.exercises.filter(x => (x.name || '').trim()).map(x => {
       const o = {...x, name: x.name.trim(), video: (x.video || '').trim()};
-      if (o.detail?.length){ o.detail = o.detail.map(z => ({reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: z.type || '', note: String(z.note || '').trim()}));
+      if (o.detail?.length){ o.detail = o.detail.map(z => { const ty = z.type || (/back\s*-?\s*off|backoff|drop\s*set/i.test(z.note || '') ? 'backoff' : '');
+          const dr = (Array.isArray(z.drops) ? z.drops : []).map(d => ({reps: String(d?.reps || '').trim(), kg: String(d?.kg || '').trim().replace('.', ','), rir: String(d?.rir ?? '').trim()}));
+          while (ty === 'backoff' && dr.length < 2) dr.push({reps: '', kg: '', rir: '0'});
+          return {reps: String(z.reps || '').trim(), kg: String(z.kg || '').trim().replace('.', ','), rir: String(z.rir || '').trim(), type: ty, note: String(z.note || '').trim(), ...(ty === 'backoff' ? {drops: dr} : {})}; });
         o.sets = String(o.detail.length); const rs = o.detail.map(z => z.reps || '-'); o.reps = rs.every(r => r === rs[0]) ? rs[0] : rs.join('/'); o.load = ''; o.rir = ''; }
       else delete o.detail;
       return o; })}));
@@ -1474,10 +1477,10 @@ const setTypeOf = (t, i) => {
 };
 /* Cuántas bajadas se enseñan: las que el cliente añadió ese día (_dropsN), o por defecto
    las de la vez anterior / las ya apuntadas, con un mínimo de 2 y sin tope de 3. */
-const dropsN = st => Math.max(0, st._dropsN ?? Math.max(2, (st.drops || []).length, (st._prev?.drops || []).length));
+const dropsN = (st, t, i) => Math.max(0, st._dropsN ?? Math.max(2, (st.drops || []).length, (st._prev?.drops || []).length, (detOf(t, i)?.drops || []).length));
 const hasType = (t, ty) => (t?.detail?.length ? t.detail.map((_, i) => setTypeOf(t, i)) : [t?.kind === ty ? ty : '']).includes(ty);
-const dropsOf = st => (st.drops || []).filter(d => d && (String(d.kg || '').trim() || String(d.reps || '').trim()))
-  .map(d => ({kg: String(d.kg || '').trim().replace(',', '.'), reps: String(d.reps || '').trim()}));
+const dropsOf = st => (st.drops || []).filter(d => d && (String(d.kg || '').trim() || String(d.reps || '').trim() || String(d.rir ?? '').trim() !== ''))
+  .map(d => { const o = {kg: String(d.kg || '').trim().replace(',', '.'), reps: String(d.reps || '').trim()}; if (String(d.rir ?? '').trim() !== '') o.rir = String(d.rir).trim(); return o; });
 const repsFor = (t, i) => { const d = detOf(t, i); if (d && d.reps) return parseInt(d.reps) || d.reps; const rs = String(t?.reps || '').split('/'); return parseInt(rs[Math.min(i, rs.length - 1)]) || ''; };
 /* Explicación corta de cada ejercicio. Se busca por palabras del nombre (de más concreto a más general).
    Si el coach escribe sus notas de técnica, salen además como "Nota del coach". */
@@ -2480,6 +2483,7 @@ function plansListHTML(c, plans, kind){
         ${p.active ? '<span class="badge ok">Activo</span>' : '<span class="badge">Archivado</span>'}</div>
       <div class="row wrap" style="margin-top:10px">
         <button class="btn sm" data-act="${isPlan ? 'editPlan' : 'editNut'}" data-id="${esc(p.id)}">${icon('edit')} Editar</button>
+        <button class="btn sm light" data-act="${isPlan ? 'reviewPlan' : 'reviewNut'}" data-id="${esc(p.id)}">${icon('check')} Revisar</button>
         <button class="btn sm light" data-act="dupPlan" data-kind="${kind}" data-id="${esc(p.id)}">${icon('copy')} Duplicar</button>
         ${p.active ? '' : `<button class="btn sm light" data-act="activatePlan" data-kind="${kind}" data-id="${esc(p.id)}">Activar</button>`}
         <button class="mini bad" data-act="delPlan" data-kind="${kind}" data-id="${esc(p.id)}" aria-label="Borrar">${icon('trash')}</button>
@@ -3081,6 +3085,7 @@ VIEWS.planEdit = async () => {
       ${richNotesField(p)}
       ${S.p.tpl ? '' : `<label class="check"><input type="checkbox" data-path="active" ${p.active ? 'checked' : ''}><span>Plan activo (es el que verá el cliente)</span></label>`}
     </div>
+    <button class="btn light block" data-act="reviewDraftTrain" style="margin-top:12px">${icon('check')} Revisar entreno (vídeos, series y descansos)</button>
     ${tpls.length ? `<div class="card stack" style="margin-top:12px"><b class="small">Añadir desde tus plantillas</b>
       <select class="in" id="tplPick">${tpls.map(t => `<option value="${esc(t.id)}">${esc(t.name)}: todos los días (${t.days.length})</option>${t.days.length > 1 ? t.days.map((d, i) => `<option value="${esc(t.id)}:${i}">${esc(t.name)} › ${esc(d.name)}</option>`).join('') : ''}`).join('')}</select>
       <button class="btn light" data-act="tplAddDays">${icon('plus')} Añadir al plan</button></div>` : ''}
@@ -3101,11 +3106,17 @@ VIEWS.planEdit = async () => {
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             ${x.detail?.length ? `<div class="det">
               <div class="det-row det-h"><span>Serie</span><span>Reps</span><span>Kg</span><span>RIR</span><span></span></div>
-              ${x.detail.map((d, k) => { const ty = setTypeOf(x, k); return `<div class="det-row ty-${ty || 'n'}"><span class="n">${k + 1}</span>
-                ${['reps','kg','rir'].map(f => `<input class="in" data-path="days.${di}.exercises.${xi}.detail.${k}.${f}" value="${esc(d[f] || '')}" ${f !== 'reps' ? 'inputmode="decimal"' : ''}>`).join('')}
+              ${x.detail.map((d, k) => { const ty = setTypeOf(x, k); const drs = ty === 'backoff' ? (d.drops?.length ? d.drops : [{rir: '0'}, {rir: '0'}]) : [];
+                return `<div class="det-row ty-${ty || 'n'}"><span class="n">${k + 1}</span>
+                ${['reps','kg','rir'].map(f => `<input class="in" data-path="days.${di}.exercises.${xi}.detail.${k}.${f}" value="${esc(d[f] || '')}" placeholder="${ty === 'backoff' && f === 'reps' ? '6-10' : ''}" ${f !== 'reps' ? 'inputmode="decimal"' : ''}>`).join('')}
                 <button class="mini bad" data-act="detDel" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar serie">${icon('x')}</button>
-                ${ty ? `<span class="ty-pill ty-${ty}">${ty === 'super' ? 'Superserie con el siguiente ejercicio' : 'Back off: serie inicial y bajadas'}<button data-act="detTypeClear" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar">${icon('x')}</button></span>` : ''}
-                <input class="in nt" data-path="days.${di}.exercises.${xi}.detail.${k}.note" value="${esc(d.note || '')}" placeholder="Nota de la serie (opcional)"></div>`; }).join('')}
+                ${ty ? `<span class="ty-pill ty-${ty}">${ty === 'super' ? 'Superserie con el siguiente ejercicio' : 'Back off · serie principal: 6-10 reps con el máximo peso'}<button data-act="detTypeClear" data-d="${di}" data-x="${xi}" data-k="${k}" aria-label="Quitar">${icon('x')}</button></span>` : ''}
+                <input class="in nt" data-path="days.${di}.exercises.${xi}.detail.${k}.note" value="${esc(d.note || '')}" placeholder="Nota de la serie (opcional)"></div>
+                ${drs.map((dr, j) => `<div class="det-row det-drop"><span class="n">↓${j + 1}</span>
+                  ${['reps','kg','rir'].map(f => `<input class="in" data-path="days.${di}.exercises.${xi}.detail.${k}.drops.${j}.${f}" value="${esc(dr[f] ?? (f === 'rir' ? '0' : ''))}" placeholder="${f === 'reps' ? 'al fallo' : f === 'kg' ? '-20/30 %' : 'RIR'}" ${f !== 'reps' ? 'inputmode="decimal"' : ''}>`).join('')}
+                  <button class="mini bad" data-act="detDropDel" data-d="${di}" data-x="${xi}" data-k="${k}" data-j="${j}" aria-label="Quitar bajada">${icon('x')}</button>
+                  <span class="tiny muted" style="grid-column:2/-1">Bajada ${j + 1}: baja la carga un 20-30 % y repeticiones al fallo</span></div>`).join('')}
+                ${ty === 'backoff' ? `<div class="row" style="margin:4px 0 2px 31px"><button class="btn ghost sm ty-bo" data-act="detDropAdd" data-d="${di}" data-x="${xi}" data-k="${k}">${icon('plus')} Añadir bajada</button></div>` : ''}`; }).join('')}
               <div class="row between" style="margin-top:6px"><span class="row wrap" style="gap:4px"><button class="btn ghost sm" data-act="detAdd" data-d="${di}" data-x="${xi}">${icon('plus')} Serie</button><button class="btn ghost sm ty-super" data-act="detAdd" data-ty="super" data-d="${di}" data-x="${xi}">${icon('plus')} Superserie</button><button class="btn ghost sm ty-bo" data-act="detAdd" data-ty="backoff" data-d="${di}" data-x="${xi}">${icon('plus')} Back off</button></span><button class="btn ghost sm" data-act="detOff" data-d="${di}" data-x="${xi}">Todas iguales</button></div>
               <div class="grid4" style="grid-template-columns:1fr 2fr;margin-top:6px"><div><div class="lbl">Descanso</div><input class="in" data-path="days.${di}.exercises.${xi}.rest" value="${esc(x.rest || '')}"></div><div></div></div>
             </div>` : `<div class="grid4" style="grid-template-columns:.7fr 1.5fr .7fr 1fr 1fr">
@@ -3872,6 +3883,130 @@ const swapKey = () => `jpr-swaps-${S.me?.id}-${today()}`;
 const swapsGet = () => { try { return JSON.parse(localStorage.getItem(swapKey()) || '{}'); } catch(e){ return {}; } };
 const swapsSet = s => { try { localStorage.setItem(swapKey(), JSON.stringify(s)); } catch(e){} };
 
+/* ---------- Revisión del plan (coach): botón en Entreno y en Alimentación ----------
+   Alimentación: cada opción reconocida entera por la calculadora, kcal/macros por comida y día,
+   y que cada alimento cambiable tenga equivalentes de su grupo que cuadren en kcal.
+   Entreno: cada ejercicio con vídeo enlazado y enlace que responde, series/reps/descanso puestos. */
+function reviewFoodPlan(p){
+  const errs = [], warns = [], lines = [];
+  const meals = (p.meals || []).filter(m => mealOptsClean(m).length);
+  if (!meals.length) errs.push('El plan no tiene comidas con opciones.');
+  let nOpt = 0, nSwap = 0;
+  (p.meals || []).forEach(m => {
+    const opts = mealOptsClean(m);
+    if (!opts.length){ if ((m.name || '').trim()) warns.push(`«${m.name}» no tiene opciones.`); return; }
+    const r = calcMeal(opts);
+    opts.forEach((o, i) => {
+      nOpt++;
+      const c = r.ops[i];
+      if (!c.items.length || !c.k) errs.push(`${m.name}, opción ${i + 1}: no se puede calcular. «${o}»`);
+      c.miss.forEach(it => errs.push(`${m.name}, opción ${i + 1}: no reconozco «${it.txt}» (${it.miss}). Opción: «${o}»`));
+      if (c.off) warns.push(`${m.name}, opción ${i + 1}: ${Math.round(c.k)} kcal, lejos de la media de la comida (${Math.round(r.avg.k)} kcal). «${o}»`);
+      // Equivalencias: cada alimento cambiable debe tener alternativas de su grupo que cuadren en kcal (±6 %)
+      swapItems(o).forEach(it => {
+        nSwap++;
+        const alts = foodsInCat(it.cat).filter(fd => fd.n !== it.fd.n);
+        const ok = alts.filter(fd => { const e = swapEquiv(it, fd, 'k'); return e && Math.abs(e.k - it.k) / it.k <= 0.06; });
+        if (!alts.length) errs.push(`${m.name}, opción ${i + 1}: «${it.fd.n}» no tiene alimentos de su grupo para cambiarlo.`);
+        else if (!ok.length) errs.push(`${m.name}, opción ${i + 1}: ningún equivalente de «${it.fd.n}» cuadra en kcal (${Math.round(it.k)} kcal).`);
+        const kk = 4 * it.fd.p + 4 * it.fd.c + 9 * it.fd.f;
+        if (it.fd.k >= 30 && (kk - it.fd.k) / it.fd.k > 0.2) warns.push(`Las kcal de «${it.fd.n}» no cuadran con sus macros en la tabla: revisa la etiqueta.`);
+      });
+    });
+    lines.push(`${m.name}: ${opts.length} ${opts.length === 1 ? 'opción' : 'opciones'}, media ${macroTxt(r.avg)}${mealSkips(m) ? ' (no suma al día)' : ''}`);
+  });
+  const day = calcDay(p.meals || []);
+  // El total del día tiene que ser la suma de la media de cada comida que suma
+  const sum = {k: 0, p: 0, c: 0, f: 0};
+  (p.meals || []).forEach(m => { const opts = mealOptsClean(m); if (!opts.length || mealSkips(m)) return;
+    const r = calcMeal(opts); ['k','p','c','f'].forEach(x => { sum[x] += r.avg[x]; }); });
+  if (day.k && ['k','p','c','f'].some(x => Math.abs(day[x] - sum[x]) > 1))
+    errs.push(`El total del día (${macroTxt(day)}) no es la suma de las comidas (${macroTxt(sum)}).`);
+  if (day.k) lines.push(`Día (suma de la media de cada comida): ${macroTxt(day)}`);
+  const pk = num(p.kcal);
+  if (pk && day.k && Math.abs(day.k - pk) / pk > 0.05)
+    warns.push(`El día calculado (${Math.round(day.k)} kcal) no cuadra con las kcal del plan (${pk} kcal). Pulsa «Usar en el plan» o ajusta las opciones.`);
+  [['protein_g','p','proteína'],['carbs_g','c','hidratos'],['fat_g','f','grasa']].forEach(([f, x, l]) => { const v = num(p[f]);
+    if (v && day.k && Math.abs(day[x] - v) / v > 0.1) warns.push(`La ${l} calculada (${Math.round(day[x])} g) no cuadra con la del plan (${v} g).`); });
+  if (!pk && day.k) warns.push('El plan no tiene kcal puestas: el cliente verá las calculadas. Si quieres otras, ponlas o pulsa «Usar en el plan».');
+  return {errs, warns, lines, summary: `${meals.length} ${meals.length === 1 ? 'comida' : 'comidas'}, ${nOpt} opciones, ${nSwap} alimentos con equivalencias comprobadas.`};
+}
+const reviewYtId = u => { const m = String(u || '').match(/(?:youtube\.com\/(?:watch\?v=|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/); return m ? m[1] : ''; };
+async function videoLinkOk(url){
+  const u = String(url || '').split(/\s+/).find(w => /^https?:\/\//i.test(w)) || '';
+  if (!u) return false;
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 7000);
+  try {
+    if (reviewYtId(u)){ const r = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(u)}&format=json`, {signal: ctl.signal}); return r.ok; }
+    await fetch(u, {method: 'HEAD', mode: 'no-cors', signal: ctl.signal}); return true;
+  } catch(e){ return false; } finally { clearTimeout(tm); }
+}
+async function reviewTrainPlan(p){
+  const errs = [], warns = [], lines = [];
+  const days = p.days || [];
+  if (!days.length) errs.push('El plan no tiene días.');
+  let nEx = 0, nVid = 0;
+  const checks = [];
+  days.forEach(d => {
+    const xs = (d.exercises || []).filter(x => (x.name || '').trim());
+    if (!xs.length){ warns.push(`«${d.name || 'Día'}» no tiene ejercicios.`); return; }
+    let conVid = 0;
+    xs.forEach(x => {
+      nEx++;
+      const donde = `${d.name || 'Día'} · ${x.name.trim()}`;
+      if (isTb(d)){
+        const tb = d.tabata || {};
+        if (!(tbInt(tb.rounds, 0) > 0)) errs.push(`${donde}: faltan las rondas del Tabata.`);
+        if (!(tb.weeks || []).some(w => tbInt(w.work, 0) > 0)) errs.push(`${donde}: faltan los tiempos de trabajo del Tabata.`);
+      } else if (x.detail?.length){
+        x.detail.forEach((z, k) => { const ty = setTypeOf(x, k);
+          if (ty === 'backoff'){
+            if (!String(z.reps || '').trim()) errs.push(`${donde}, serie ${k + 1}: back off sin serie principal (pon las reps, 6-10 con el máximo peso).`);
+            const dr = Array.isArray(z.drops) ? z.drops : [];
+            if (dr.length < 2) errs.push(`${donde}, serie ${k + 1}: back off sin casillas de bajadas (debe llevar 2-3 bajadas con kg, reps y RIR). Edítalo y guarda para que salgan.`);
+            if (dr.length > 3) warns.push(`${donde}, serie ${k + 1}: back off con ${dr.length} bajadas; lo habitual son 2-3.`);
+            dr.forEach((d, j) => { if (!String(d?.reps || '').trim() && !String(d?.kg || '').trim())
+              warns.push(`${donde}, serie ${k + 1}, bajada ${j + 1}: casillas sin rellenar en el plan (el cliente apuntará kg, reps y RIR al entrenar).`); });
+          } else if (!String(z.reps || '').trim()) warns.push(`${donde}, serie ${k + 1}: sin repeticiones.`); });
+        if (!String(x.rest || '').trim()) warns.push(`${donde}: sin descanso.`);
+      } else {
+        if (!String(x.sets || '').trim()) errs.push(`${donde}: sin series.`);
+        if (!String(x.reps || '').trim()) errs.push(`${donde}: sin repeticiones.`);
+        if (!String(x.rest || '').trim()) warns.push(`${donde}: sin descanso.`);
+        if (x.kind === 'backoff' || /back\s*-?\s*off|backoff|drop\s*set/i.test(`${x.reps || ''} ${x.notes || ''}`))
+          errs.push(`${donde}: back off sin serie principal detallada ni casillas de bajadas. Pulsa «+ Back off» en el editor para montarlo (principal 6-10 reps + 2-3 bajadas con kg, reps y RIR).`);
+      }
+      const raw = String(x.video || '').trim();
+      if (raw && !/^https?:\/\//i.test(raw)) errs.push(`${donde}: el campo de vídeo no es un enlace («${raw}»).`);
+      const v = exVideo(x);
+      if (!v) errs.push(`${donde}: sin vídeo. Pega el enlace y se guardará en tu biblioteca.`);
+      else { conVid++; nVid++; checks.push(videoLinkOk(v).then(ok => { if (!ok) errs.push(`${donde}: el enlace del vídeo no responde (${v.split(/\s+/)[0]}).`); })); }
+    });
+    lines.push(`${d.name || 'Día'}: ${xs.length} ejercicios, ${conVid} con vídeo`);
+  });
+  await Promise.all(checks);
+  return {errs, warns, lines, summary: `${days.length} ${days.length === 1 ? 'día' : 'días'}, ${nEx} ejercicios, ${nVid} vídeos enlazados y comprobados.`};
+}
+function reviewModal(titulo, r){
+  const li = (arr, color) => arr.map(x => `<li style="margin:4px 0;color:${color}">${esc(x)}</li>`).join('');
+  modal(`<h2>${esc(titulo)}</h2>
+    ${r.errs.length ? `<p style="color:#b3261e"><b>${r.errs.length} ${r.errs.length === 1 ? 'error' : 'errores'} a corregir:</b></p><ul style="padding-left:18px;margin:6px 0">${li(r.errs, '#b3261e')}</ul>`
+      : `<p style="color:#1c7c3c"><b>Sin errores.</b> Todo cuadra.</p>`}
+    ${r.warns.length ? `<p style="color:#9a6a00;margin-top:10px"><b>Avisos:</b></p><ul style="padding-left:18px;margin:6px 0">${li([...new Set(r.warns)], '#9a6a00')}</ul>` : ''}
+    <div class="card cream small" style="margin-top:12px"><b>Resumen</b><br>${esc(r.summary)}${r.lines.length ? '<br>' + r.lines.map(esc).join('<br>') : ''}</div>
+    <button class="btn block" data-x="ok" style="margin-top:14px">Cerrar</button>`,
+    (m, close) => { m.querySelector('[data-x=ok]').onclick = close; }, {esc: true});
+}
+async function runReview(kind, plan){
+  if (!plan) return toast('No hay plan que revisar');
+  toast('Revisando…', 15000);
+  try {
+    const r = kind === 'food' ? reviewFoodPlan(plan) : await reviewTrainPlan(plan);
+    $('#toast')?.classList.remove('show');
+    reviewModal(kind === 'food' ? 'Revisión de alimentación' : 'Revisión de entreno', r);
+  } catch(e){ toast('No he podido revisar: ' + (e.message || e)); }
+}
+
 /* ---------- Editor de plan de alimentación ---------- */
 const MEAL_NAMES = ['Desayuno','Media mañana','Comida','Merienda','Cena'];
 function nutClean(d){
@@ -3908,6 +4043,7 @@ VIEWS.nutEdit = async () => {
         ${[['kcal','Kcal'],['protein_g','Proteína g'],['carbs_g','Hidratos g'],['fat_g','Grasa g']].map(([k,l]) => `<label class="f">${l}<input class="in" inputmode="numeric" data-path="${k}" value="${esc(p[k])}"></label>`).join('')}
       </div>
       <div class="card cream small" data-calcday>${calcDayHTML(p)}</div>
+      <button class="btn light block" data-act="reviewDraftFood">${icon('check')} Revisar alimentación (calculadora y equivalencias)</button>
       <label class="f">Agua (litros al día)<input class="in" inputmode="decimal" data-path="water_l" value="${esc(p.water_l)}"></label>
       ${isTpl ? '' : `<label class="check"><input type="checkbox" data-path="active" ${p.active ? 'checked' : ''}><span>Plan activo (es el que verá el cliente)</span></label>`}
     </div>
@@ -4415,7 +4551,7 @@ VIEWS.session = async () => {
           ${e._last ? `<div class="tiny muted" style="margin-top:4px">"Anterior" es lo que hiciste ${esc(relDate(e._last.date))}.</div>` : ''}
         </div>
         <div class="set-head"><span>Serie</span><span>Anterior</span><span>Kg</span><span>Reps</span><span>RIR</span><span></span></div>
-        ${e.sets.map((st, si) => { const dt = detOf(t, si) || {}, ty = setTypeOf(t, si) || (st.drops?.length ? 'backoff' : ''); return `${ty === 'super' ? `<div class="set-tag ty-super">Superserie${s.entries[ei + 1] ? ` con ${esc(s.entries[ei + 1].exercise)}` : ''}: sin descanso, haz a continuación la serie del siguiente ejercicio</div>` : ty === 'backoff' ? '<div class="set-tag ty-bo">Back off: serie inicial y bajadas de peso</div>' : ''}<div class="set ${st._done ? 'done' : ''} ${ty ? 'ty-' + ty : ''}" data-set="${ei}.${si}">
+        ${e.sets.map((st, si) => { const dt = detOf(t, si) || {}, ty = setTypeOf(t, si) || (st.drops?.length ? 'backoff' : ''); return `${ty === 'super' ? `<div class="set-tag ty-super">Superserie${s.entries[ei + 1] ? ` con ${esc(s.entries[ei + 1].exercise)}` : ''}: sin descanso, haz a continuación la serie del siguiente ejercicio</div>` : ty === 'backoff' ? '<div class="set-tag ty-bo">Back off · serie principal: 6-10 reps con el máximo peso. Después baja la carga un 20-30 % en cada bajada, al fallo</div>' : ''}<div class="set ${st._done ? 'done' : ''} ${ty ? 'ty-' + ty : ''}" data-set="${ei}.${si}">
           <span class="n">${si + 1}</span>
           <span class="prev">${st._prev && (st._prev.kg || st._prev.reps) ? `${esc(st._prev.kg || '-')}<i>×</i>${esc(st._prev.reps || '-')}${st._prev.rir !== undefined && st._prev.rir !== '' ? `<em>RIR ${esc(st._prev.rir)}</em>` : ''}` : '-'}</span>
           <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.kg" value="${esc(st.kg)}" placeholder="${esc(phOf(t, st, si).kg)}">
@@ -4423,14 +4559,15 @@ VIEWS.session = async () => {
           <input class="in rir" inputmode="numeric" data-path="entries.${ei}.sets.${si}.rir" value="${esc(st.rir ?? '')}" placeholder="${esc(phOf(t, st, si).rir)}">
           <button class="tick" data-act="setDone" data-e="${ei}" data-s="${si}" aria-label="Hecha">${icon('check')}</button>
         </div>
-        ${ty === 'backoff' ? Array.from({length: dropsN(st)}, (_, k) => { const d = (st.drops || [])[k] || {}, pd = (st._ph.drops || [])[k] || {}, pv = (st._prev?.drops || [])[k];
+        ${ty === 'backoff' ? Array.from({length: dropsN(st, t, si)}, (_, k) => { const d = (st.drops || [])[k] || {}, pd = (st._ph.drops || [])[k] || {}, pv = (st._prev?.drops || [])[k], plan = (dt.drops || [])[k] || {};
           return `<div class="set drop ${st._done ? 'done' : ''}"><span class="n">↓${k + 1}</span>
-            <span class="prev">${pv && (pv.kg || pv.reps) ? `${esc(pv.kg || '-')}<i>×</i>${esc(pv.reps || '-')}` : '<span class="muted">Bajada</span>'}</span>
-            <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.drops.${k}.kg" value="${esc(d.kg || '')}" placeholder="${esc(pd.kg || 'kg')}">
-            <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.${si}.drops.${k}.reps" value="${esc(d.reps || '')}" placeholder="${esc(pd.reps || 'reps')}">
-            <span></span><button class="tick" data-act="dropDel" data-e="${ei}" data-s="${si}" data-k="${k}" aria-label="Quitar bajada">${icon('x')}</button></div>`; }).join('')
+            <span class="prev">${pv && (pv.kg || pv.reps) ? `${esc(pv.kg || '-')}<i>×</i>${esc(pv.reps || '-')}${pv.rir !== undefined && pv.rir !== '' ? `<em>RIR ${esc(pv.rir)}</em>` : ''}` : '<span class="muted">Bajada</span>'}</span>
+            <input class="in" inputmode="decimal" data-path="entries.${ei}.sets.${si}.drops.${k}.kg" value="${esc(d.kg || '')}" placeholder="${esc(plan.kg || pd.kg || pv?.kg || 'kg')}">
+            <input class="in" inputmode="numeric" data-path="entries.${ei}.sets.${si}.drops.${k}.reps" value="${esc(d.reps || '')}" placeholder="${esc(plan.reps || pd.reps || pv?.reps || 'al fallo')}">
+            <input class="in rir" inputmode="numeric" data-path="entries.${ei}.sets.${si}.drops.${k}.rir" value="${esc(d.rir ?? '')}" placeholder="${esc(plan.rir ?? pv?.rir ?? '0')}">
+            <button class="tick" data-act="dropDel" data-e="${ei}" data-s="${si}" data-k="${k}" aria-label="Quitar bajada">${icon('x')}</button></div>`; }).join('')
           + `<div class="row" style="margin:2px 0 6px"><button class="btn ghost sm ty-bo" data-act="dropAdd" data-e="${ei}" data-s="${si}">${icon('plus')} Añadir bajada</button></div>` : ''}
-        ${dt.note ? `<div class="set-cn">Serie ${si + 1}: ${esc(dt.note)}${ty === 'backoff' ? '. Apunta la serie inicial arriba y los kg y repeticiones de cada bajada (↓1, ↓2…). Puedes añadir o quitar bajadas según el día.' : ''}</div>` : ''}
+        ${dt.note ? `<div class="set-cn">Serie ${si + 1}: ${esc(dt.note)}${ty === 'backoff' ? '. Apunta la serie principal arriba y kg, repeticiones y RIR de cada bajada (↓1, ↓2…). Puedes añadir o quitar bajadas según el día.' : ''}</div>` : ''}
         <div class="set-note ${st._done || st.note ? '' : 'hidden'}" data-note="${ei}.${si}"><input class="in" data-path="entries.${ei}.sets.${si}.note" value="${esc(st.note || '')}" placeholder="¿Cómo ha ido la serie ${si + 1}? (opcional)"></div>`; }).join('')}
         <div class="exs-foot row between"><button class="btn ghost sm" data-act="setAdd" data-e="${ei}">${icon('plus')} Serie</button>${e.sets.length > 1 ? `<button class="btn ghost sm" data-act="setDel" data-e="${ei}">Quitar serie</button>` : ''}</div>
       </div>`; })(g[0])).join('')}</div>
@@ -4790,7 +4927,7 @@ VIEWS.logSummary = async () => {
     if (cls === 'better') better++; if (isPR) records++;
     const txt = !p ? 'Primera vez' : cls === 'better' ? 'Mejor que la última vez' : cls === 'worse' ? 'Por debajo de la última vez' : 'Igual que la última vez';
     return `<div class="exr"><div class="grow"><b>${esc(e.exercise)}</b>${isPR ? ' <span class="badge gold">Récord</span>' : ''}
-        <div class="small muted">${(e.sets || []).map(x => (x.kg ? `${esc(x.kg)} x ${esc(x.reps || '-')}` : esc(x.reps || '-')) + (x.drops?.length ? ' → ' + x.drops.map(d => d.kg ? `${esc(d.kg)} x ${esc(d.reps || '-')}` : esc(d.reps || '-')).join(' → ') : '')).join(', ')}</div>
+        <div class="small muted">${(e.sets || []).map(x => (x.kg ? `${esc(x.kg)} x ${esc(x.reps || '-')}` : esc(x.reps || '-')) + (x.drops?.length ? ' → ' + x.drops.map(d => (d.kg ? `${esc(d.kg)} x ${esc(d.reps || '-')}` : esc(d.reps || '-')) + (d.rir !== undefined && d.rir !== '' ? ` RIR ${esc(d.rir)}` : '')).join(' → ') : '')).join(', ')}</div>
         ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${clientNoteHTML(x.note, coach ? c.lang : null)}</div>` : '').join('')}</div>` : ''}
         <div class="small"><span class="${cls}">${txt}</span>${p ? `<span class="muted">. Antes: ${fmtSet(p)} (${relDate(prevE.date)})</span>` : ''}</div></div>
       <div class="exr-top"><small>Mejor serie</small><b>${fmtSet(t)}</b></div></div>`;
@@ -6163,12 +6300,16 @@ const ACT = {
     const nice = z => /^aprox/i.test(z) ? 'Aproximación' : cap(z);
     const m = Math.max(n, parts.length > 1 ? parts.length : 0);
     x.detail = Array.from({length: m}, (_, i) => { const z = parts.length > 1 ? parts[i] ?? '' : parts[0] ?? '';
-      return {reps: isR(z) ? z.replace(/\s*reps?\.?$/i, '') : '', kg, rir: x.rir || '', type: x.kind === 'super' ? 'super' : /back\s*-?\s*off|backoff|drop\s*set/i.test(z) ? 'backoff' : '', note: z && !isR(z) ? nice(z) : ''}; }); render(); },
-  detAdd: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: l.reps || '', kg: l.kg || '', rir: l.rir || '', type: el.dataset.ty || '', note: ''}); render(); },
+      const ty = x.kind === 'super' ? 'super' : /back\s*-?\s*off|backoff|drop\s*set/i.test(z) ? 'backoff' : '';
+      return {reps: isR(z) ? z.replace(/\s*reps?\.?$/i, '') : (ty === 'backoff' ? '6-10' : ''), kg, rir: x.rir || '', type: ty, note: z && !isR(z) ? nice(z) : '', ...(ty === 'backoff' ? {drops: [{reps: '', kg: '', rir: '0'}, {reps: '', kg: '', rir: '0'}]} : {})}; }); render(); },
+  detAdd: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}, ty = el.dataset.ty || '';
+    x.detail.push({reps: ty === 'backoff' ? '6-10' : (l.reps || ''), kg: l.kg || '', rir: ty === 'backoff' ? '' : (l.rir || ''), type: ty, note: '', ...(ty === 'backoff' ? {drops: [{reps: '', kg: '', rir: '0'}, {reps: '', kg: '', rir: '0'}]} : {})}); render(); },
+  detDropAdd: el => { const z = S.draft.days[el.dataset.d].exercises[el.dataset.x].detail[el.dataset.k]; z.type = 'backoff'; z.drops = z.drops?.length ? z.drops : [{reps: '', kg: '', rir: '0'}, {reps: '', kg: '', rir: '0'}]; z.drops.push({reps: '', kg: '', rir: '0'}); render(); },
+  detDropDel: el => { const z = S.draft.days[el.dataset.d].exercises[el.dataset.x].detail[el.dataset.k]; z.drops = z.drops?.length ? z.drops : [{reps: '', kg: '', rir: '0'}, {reps: '', kg: '', rir: '0'}]; if (z.drops.length <= 2) return toast('Un back off lleva al menos 2 bajadas'); z.drops.splice(+el.dataset.j, 1); render(); },
   detTypeClear: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x]; x.detail[+el.dataset.k].type = ''; if (x.kind === 'super') x.kind = ''; render(); },
   kindSuper: el => { S.draft.days[el.dataset.d].exercises[el.dataset.x].kind = 'super'; render(); },
   kindClear: el => { S.draft.days[el.dataset.d].exercises[el.dataset.x].kind = ''; render(); },
-  boAdd: el => { ACT.detOn(el); const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: l.reps || '', kg: l.kg || '', rir: '', type: 'backoff', note: ''}); render(); },
+  boAdd: el => { ACT.detOn(el); const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], l = x.detail.at(-1) || {}; x.detail.push({reps: '6-10', kg: l.kg || '', rir: '', type: 'backoff', note: '', drops: [{reps: '', kg: '', rir: '0'}, {reps: '', kg: '', rir: '0'}]}); render(); },
   detDel: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x]; if (x.detail.length === 1) return toast('Deja al menos una serie'); x.detail.splice(+el.dataset.k, 1); render(); },
   detOff: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], d = x.detail || [];
     x.kind = d.some(z => z.type === 'super') ? 'super' : '';
@@ -6226,6 +6367,10 @@ const ACT = {
   async foodEdit(el){ if (await foodForm(el.dataset.name || '')) render(); },
   async foodDel(el){ const n = el.dataset.name; if (!(await confirmBox('Borrar alimento', `Se borrará "${n}" de tus alimentos.${FOODS_BASE.some(f => normEx(f[0]) === normEx(n)) ? ' Volverá a usarse el valor de la tabla base.' : ''}`, 'Borrar', true))) return;
     try { await api.saveSetting('foods_custom', JSON.stringify(foodsMine().filter(x => normEx(x.n) !== normEx(n)))); await refreshSettings(); toast('Alimento borrado'); render(); } catch(e){ toast(e.message); } },
+  async reviewPlan(el){ const list = await api.plans(S.p.id); runReview('train', list.find(x => x.id === el.dataset.id)); },
+  async reviewNut(el){ const list = await api.nutrition(S.p.id); runReview('food', list.find(x => x.id === el.dataset.id)); },
+  reviewDraftTrain(){ runReview('train', S.draft); },
+  reviewDraftFood(){ runReview('food', S.draft); },
   nutUseCalc(){ const t = calcDay(S.draft.meals); if (!t.k) return; S.draft.kcal = String(Math.round(t.k)); S.draft.protein_g = String(Math.round(t.p)); S.draft.carbs_g = String(Math.round(t.c)); S.draft.fat_g = String(Math.round(t.f)); render(); toast('Kcal y macros del plan actualizados. Guarda para que se queden.', 3500); },
   nutTplNew: () => go('nutEdit', {tpl: true}),
   nutTplEdit: el => go('nutEdit', {tpl: true, tplId: el.dataset.id}),
@@ -6296,8 +6441,8 @@ const ACT = {
     } catch(e){ toast(e.message); el.disabled = false; }
   },
   setDel: el => { S.draft.entries[el.dataset.e].sets.pop(); render(); },
-  dropAdd: el => { const st = S.draft.entries[el.dataset.e].sets[el.dataset.s]; st.drops = st.drops || []; const n = dropsN(st); while (st.drops.length < n) st.drops.push({kg: '', reps: ''}); st.drops.push({kg: '', reps: ''}); st._dropsN = n + 1; render(); },
-  dropDel: el => { const st = S.draft.entries[el.dataset.e].sets[el.dataset.s]; st.drops = st.drops || []; const n = dropsN(st); while (st.drops.length < n) st.drops.push({kg: '', reps: ''}); st.drops.splice(+el.dataset.k, 1); st._dropsN = Math.max(0, n - 1); render(); },
+  dropAdd: el => { const e = S.draft.entries[el.dataset.e], st = e.sets[el.dataset.s]; st.drops = st.drops || []; const n = dropsN(st, e._target, +el.dataset.s); while (st.drops.length < n) st.drops.push({kg: '', reps: '', rir: ''}); st.drops.push({kg: '', reps: '', rir: ''}); st._dropsN = n + 1; render(); },
+  dropDel: el => { const e = S.draft.entries[el.dataset.e], st = e.sets[el.dataset.s]; st.drops = st.drops || []; const n = dropsN(st, e._target, +el.dataset.s); while (st.drops.length < n) st.drops.push({kg: '', reps: '', rir: ''}); st.drops.splice(+el.dataset.k, 1); st._dropsN = Math.max(0, n - 1); render(); },
   ssAdd: el => { el.dataset.es.split(',').forEach(i => ACT.setAdd({dataset: {e: i}}, true)); render(); },
   ssDel: el => { el.dataset.es.split(',').forEach(i => { const e = S.draft.entries[i]; if (e.sets.length > 1) e.sets.pop(); }); render(); },
   rpe: el => { S.draft.rpe = +el.dataset.v; document.querySelectorAll('[data-act=rpe]').forEach(b => b.classList.toggle('on', b === el)); sessPersist(); },
