@@ -1842,7 +1842,14 @@ function showWelcome({title, body}, name, onDone, {intro = null, form = false} =
   w.innerHTML = `<div class="welcome-in"><img class="welcome-logo" src="assets/logo-light.png" alt="JPR Coach">${intro ? `<div class="welcome-card">${inner}</div>` : inner}</div>`;
   document.body.appendChild(w);
   const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
-  b.onclick = () => { w.classList.add('out'); intro?.classList.add('out'); setTimeout(() => { w.remove(); intro?.remove(); }, 250); onDone && onDone(); };
+  b.onclick = () => {
+    w.classList.add('out'); intro?.classList.add('out');
+    // La música de la intro sigue hasta este Empezar; aquí se desvanece.
+    const wait = intro?._stopMusic ? intro._stopMusic() : 250;
+    setTimeout(() => w.remove(), 250);
+    if (intro) setTimeout(() => intro.remove(), wait);
+    onDone && onDone();
+  };
 }
 /* Final del vídeo del logo: el logo del fondo se desplaza hacia arriba y se abre
    expandiéndose suave (clase opening sobre el vídeo), el texto queda centrado
@@ -1879,13 +1886,18 @@ function showIntroFinal(name, female, onDone, intro = null){
   intro?.classList.add('opening', 'opening-' + INTRO_OPENING);
   document.body.appendChild(w);
   const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
-  b.onclick = () => { w.classList.add('out'); setTimeout(() => w.remove(), 250); onDone && onDone(); };
+  // Este toque permite bajar la música de verdad también en iPhone; sigue
+  // sonando bajita durante la tarjeta y se desvanece en el Empezar final.
+  b.onclick = () => { intro?._duckMusic && intro._duckMusic(); w.classList.add('out'); setTimeout(() => w.remove(), 250); onDone && onDone(); };
 }
 /* Vídeo de entrada con el logo y música: lo ve cada cliente activo una vez en su
    próxima apertura, sea nuevo o veterano, y también el coach una vez para comprobarlo.
    Si el móvil no deja ponerlo con sonido solo, sale "Toca para empezar". Si el vídeo no carga, se salta.
-   Al terminar (o al tocar Saltar) se queda de fondo, sin sonido y en bucle con el logo ya montado, detrás de la bienvenida. */
+   Al terminar (o al tocar Saltar) se queda de fondo en bucle con el logo ya montado,
+   detrás de la bienvenida, y la música sigue bajita hasta que el cliente pulsa
+   Empezar, donde se desvanece. Si el navegador no dejó sonar, no se fuerza. */
 const INTRO_LOOP = 7;
+const INTRO_BG_VOLUME = 0.32;   // música de fondo tras el vídeo, sin tapar nada
 /* El vídeo viaja en base64 dentro de assets/intro.js (la publicación no acepta binarios);
    se carga solo cuando toca mostrarlo, no en cada visita. */
 function introSrc(){
@@ -1912,18 +1924,87 @@ async function playIntro(){
       <button class="intro-skip" data-x="skip">Saltar</button>
       <button class="intro-tap hidden" data-x="tap">${icon('play')}<span>Toca para empezar</span></button>`;
     document.body.appendChild(w);
-    const v = w.querySelector('video'), tap = w.querySelector('[data-x=tap]'); let done = false;
+    const v = w.querySelector('video'), tap = w.querySelector('[data-x=tap]');
+    let done = false, stopping = false, heard = false, blocked = false, keepSound = false;
+    let level = 1, fadeTimer = null, actx = null, gainNode = null;
+    const setLevel = x => {
+      level = Math.max(0, Math.min(1, x));
+      try { v.volume = level; } catch(e){}
+      if (gainNode) try { gainNode.gain.value = level; } catch(e){}
+    };
+    /* En iPhone el volumen del vídeo no se puede bajar por código; con un
+       toque del cliente se pasa el sonido por una ganancia y ahí sí baja.
+       Sin toque no se crea nada: la música sigue como sonaba, sin forzar. */
+    const setupGain = () => {
+      if (gainNode){ if (actx && actx.state === 'suspended') actx.resume().catch(() => {}); return; }
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        actx = new AC();
+        gainNode = actx.createGain(); gainNode.gain.value = level;
+        actx.createMediaElementSource(v).connect(gainNode);
+        gainNode.connect(actx.destination);
+        if (actx.state === 'suspended') actx.resume().catch(() => {});
+      } catch(e){ actx = null; gainNode = null; }
+    };
+    w._duckMusic = () => { if (keepSound && !stopping){ setupGain(); rampTo(INTRO_BG_VOLUME, 600); } };
+    const rampTo = (target, ms, after) => {
+      clearInterval(fadeTimer);
+      const from = level, t0 = Date.now();
+      fadeTimer = setInterval(() => {
+        const p = Math.min(1, (Date.now() - t0) / ms);
+        setLevel(from + (target - from) * p);
+        if (p >= 1){ clearInterval(fadeTimer); fadeTimer = null; after && after(); }
+      }, 40);
+    };
+    // Cierre al pulsar Empezar: la música se desvanece y el vídeo se para.
+    w._stopMusic = () => {
+      if (stopping) return 550;
+      stopping = true;
+      document.removeEventListener('pointerdown', setupGain);
+      if (!keepSound){ try { v.pause(); } catch(e){} return 250; }
+      rampTo(0, 500, () => { try { v.pause(); } catch(e){} v.muted = true; });
+      return 550;
+    };
+    const loopBg = () => {
+      try { v.currentTime = INTRO_LOOP; } catch(e){}
+      v.play().catch(() => {});
+      if (keepSound && !stopping) rampTo(INTRO_BG_VOLUME, 700);
+    };
     const toBg = () => {
       if (done) return; done = true; w.classList.add('bg');
-      const fade = setInterval(() => { if (v.volume > 0.08) v.volume -= 0.08; else { clearInterval(fade); v.muted = true; } }, 60);
-      if (v.ended || v.currentTime < INTRO_LOOP){ v.currentTime = INTRO_LOOP; v.play().catch(() => {}); }
+      // Solo sigue la música si ya estaba sonando; si el navegador la bloqueó
+      // y el cliente no tocó para empezar, se queda en silencio, sin forzar.
+      keepSound = heard && !blocked;
+      if (keepSound){
+        v.muted = false; rampTo(INTRO_BG_VOLUME, 900);
+        document.addEventListener('pointerdown', setupGain, {once: true});
+      }
+      else { v.muted = true; setLevel(INTRO_BG_VOLUME); }
+      if (v.ended || v.currentTime < INTRO_LOOP) loopBg();
+      else v.play().catch(() => {});
       res(w);
     };
-    v.addEventListener('ended', () => { if (!done) toBg(); else { v.currentTime = INTRO_LOOP; v.play().catch(() => {}); } });
+    v.addEventListener('playing', () => { if (!v.muted) heard = true; });
+    // Antes de repetir el bucle, la música baja suave para que el salto al
+    // segundo 7 no se note como un corte; al volver, sube otra vez.
+    v.addEventListener('timeupdate', () => {
+      if (!done || stopping || !keepSound || !isFinite(v.duration)) return;
+      const left = v.duration - v.currentTime;
+      if (left < 0.9 && v.currentTime > INTRO_LOOP + 0.9){
+        clearInterval(fadeTimer); fadeTimer = null;
+        setLevel(INTRO_BG_VOLUME * Math.max(0, left / 0.9));
+      }
+    });
+    v.addEventListener('ended', () => { if (!done) toBg(); else if (!stopping) loopBg(); });
     v.addEventListener('error', () => { if (done) return; done = true; w.remove(); res(null); });
-    w.querySelector('[data-x=skip]').onclick = () => { tap.classList.add('hidden'); toBg(); };
-    tap.onclick = () => { tap.classList.add('hidden'); v.muted = false; v.play().catch(() => { v.muted = true; v.play().catch(() => {}); }); };
-    v.play().catch(() => { if (!done) tap.classList.remove('hidden'); });
+    w.querySelector('[data-x=skip]').onclick = () => { tap.classList.add('hidden'); toBg(); if (keepSound) setupGain(); };
+    tap.onclick = () => {
+      tap.classList.add('hidden'); blocked = false; v.muted = false; setupGain();
+      v.play().then(() => { heard = true; }).catch(() => { blocked = true; v.muted = true; v.play().catch(() => {}); });
+    };
+    v.play().then(() => { if (!v.muted) heard = true; })
+      .catch(() => { blocked = true; if (!done) tap.classList.remove('hidden'); });
   });
 }
 const WKEY = id => 'jpr-welcomed-' + id;
@@ -1977,8 +2058,9 @@ async function maybeWelcome(){
   // Con vídeo: primero el mensaje corto sobre su fondo y después la tarjeta larga
   // con la explicación de Entreno/Dieta/Hoy; el veterano sin tarjeta cierra ahí.
   showIntroFinal(me.full_name, female, () => {
-    if (welcomeDue) return card();
-    intro.classList.add('out'); setTimeout(() => intro.remove(), 250);
+    if (welcomeDue) return card();   // la música sigue durante la tarjeta
+    intro.classList.add('out');
+    setTimeout(() => intro.remove(), intro._stopMusic ? intro._stopMusic() : 250);
   }, intro);
 }
 
