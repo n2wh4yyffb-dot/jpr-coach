@@ -3115,6 +3115,7 @@ const tbExHTML = (x, di, xi) => `
           <div class="ex">
             <div class="ex-top"><span class="ex-num">${xi + 1}</span>
               <input class="in grow" list="exlist" data-path="days.${di}.exercises.${xi}.name" value="${esc(x.name)}" placeholder="Ejercicio del bloque ${xi + 1}">
+              <button class="mini" data-act="exSwapPlan" data-d="${di}" data-x="${xi}" aria-label="Cambiar ejercicio" title="Cambiar ejercicio">${icon('swap')}</button>
               <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             <textarea class="in" rows="2" data-path="days.${di}.exercises.${xi}.notes" placeholder="Cómo se hace (opcional)" style="font-size:14px;padding:9px 10px">${esc(x.notes || '')}</textarea>
@@ -3162,6 +3163,7 @@ VIEWS.planEdit = async () => {
           <div class="ex">
             <div class="ex-top"><span class="ex-num">${xi + 1}</span>
               <input class="in grow" list="exlist" data-path="days.${di}.exercises.${xi}.name" value="${esc(x.name)}" placeholder="Ejercicio">
+              <button class="mini" data-act="exSwapPlan" data-d="${di}" data-x="${xi}" aria-label="Cambiar ejercicio" title="Cambiar ejercicio">${icon('swap')}</button>
               <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             ${x.detail?.length ? `<div class="det">
@@ -4532,11 +4534,57 @@ VIEWS.checkin.mount = () => {
 };
 
 /* ---------- Sesión de entreno (cliente) ---------- */
+/* Cambiar un ejercicio en la sesión (máquina ocupada, molestia...): se elige de la biblioteca
+   (ejercicios conocidos + los que tienen vídeo) o se escribe uno nuevo. Se conservan series,
+   reps, descanso y lo ya apuntado; el vídeo pasa a ser el del ejercicio nuevo si lo hay,
+   y queda constancia de cuál era el del plan (swapped_from) para que el coach lo vea. */
+const exSwapNames = () => [...new Map([...EXERCISES, ...Object.keys(vidAll())].map(n => [normEx(n), n])).values()]
+  .sort((a, b) => a.localeCompare(b, 'es'));
+function exSwapModal(current, onPick){
+  const names = exSwapNames();
+  modal(`<h2>Cambiar ejercicio</h2>
+    <p class="muted small">Ahora: <b>${esc(current)}</b>. Se conservan las series, las repeticiones y el descanso, y lo que ya hayas apuntado.</p>
+    <input class="in" id="exSwapQ" placeholder="Buscar en la biblioteca" style="margin-top:10px">
+    <div class="exswap-list" id="exSwapList"></div>
+    <div class="lbl" style="margin-top:12px">O escribe uno nuevo</div>
+    <div class="row" style="gap:6px"><input class="in grow" id="exSwapNew" placeholder="Nombre del ejercicio">
+      <button class="btn gold" data-x="new">${icon('check')} Usar este</button></div>
+    <button class="btn light block" data-x="no" style="margin-top:12px">Cancelar</button>`, (m, close) => {
+    const list = m.querySelector('#exSwapList'), q = m.querySelector('#exSwapQ');
+    const draw = () => { const f = normEx(q.value.trim());
+      const hits = names.filter(n => normEx(n) !== normEx(current) && (!f || normEx(n).includes(f))).slice(0, 60);
+      list.innerHTML = hits.length ? hits.map(n => `<button class="exswap-it" data-n="${esc(n)}"><span class="grow">${esc(n)}</span>${vidFor(n) ? '<span class="badge ok">con vídeo</span>' : ''}</button>`).join('')
+        : '<p class="muted small center" style="margin:10px 0">Ninguno con ese nombre. Escríbelo abajo.</p>';
+      list.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { close(); onPick(b.dataset.n); }); };
+    q.oninput = draw; draw();
+    m.querySelector('[data-x=no]').onclick = close;
+    m.querySelector('[data-x=new]').onclick = () => { const v = m.querySelector('#exSwapNew').value.replace(/\s+/g, ' ').trim();
+      if (!v) return toast('Escribe el nombre del ejercicio');
+      if (normEx(v) === normEx(current)) return toast('Ese ya es el ejercicio de ahora');
+      close(); onPick(v.charAt(0).toUpperCase() + v.slice(1)); };
+    setTimeout(() => q.focus(), 50);
+  });
+}
+/* Aplica el cambio a una entrada de la sesión sin tocar sus series ya apuntadas.
+   Los valores en gris de la vez anterior eran del ejercicio viejo: se quitan para no
+   rellenar kilos de otro ejercicio al marcar el check (las reps del plan se quedan). */
+function applyExSwap(e, name){
+  if (!e._swapFrom) e._swapFrom = e.exercise;
+  if (normEx(name) === normEx(e._swapFrom)) delete e._swapFrom;
+  e.exercise = name;
+  e._target = {...(e._target || {}), name, video: '', notes: ''};
+  e._last = null;
+  e.sets.forEach(st => { st._prev = null; st._ph = {}; });
+}
+const exSwapBtn = ei => `<button class="btn ghost sm exswap-btn" data-act="exSwap" data-e="${ei}">${icon('swap')} Cambiar ejercicio</button>`;
+const exSwappedNote = e => e._swapFrom && normEx(e._swapFrom) !== normEx(e.exercise)
+  ? `<div class="exswap-note">${icon('swap')} Cambiado: en el plan era <b>${esc(e._swapFrom)}</b></div>` : '';
 function tbSessionHTML(s){
   const d = s._tbd, w = tbWeek(d, s._tbc), r = tbInt(d.tabata.rounds, 8);
   return `${tbSummaryHTML(d, s._tbc)}<div class="stack">${s.entries.map((e, ei) => { const t = e._target || {}, st = e.sets[0] || {}, v = exVideo({...t, name: e.exercise});
     return `<div class="exs">
-      <div class="exs-head"><b>Bloque ${ei + 1} · ${esc(e.exercise)}</b>
+      <div class="exs-head"><div class="row between" style="gap:8px;align-items:flex-start"><b>Bloque ${ei + 1} · ${esc(e.exercise)}</b>${exSwapBtn(ei)}</div>
+        ${exSwappedNote(e)}
         <div class="target"><span class="chip">${r} rondas</span><span class="chip rest">${icon('clock')} ${w.work} s / ${w.rest} s</span></div>
         ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
         ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
@@ -4556,7 +4604,7 @@ VIEWS.session = async () => {
     let days = []; try { if (S.me.role !== 'coach') days = (await myData()).plan?.days || []; } catch(e){}
     const day = days.find(d => d.name === l.day_name) || {};
     S.draft = {_edit: true, _dur: l.duration_min ?? null, id: l.id, client_id: l.client_id, plan_id: l.plan_id, day_name: l.day_name, _dayNotes: '', _t0: null, date: l.date, rpe: l.rpe ?? null, notes: l.notes || '',
-      entries: (l.entries || []).map(e => ({exercise: e.exercise, _target: (day.exercises || []).find(x => x.name === e.exercise) || {}, _last: null,
+      entries: (l.entries || []).map(e => ({exercise: e.exercise, _swapFrom: e.swapped_from || '', _target: (day.exercises || []).find(x => x.name === (e.swapped_from || e.exercise)) || {}, _last: null,
         sets: (e.sets || []).map((st, i) => ({reps: st.reps ?? '', kg: String(st.kg ?? '').replace('.', ','), rir: st.rir ?? '', note: st.note || '', drops: st.drops, _ph: {}, _prev: null, _i: i, _done: true}))}))};
   }
   if (!S.draft){
@@ -4597,7 +4645,8 @@ VIEWS.session = async () => {
     return `<div class="exs ss">
       <div class="exs-head"><div class="ss-title">${g.length === 2 ? 'Superserie' : g.length === 3 ? 'Triserie' : 'Circuito'}${rl ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(rl)} al acabar la ronda</span>` : ''}</div>
         ${es.map((e, k) => { const t = e._target || {}, v = exVideo({...t, name: e.exercise});
-          return `<div class="ss-ex"><span class="ss-l">${LT[k]}</span><div class="grow"><b>${esc(e.exercise)}</b>
+          return `<div class="ss-ex"><span class="ss-l">${LT[k]}</span><div class="grow"><div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(e.exercise)}</b>${exSwapBtn(g[k])}</div>
+            ${exSwappedNote(e)}
             <div class="target">${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : t.reps ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
             ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
             ${vidHTML(v, e.exercise)}</div></div>`; }).join('')}
@@ -4617,7 +4666,8 @@ VIEWS.session = async () => {
     <div class="stack">${s._tbd ? '' : groups.map(g => g.length > 1 ? ssCard(g) : (ei => { const e = s.entries[ei];
       const t = e._target || {};
       return `<div class="exs">
-        <div class="exs-head"><b>${esc(e.exercise)}</b>
+        <div class="exs-head"><div class="row between" style="gap:8px;align-items:flex-start"><b>${esc(e.exercise)}</b>${exSwapBtn(ei)}</div>
+          ${exSwappedNote(e)}
           <div class="target">${t.sets ? `<span class="chip">${esc(t.sets)} series${s._taper?.f && e.sets.length < (parseInt(t.sets) || 0) ? ` · hoy ${e.sets.length} por el tapering` : ''}</span>` : ''}${t.reps && !t.detail?.length ? `<span class="chip">${esc(t.reps)}${/^\d+(\s*[-/]\s*\d+)*$/.test(String(t.reps).trim()) ? ' reps' : ''}</span>` : ''}${t.detail?.length ? `<span class="chip">${esc(detReps(t))} reps</span>` : ''}${hasType(t, 'super') ? `<span class="chip ty-super">Superserie${s.entries[ei + 1] ? ` + ${esc(s.entries[ei + 1].exercise)}` : ''}</span>` : ''}${hasType(t, 'backoff') ? '<span class="chip ty-bo">Back off</span>' : ''}${t.rir ? `<span class="chip">RIR ${esc(t.rir)}</span>` : ''}${restOf(t, s.day_name) ? `<span class="chip rest">${icon('clock')} Descanso ${mmss(restOf(t, s.day_name))}</span>` : t.rest ? `<span class="chip">${esc(t.rest)}</span>` : ''}${t.load ? `<span class="chip gold">${esc(t.load)}</span>` : ''}</div>
           ${exTip(e.exercise) ? `<div class="extip">${esc(exTip(e.exercise))}</div>` : ''}
           ${coachNote(t) ? `<div class="exnote"><b>Nota del coach:</b> ${esc(coachNote(t))}</div>` : ''}
@@ -4913,7 +4963,7 @@ function logsListHTML(logs, canDelete = false, lang = null){
   return `<div class="list">${logs.map(l => `
     <details class="card"><summary class="row between" style="cursor:pointer;list-style:none">
       <div class="grow"><b>${esc(l.day_name || 'Entreno')}</b>${l._pending ? ' <span class="badge warn">pendiente</span>' : ''}<div class="small muted">${fmtDate(l.date, {weekday:'short', day:'numeric', month:'short'})}${l.rpe ? `, RPE ${esc(l.rpe)}` : ''}${l.duration_min ? `, ${durTxt(l.duration_min)}` : ''}, ${fmtNum(volume(l) / 1000, 1)} t</div></div><span class="chev">›</span></summary>
-      <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}${s.drops?.length ? ' → ' + s.drops.map(d => `${esc(d.kg || '-')} kg x ${esc(d.reps || '-')}${d.rir !== undefined && d.rir !== '' ? ` (RIR ${esc(d.rir)})` : ''}`).join(' → ') : ''}`).join(', ')}
+      <div style="margin-top:10px" class="small">${(l.entries || []).map(e => `<div style="margin:6px 0"><b>${esc(e.exercise)}</b>${e.swapped_from ? ` <span class="badge warn">${icon('swap')} cambió ${esc(e.swapped_from)}</span>` : ''}: ${(e.sets || []).map(s => `${esc(s.kg || '-')} kg x ${esc(s.reps || '-')}${s.rir !== undefined && s.rir !== '' ? ` (RIR ${esc(s.rir)})` : ''}${s.drops?.length ? ' → ' + s.drops.map(d => `${esc(d.kg || '-')} kg x ${esc(d.reps || '-')}${d.rir !== undefined && d.rir !== '' ? ` (RIR ${esc(d.rir)})` : ''}`).join(' → ') : ''}`).join(', ')}
         ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${clientNoteHTML(x.note, lang)}</div>` : '').join('')}</div>` : ''}</div>`).join('')}
       ${clientNoteHTML(l.notes, lang, 'card cream', 'margin-top:8px;padding:10px')}
       <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="logSummary" data-id="${esc(l.id)}" data-cid="${esc(curCid())}">${icon('chart')} Ver resumen</button>
@@ -5000,7 +5050,7 @@ VIEWS.logSummary = async () => {
     const cls = t && p ? cmpCls(t.sc, p.sc) : '';
     if (cls === 'better') better++; if (isPR) records++;
     const txt = !p ? 'Primera vez' : cls === 'better' ? 'Mejor que la última vez' : cls === 'worse' ? 'Por debajo de la última vez' : 'Igual que la última vez';
-    return `<div class="exr"><div class="grow"><b>${esc(e.exercise)}</b>${isPR ? ' <span class="badge gold">Récord</span>' : ''}
+    return `<div class="exr"><div class="grow"><b>${esc(e.exercise)}</b>${isPR ? ' <span class="badge gold">Récord</span>' : ''}${e.swapped_from ? ` <span class="badge warn">${icon('swap')} cambió ${esc(e.swapped_from)}</span>` : ''}
         <div class="small muted">${(e.sets || []).map(x => (x.kg ? `${esc(x.kg)} x ${esc(x.reps || '-')}` : esc(x.reps || '-')) + (x.drops?.length ? ' → ' + x.drops.map(d => (d.kg ? `${esc(d.kg)} x ${esc(d.reps || '-')}` : esc(d.reps || '-')) + (d.rir !== undefined && d.rir !== '' ? ` RIR ${esc(d.rir)}` : '')).join(' → ') : '')).join(', ')}</div>
         ${(e.sets || []).some(x => x.note) ? `<div class="setnotes">${(e.sets || []).map((x, k) => x.note ? `<div class="tiny"><b>Serie ${k + 1}:</b> ${clientNoteHTML(x.note, coach ? c.lang : null)}</div>` : '').join('')}</div>` : ''}
         <div class="small"><span class="${cls}">${txt}</span>${p ? `<span class="muted">. Antes: ${fmtSet(p)} (${relDate(prevE.date)})</span>` : ''}</div></div>
@@ -6565,6 +6615,12 @@ const ACT = {
       const tgt = document.querySelector(`[data-set="${+el.dataset.e + 1}.${+el.dataset.s}"]`) || document.querySelector(`[data-set="${+el.dataset.e + 1}.0"]`); tgt?.scrollIntoView({behavior: 'smooth', block: 'center'}); }
     else if (st._done) restTimer(restOf(t, S.draft.day_name), lastSet ? 'último de este ejercicio' : `antes de la serie ${+el.dataset.s + 2}`); else restTimer(0);
   },
+  exSwap(el){ const e = S.draft.entries[el.dataset.e]; if (!e) return;
+    exSwapModal(e.exercise, name => { applyExSwap(e, name); sessPersist(); render();
+      toast(vidFor(name) ? `Ahora: ${name}, con su vídeo` : `Ahora: ${name}`); }); },
+  exSwapPlan(el){ const x = S.draft.days[el.dataset.d]?.exercises[el.dataset.x]; if (!x) return;
+    exSwapModal(x.name || 'Ejercicio', name => { x.name = name; x.video = ''; render();
+      toast(vidFor(name) ? `${name}: sale el vídeo de tu biblioteca` : `${name}: sin vídeo en la biblioteca`); }); },
   setAdd: (el, quiet) => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); if (quiet !== true) render(); },
   progEdit: () => go('programs'),
   progAdd: () => { S.draft.list.push({name: '', training: false, every: '1', photos: '4', _old: ''}); render(); },
@@ -6598,7 +6654,7 @@ const ACT = {
   logEdit: el => go('session', {edit: el.dataset.id}),
   async sessionSave(el){
     const s = S.draft;
-    const entries = s.entries.map(e => ({exercise: e.exercise, sets: e.sets.map((st, si) => { const ph = phOf(e._target || {}, st, si); const o = {kg: String(st.kg || ph.kg || '').replace(',', '.'), reps: String(st.reps || ph.reps || '')}; if (String(st.rir ?? '').trim() !== '') o.rir = String(st.rir).trim(); if (String(st.note || '').trim()) o.note = String(st.note).trim(); const dr = dropsOf(st); if (dr.length) o.drops = dr; return o; }).filter((st, si) => st.kg || st.reps || st.drops?.length || (s._tbd && (e.sets[si]?._done || st.note)))})).filter(e => e.sets.length);
+    const entries = s.entries.map(e => ({exercise: e.exercise, ...(e._swapFrom && normEx(e._swapFrom) !== normEx(e.exercise) ? {swapped_from: e._swapFrom} : {}), sets: e.sets.map((st, si) => { const ph = phOf(e._target || {}, st, si); const o = {kg: String(st.kg || ph.kg || '').replace(',', '.'), reps: String(st.reps || ph.reps || '')}; if (String(st.rir ?? '').trim() !== '') o.rir = String(st.rir).trim(); if (String(st.note || '').trim()) o.note = String(st.note).trim(); const dr = dropsOf(st); if (dr.length) o.drops = dr; return o; }).filter((st, si) => st.kg || st.reps || st.drops?.length || (s._tbd && (e.sets[si]?._done || st.note)))})).filter(e => e.sets.length);
     if (s._tbd) entries.forEach(e => e.sets.forEach(st => { if (!st.reps && !st.note) st.note = 'Hecho'; }));
     if (!entries.length) return toast(s._tbd ? 'Marca al menos un bloque' : 'Apunta al menos una serie');
     el.disabled = true;
