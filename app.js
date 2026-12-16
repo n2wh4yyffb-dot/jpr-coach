@@ -2149,6 +2149,14 @@ function birthdayHTML(cl){
     <div class="grid2"><button class="btn light" type="button" data-act="birthdayNow">Enviar ahora a quien cumpla hoy</button><button class="btn" type="submit">${icon('check')} Guardar</button></div>
   </form>`;
 }
+function holidayHTML(){
+  return `<div class="sec-title">Navidad y Año Nuevo</div>
+  <div class="card stack">
+    <p class="small muted" style="margin:0">A todos tus clientes activos les llega en Mensajes, como si lo escribieras tú, y con aviso al móvil. Una vez por cliente y año, aunque no abras la app.</p>
+    <p class="small" style="margin:0"><b>24 de diciembre, 18:00</b><br>Desde JPR Coach te deseo una feliz Nochebuena y una feliz Navidad. Hoy a disfrutar con la familia, sin culpa. El lunes seguimos trabajando.</p>
+    <p class="small" style="margin:0"><b>31 de diciembre, 18:00</b><br>Se acaba el año y quería darte las gracias. Gracias por confiar en mi trabajo y por dar el paso de cuidarte, que no todo el mundo lo da. Quiero que sepas que valoro mucho el esfuerzo que haces por llevar unos hábitos de vida saludables, porque sé que con familia, trabajo y poco tiempo cuesta mucho. Y eso es de admirar. Has puesto tu salud en mis manos y eso no me lo tomo a la ligera. Recuerda el día que empezamos y mírate ahora, lo que has progresado. El año que viene seguimos, paso a paso, hasta conseguir lo que buscas. JPR Coach te desea un feliz año 2027.</p>
+  </div>`;
+}
 VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await welcomeText(true); await refreshSettings();
   const [ncl, nhov] = await Promise.all([api.clients().catch(() => []), api.healthOverview().catch(() => ({links: []}))]);
   return shell('Perfil', `
@@ -2195,6 +2203,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
   ${birthdayHTML(ncl)}
+  ${holidayHTML()}
   ${nudgeHTML(ncl, nhov.links || [])}
   <div class="sec-title">Formulario de inicio</div>
   <div class="card row between" style="gap:12px"><div class="grow"><b>Preguntas para clientes nuevos</b><div class="small muted">${(S.settings || {}).intake_form ? 'Tu versión personalizada' : 'Versión original'} · ${IFS().length} apartados. Cambia, añade o quita apartados, preguntas y opciones.</div></div>
