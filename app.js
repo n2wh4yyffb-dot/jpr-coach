@@ -585,9 +585,28 @@ function SupabaseAPI(){
     messagesLight: cid => sb.from('messages').select('sender_id,created_at').eq('client_id', cid).order('created_at', {ascending:false}).limit(60).then(ok),
     intake: cid => sb.from('intake_forms').select('*').eq('client_id', cid).maybeSingle().then(ok),
     intakeSave: row => sb.from('intake_forms').upsert({...pick(row, ['client_id','answers','step','status','submitted_at']), updated_at: new Date().toISOString()}).select().single().then(ok),
-    async deleteMessage(id){
-      const {data, error} = await sb.from('messages').delete().eq('id', id).eq('sender_id', S.me.id).select('id');
-      if (error) throw error; if (!data?.length) throw new Error('No se ha podido eliminar. Falta ejecutar en Supabase el archivo 2-Supabase/fase9-eliminar-mensajes.sql');
+    // Eliminar un mensaje: cada uno los suyos; el coach, cualquiera del chat (para los del cliente hace falta 2-Supabase/fase14-coach-eliminar-mensajes.sql).
+    // Si el mensaje llevaba una imagen o audio enviado por mí y el archivo no se usa en ningún otro sitio, se borra también del bucket.
+    async deleteMessage(m){
+      const msg = typeof m === 'object' ? m : {id: m};
+      let q = sb.from('messages').delete().eq('id', msg.id);
+      if (S.me.role !== 'coach') q = q.eq('sender_id', S.me.id);
+      const {data, error} = await q.select('id');
+      if (error) throw error;
+      if (!data?.length) throw new Error(S.me.role === 'coach' && msg.sender_id && msg.sender_id !== S.me.id
+        ? 'No se ha podido eliminar. Falta ejecutar en Supabase el archivo 2-Supabase/fase14-coach-eliminar-mensajes.sql'
+        : 'No se ha podido eliminar. Falta ejecutar en Supabase el archivo 2-Supabase/fase9-eliminar-mensajes.sql');
+      const path = msg.image_path || msg.audio_path;
+      if (path && msg.sender_id === S.me.id){
+        try {
+          const [a, b, c, d] = await Promise.all([
+            sb.from('messages').select('id').or(`image_path.eq.${path},audio_path.eq.${path}`).limit(1),
+            sb.from('progress_photos').select('id').eq('path', path).limit(1),
+            sb.from('documents').select('id').eq('path', path).limit(1),
+            sb.from('profiles').select('id').eq('avatar_path', path).limit(1)]);
+          if (!a.data?.length && !b.data?.length && !c.data?.length && !d.data?.length) await sb.storage.from('jpr').remove([path]);
+        } catch(e){}
+      }
     },
     subscribe(cb){ const ch = sb.channel('mensajes').on('postgres_changes', {event:'INSERT', schema:'public', table:'messages'}, p => cb(p.new))
       .on('postgres_changes', {event:'UPDATE', schema:'public', table:'messages'}, p => onMsgUpdate(p.new))
@@ -759,7 +778,14 @@ function DemoAPI(){
     messagesLight: cid => wait(db.messages.filter(m => m.client_id === cid).sort((a,b) => b.created_at.localeCompare(a.created_at)).slice(0, 60).map(m => ({sender_id: m.sender_id, created_at: m.created_at}))),
     intake: cid => wait(db.intake_forms.find(x => x.client_id === cid) || null),
     async intakeSave(row){ const i = db.intake_forms.findIndex(x => x.client_id === row.client_id); const r = {...(i >= 0 ? db.intake_forms[i] : {created_at: now()}), ...row, updated_at: now()}; if (i >= 0) db.intake_forms[i] = r; else db.intake_forms.push(r); save(); return wait(r); },
-    async deleteMessage(id){ const n = db.messages.length; db.messages = db.messages.filter(x => !(x.id === id && x.sender_id === sess)); if (db.messages.length === n) throw new Error('Mensaje no encontrado'); save(); return wait(true); },
+    async deleteMessage(m){ const msg = typeof m === 'object' ? m : db.messages.find(x => x.id === m); if (!msg) throw new Error('Mensaje no encontrado');
+      const n = db.messages.length; db.messages = db.messages.filter(x => !(x.id === msg.id && (sess === 'demo-coach' || x.sender_id === sess)));
+      if (db.messages.length === n) throw new Error('Mensaje no encontrado');
+      const path = msg.image_path || msg.audio_path;
+      if (path && msg.sender_id === sess && !db.messages.some(x => x.image_path === path || x.audio_path === path)
+        && !db.progress_photos.some(x => x.path === path) && !db.documents.some(x => x.path === path)
+        && !db.profiles.some(x => x.avatar_path === path)) delFile(path);
+      save(); return wait(true); },
     subscribe(cb){ listeners.push(cb); return () => { listeners = listeners.filter(f => f !== cb); }; },
     photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
@@ -4887,9 +4913,10 @@ function bubble(m){
   const aud = m.audio_path || m._localAud ? `<div class="baud">${icon('mic')}<audio controls preload="metadata" data-aud="${esc(m.audio_path || '')}" ${m._localAud || CHATIMG[m.audio_path] ? `src="${esc(m._localAud || CHATIMG[m.audio_path])}"` : ''}></audio>${m.audio_secs ? `<span>${Math.floor(m.audio_secs / 60)}:${String(m.audio_secs % 60).padStart(2, '0')}</span>` : ''}</div>` : '';
   const trc = !mine && S.me.role === 'coach' && LANGS[S.cache.client?.lang] && S.cache.client.lang !== 'es';
   const txt = (m.image_path && (m.body === 'Foto' || !m.body)) || (aud && (m.body === 'Audio' || !m.body)) ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(m.body)}"` : ''}>${esc(m.body)}</div>`;
+  const del = S.me.role === 'coach' && !m._pending ? `<button type="button" class="msgdel" data-act="msgDel" data-id="${esc(m.id)}" aria-label="Eliminar mensaje">${icon('trash')}</button>` : '';
   const bia = img && S.me.role === 'coach' && m.image_path && (!mine || m.body === 'Captura de la báscula') ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
   return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${txt}${bia}
-    <div class="bm">${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
+    <div class="bm">${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
 const CHATIMG = {};
@@ -6315,6 +6342,13 @@ const ACT = {
   ckChatClose: () => closeCkChat(),
   msgOrig(el, ev){ ev?.stopPropagation?.(); const b = el.closest('.bt, [data-tr-note]'); if (!b) return; const showO = !b._showO; b._showO = showO;
     b.innerHTML = `${esc(showO ? b._orig : b._trd).replace(/\n/g, '<br>')}<button class="lnk tiny trorig" data-act="msgOrig">${showO ? 'Ver traducción' : 'Traducido. Ver original'}</button>`; },
+  async msgDel(el, ev){
+    ev?.stopPropagation?.();
+    const m = S.msgById[el.dataset.id]; if (!m || S.me.role !== 'coach') return;
+    const que = m.image_path ? 'la imagen' : m.audio_path ? 'el audio' : 'el mensaje';
+    if (!await confirmBox(`¿Eliminar ${que}?`, 'Desaparece también del chat de la otra persona. No se puede deshacer.', 'Sí, eliminar', true)) return;
+    try { await api.deleteMessage(m); onMsgDelete(m); toast('Mensaje eliminado'); } catch(err){ toast(err.message, 6000); }
+  },
   msgEdit(el){
     const m = S.msgById[el.dataset.id]; if (!m || m.sender_id !== S.me.id) return;
     modal(`<h2>Editar o eliminar</h2><textarea class="in" id="msgEditTa" rows="6" maxlength="4000" style="margin-top:12px;resize:vertical">${esc(m.body)}</textarea>
@@ -6325,7 +6359,7 @@ const ACT = {
       md.querySelector('[data-x=del]').onclick = async () => {
         close();
         if (!await confirmBox('¿Eliminar el mensaje?', 'Desaparece también del chat de la otra persona. No se puede deshacer.', 'Sí, eliminar', true)) return;
-        try { await api.deleteMessage(m.id); onMsgDelete(m); toast('Mensaje eliminado'); } catch(err){ toast(err.message, 5000); }
+        try { await api.deleteMessage(m); onMsgDelete(m); toast('Mensaje eliminado'); } catch(err){ toast(err.message, 5000); }
       };
       md.querySelector('[data-x=ok]').onclick = async e => {
         const body = ta.value.trim(); if (!body || body === m.body){ close(); return; }
