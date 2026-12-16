@@ -66,20 +66,50 @@ const svcAll = () => { try { return JSON.parse((S.settings || {}).client_service
 const svcOf = cid => svcAll()[cid] || (ruleOf(cid)?.training === false ? 'nutri' : 'full');
 const trainingFor = cid => svcOf(cid) !== 'nutri';
 const trainingOn = () => trainingFor(S.me?.id);
-/* ---------- Competición y tapering ----------
-   El coach pone en la Ficha la próxima competición: {clientId: {name, date: 'AAAA-MM-DD', taper: 7 | 10 | 14}}.
+/* ---------- Competiciones y tapering ----------
+   El coach pone en la Ficha todas las competiciones: {clientId: [{name, date: 'AAAA-MM-DD', taper: 7 | 10 | 14, place}]}.
+   Formato antiguo {clientId: {name, date, taper}} se sigue leyendo como lista de una. Las pasadas quedan guardadas.
    Los días previos la app baja sola las series del plan (menos volumen, mismo peso e intensidad, mismos días de entreno)
    y le muestra al cliente qué entrenar y qué comer cada día. Bosquet 2007: 2 semanas bajando el volumen un 41-60 %. */
 const compAll = () => { try { return JSON.parse((S.settings || {}).competitions || '{}') || {}; } catch(e){ return {}; } };
-const compOf = cid => { const c = compAll()[cid]; return c && c.date ? c : null; };
+const compList = cid => { const v = compAll()[cid]; const arr = Array.isArray(v) ? v : v && v.date ? [v] : [];
+  return arr.filter(c => c && /^\d{4}-\d{2}-\d{2}$/.test(c.date || '')).map(c => ({name: c.name || '', date: c.date, taper: +c.taper || 10, place: c.place || ''})).sort((a, b) => a.date < b.date ? -1 : 1); };
+const compOf = cid => { const l = compList(cid), t = today(); return l.find(c => dayDiff(t, c.date) >= -2) || l.at(-1) || null; };
 const dayDiff = (a, b) => Math.round((parseDate(b) - parseDate(a)) / 864e5);   // días de a hasta b
 const addIso = (iso, n) => { const d = parseDate(iso); d.setDate(d.getDate() + n); return isoOf(d); };
 function taperPhase(cid, on = today()){
-  const c = compOf(cid); if (!c) return null;
-  const d = dayDiff(on, c.date), len = +c.taper || 10;          // d = días que faltan desde "on"
-  if (d > len || d < -2) return null;
-  const k = d < 0 ? 'post' : d === 0 ? 'race' : d <= 3 ? 'final' : d <= 6 ? 'mid' : 'early';
-  return {...c, d, len, k, f: {early: 0.7, mid: 0.55, final: 0.4}[k] || 0};
+  for (const c of compList(cid)){
+    const d = dayDiff(on, c.date), len = +c.taper || 10;        // d = días que faltan desde "on"
+    if (d > len || d < -2) continue;
+    const k = d < 0 ? 'post' : d === 0 ? 'race' : d <= 3 ? 'final' : d <= 6 ? 'mid' : 'early';
+    return {...c, d, len, k, f: {early: 0.7, mid: 0.55, final: 0.4}[k] || 0};
+  }
+  return null;
+}
+function compRowHTML(cp = {}, isNext = false){
+  const left = cp.date ? dayDiff(today(), cp.date) : null, past = left != null && left < 0;
+  const badge = past ? '<span class="badge bad">Realizada</span>' : left === 0 ? '<span class="badge gold">Hoy</span>'
+    : left === 1 ? '<span class="badge ok">Mañana</span>' : left > 1 ? `<span class="badge ok">Faltan ${left} días</span>` : '';
+  return `<div class="comp-row${past ? ' past' : ''}${isNext ? ' next' : ''}">
+    <div class="row between" style="gap:8px"><b>🏁 ${esc(cp.name || 'Nueva competición')}</b><span class="row" style="gap:6px">${badge}
+    <button type="button" class="mini bad" data-act="compDel" aria-label="Borrar competición">${icon('trash')}</button></span></div>
+    <div class="grid2" style="margin-top:8px"><label class="f">Competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
+    <label class="f">Fecha<input class="in" name="comp_date" type="date" value="${esc(cp.date || '')}"></label></div>
+    <div class="grid2"><label class="f">Lugar / notas<input class="in" name="comp_place" placeholder="Madrid" value="${esc(cp.place || '')}"></label>
+    <label class="f">Tapering<select class="in" name="comp_taper">${[7, 10, 14].map(n => `<option value="${n}" ${(+cp.taper || 10) === n ? 'selected' : ''}>${n} días${n === 10 ? ' (recomendado)' : ''}</option>`).join('')}</select></label></div>
+  </div>`;
+}
+function compSectionHTML(c){
+  const l = compList(c.id), t = today(), next = l.filter(x => x.date >= t), past = l.filter(x => x.date < t).reverse();
+  return `<details class="comp-sec" open><summary>Competiciones${l.length ? ` (${next.length} próxima${next.length === 1 ? '' : 's'}${past.length ? ` · ${past.length} realizada${past.length === 1 ? '' : 's'}` : ''})` : ''}</summary>
+    <div class="stack" id="compRows" style="margin-top:10px">
+    ${next.map((cp, i) => compRowHTML(cp, i === 0)).join('')}
+    ${past.length ? `<div class="tiny muted" style="font-weight:700">YA REALIZADAS</div>${past.map(cp => compRowHTML(cp)).join('')}` : ''}
+    ${!l.length ? '<p class="small muted" style="margin:0">Sin competiciones. Añade la primera y, si quieres, todas las que vienen.</p>' : ''}
+    </div>
+    <button type="button" class="btn light sm" data-act="compAdd" style="margin-top:10px">${icon('plus')} Añadir competición</button>
+    <p class="tiny muted" style="margin:8px 0 0">La próxima manda en el tapering: esos días la app le baja sola las series del plan (un 30 % menos al principio y hasta un 60 % menos los 3 últimos días, con el mismo peso y la misma intensidad) y le dice qué comer. Las realizadas quedan guardadas sombreadas. Borra una con la papelera y guarda la ficha.</p>
+  </details>`;
 }
 const taperSets = (n, ph) => ph && ph.f ? Math.max(1, Math.round(n * ph.f)) : n;
 const compName = ph => ph.name ? esc(ph.name) : 'tu competición';
@@ -1814,21 +1844,39 @@ function showWelcome({title, body}, name, onDone, {intro = null, form = false} =
   const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
   b.onclick = () => { w.classList.add('out'); intro?.classList.add('out'); setTimeout(() => { w.remove(); intro?.remove(); }, 250); onDone && onDone(); };
 }
-/* Final del vídeo del logo: mensaje corto en blanco desplegándose línea a línea
-   sobre el fondo final del vídeo, con el botón en el rojo del logo (sin verde).
-   Al tocar Empezar sigue la tarjeta larga de bienvenida si toca verla. */
-function showIntroFinal(name, female, onDone){
+/* Final del vídeo del logo: el logo del fondo se desplaza hacia arriba y se abre
+   expandiéndose suave (clase opening sobre el vídeo), el texto queda centrado
+   y sus letras entran poco a poco, letra a letra, con la tipografía del
+   propio logo. Botón justo debajo del texto; al
+   final; al tocar Empezar sigue la tarjeta larga si toca verla. */
+/* Interruptor de la animación final, a elegir por Julián tras ver las previas:
+   'a' = el logo se despliega hacia fuera como abriéndose, texto abajo.
+   'b' = el logo sube expandiéndose suave, texto centrado y botón debajo. */
+const INTRO_OPENING = 'b';
+function showIntroFinal(name, female, onDone, intro = null){
   const first = firstName(name);
   const lines = [
-    `${female ? 'Bienvenida' : 'Bienvenido'} a tu plan${first ? `, ${esc(first)}` : ''}.`,
+    `${female ? 'Bienvenida' : 'Bienvenido'} a tu plan${first ? `, ${first}` : ''}.`,
     'Tú pones las ganas,',
     'yo pongo el camino.',
     'Empezamos.',
   ];
-  const w = document.createElement('div'); w.className = 'welcome intro-final'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
-  w.innerHTML = `<div class="intro-final-in">${lines.map((l, i) =>
-    `<p class="intro-final-line${i === 0 ? ' big' : ''}" style="--d:${(0.15 + i * 0.55).toFixed(2)}s">${l}</p>`).join('')}
-    <button class="intro-final-btn" data-x="go" style="--d:${(0.15 + lines.length * 0.55).toFixed(2)}s">Empezar</button></div>`;
+  // Cada letra con su retardo; las palabras van en bloque para que no se partan.
+  let t = 0.25;
+  const html = lines.map((l, i) => {
+    const words = l.split(' ').map(word => {
+      const ltrs = [...word].map(ch => `<span class="intro-final-ltr" style="--d:${(t += 0.02).toFixed(2)}s">${esc(ch)}</span>`).join('');
+      t += 0.02;
+      return `<span class="intro-final-wrd">${ltrs}</span>`;
+    }).join(' ');
+    const rule = i === 0 ? `<span class="intro-final-rule" style="--d:${(t + 0.1).toFixed(2)}s"></span>` : '';
+    if (i === 0) t += 0.2;
+    return `<p class="intro-final-line${i === 0 ? ' big' : ''}" aria-label="${esc(l)}"><span aria-hidden="true">${words}</span></p>${rule}`;
+  }).join('');
+  const w = document.createElement('div'); w.className = 'welcome intro-final intro-final-' + INTRO_OPENING; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true');
+  w.innerHTML = `<div class="intro-final-in">${html}
+    <button class="intro-final-btn" data-x="go" style="--d:${(t + 0.2).toFixed(2)}s">Empezar</button></div>`;
+  intro?.classList.add('opening', 'opening-' + INTRO_OPENING);
   document.body.appendChild(w);
   const b = w.querySelector('[data-x=go]'); b.focus({preventScroll: true});
   b.onclick = () => { w.classList.add('out'); setTimeout(() => w.remove(), 250); onDone && onDone(); };
@@ -1904,7 +1952,7 @@ async function maybeWelcome(){
     if (!intro) return;   // si el vídeo falla no se marca: lo intentará en la próxima apertura
     introMarkSeen(me.id);
     showIntroFinal(me.full_name, false, () =>
-      showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro}));
+      showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro}), intro);
     return;
   }
   if (me.role !== 'client' || me.status !== 'active') return;
@@ -1931,7 +1979,7 @@ async function maybeWelcome(){
   showIntroFinal(me.full_name, female, () => {
     if (welcomeDue) return card();
     intro.classList.add('out'); setTimeout(() => intro.remove(), 250);
-  });
+  }, intro);
 }
 
 /* ---------- Aviso automático para conectar Salud ----------
@@ -2315,10 +2363,7 @@ function clientInfoHTML(c, wmode = 'always'){
     <p class="tiny muted" style="margin:-4px 0 0">Esa fecha es la semana 0, la de las medidas iniciales: el check-in de semana 1 llega a los 7 días. En Progreso se ve la semana en la que estáis. Borra la fecha para quitarlo.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
-    ${(() => { const cp = compAll()[c.id] || {}; return `<div class="grid2"><label class="f">Próxima competición<input class="in" name="comp_name" placeholder="HYROX Madrid" value="${esc(cp.name || '')}"></label>
-    <label class="f">Fecha<input class="in" name="comp_date" type="date" value="${esc(cp.date || '')}"></label></div>
-    <label class="f">Tapering antes de la competición<select class="in" name="comp_taper">${[7, 10, 14].map(n => `<option value="${n}" ${(+cp.taper || 10) === n ? 'selected' : ''}>${n} días${n === 10 ? ' (recomendado)' : ''}</option>`).join('')}</select></label>
-    <p class="tiny muted" style="margin:-4px 0 0">Esos días la app le baja sola las series del plan (un 30 % menos al principio y hasta un 60 % menos los 3 últimos días, con el mismo peso y la misma intensidad) y le dice qué comer: carga de hidratos los 2 días previos y la comida del día de la prueba. Borra la fecha para quitarlo.</p>`; })()}
+    ${compSectionHTML(c)}
     <label class="f">Notas privadas (el cliente no las ve)<textarea class="in" name="notes">${esc(c.notes)}</textarea></label>
     <div class="small muted">Email: ${esc(c.email || '-')}. ${c.consent_at ? `Consentimiento aceptado el ${fmtDate(c.consent_at.slice(0,10), {day:'numeric', month:'long', year:'numeric'})}.` : 'Sin consentimiento registrado.'}</div>
     <button class="btn block" type="submit">Guardar ficha</button></form>
@@ -2335,7 +2380,11 @@ VIEWS.client.mount = () => {
     const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
     delete fd.block_start; delete fd.block_weeks;
     const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
-    const comp = {name: (fd.comp_name || '').trim(), date: fd.comp_date || '', taper: +fd.comp_taper || 10}; delete fd.comp_name; delete fd.comp_date; delete fd.comp_taper;
+    const fdAll = new FormData(f), cNames = fdAll.getAll('comp_name'), cDates = fdAll.getAll('comp_date'),
+      cPlaces = fdAll.getAll('comp_place'), cTapers = fdAll.getAll('comp_taper');
+    const comps = cDates.map((date, i) => ({name: (cNames[i] || '').trim(), date: date || '', taper: +cTapers[i] || 10, place: (cPlaces[i] || '').trim()}))
+      .filter(x => x.date).sort((a, b) => a.date < b.date ? -1 : 1);
+    delete fd.comp_name; delete fd.comp_date; delete fd.comp_taper; delete fd.comp_place;
     try {
       await api.updateProfile(S.p.id, fd, true);
       if (svc !== (svcAll()[S.p.id] || 'auto')){
@@ -2360,10 +2409,9 @@ VIEWS.client.mount = () => {
         if (block) all[S.p.id] = block; else delete all[S.p.id];
         await api.saveSetting('client_start', JSON.stringify(all)); await refreshSettings();
       }
-      const c0 = compAll()[S.p.id];
-      if (JSON.stringify(comp.date ? comp : null) !== JSON.stringify(c0 ? {name: c0.name || '', date: c0.date || '', taper: +c0.taper || 10} : null)){
+      if (JSON.stringify(comps) !== JSON.stringify(compList(S.p.id))){
         await refreshSettings(); const all = compAll();
-        if (comp.date) all[S.p.id] = comp; else delete all[S.p.id];
+        if (comps.length) all[S.p.id] = comps; else delete all[S.p.id];
         await api.saveSetting('competitions', JSON.stringify(all)); await refreshSettings();
       }
       toast('Ficha guardada'); render();
@@ -5761,6 +5809,9 @@ const ACT = {
     clearLocalData(); await api.signOut(); S.me = null; S.stack = []; go('login', {}, false); },
   async resetDemo(){ if (!(await confirmBox('Reiniciar demo', 'Se borrarán los cambios y vuelven los datos de ejemplo.', 'Reiniciar', true))) return; api.reset(); toast('Demo reiniciada'); render(); },
   privacy: () => modal(PRIVACY_HTML + '<button class="btn block" data-x="ok" style="margin-top:12px">Cerrar</button>', (m, close) => m.querySelector('[data-x=ok]').onclick = close),
+  compAdd(){ const box = $('#compRows'); if (!box) return; box.querySelector('p')?.remove();
+    box.insertAdjacentHTML('beforeend', compRowHTML({})); box.lastElementChild.querySelector('input')?.focus(); },
+  compDel: el => el.closest('.comp-row')?.remove(),
   copyInvite: () => doCopyInvite(),
   copyLink: async () => { try { await navigator.clipboard.writeText(location.origin + location.pathname); toast('Enlace copiado'); } catch(e){ toast('Mantén pulsado el enlace para copiarlo'); } },
 
@@ -6974,8 +7025,10 @@ Object.assign(intakeActs, {
       if ((a.alerg || []).some(x => /^Celiaqu/.test(x))) rs.gluten = true;
       if ((a.alerg || []).some(x => /lactosa/.test(x))) rs.lactosa = true;
       if (JSON.stringify(rs) !== JSON.stringify(restrAll()[cid] || {})){ const all = restrAll(); all[cid] = rs; await api.saveSetting('diet_restrict', JSON.stringify(all)); done.push('intolerancias'); }
-      if (a.event === 'Sí' && a.event_date){ await refreshSettings(); const all = compAll(); all[cid] = {name: (a.event_name || '').trim(), date: a.event_date, taper: +(all[cid]?.taper) || 10};
-        await api.saveSetting('competitions', JSON.stringify(all)); done.push('competición'); }
+      if (a.event === 'Sí' && a.event_date){ await refreshSettings(); const all = compAll(), l = compList(cid);
+        if (!l.some(x => x.date === a.event_date)){ l.push({name: (a.event_name || '').trim(), date: a.event_date, taper: 10, place: ''});
+          all[cid] = l.sort((x, y) => x.date < y.date ? -1 : 1);
+          await api.saveSetting('competitions', JSON.stringify(all)); done.push('competición'); } }
       await refreshSettings(); toast(done.length ? `Pasado a la Ficha: ${done.join(' y ')}` : 'La Ficha ya estaba al día');
     } catch(e){ toast(e.message); }
   },
