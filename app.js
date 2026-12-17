@@ -3318,7 +3318,7 @@ const tbExHTML = (x, di, xi) => `
           <div class="ex">
             <div class="ex-top"><span class="ex-num">${xi + 1}</span>
               <input class="in grow" list="exlist" data-path="days.${di}.exercises.${xi}.name" value="${esc(x.name)}" placeholder="Ejercicio del bloque ${xi + 1}">
-              <button class="mini" data-act="exSwapPlan" data-d="${di}" data-x="${xi}" aria-label="Cambiar ejercicio" title="Cambiar ejercicio">${icon('swap')}</button>
+              <button class="mini" data-act="exSwapPlan" data-d="${di}" data-x="${xi}" aria-label="Cambiar ejercicio" title="Cambiar ejercicio" style="width:auto;padding:0 8px;gap:4px;font-weight:700">${icon('swap')} Cambiar</button>
               <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             <textarea class="in" rows="2" data-path="days.${di}.exercises.${xi}.notes" placeholder="Cómo se hace (opcional)" style="font-size:14px;padding:9px 10px">${esc(x.notes || '')}</textarea>
@@ -3366,7 +3366,7 @@ VIEWS.planEdit = async () => {
           <div class="ex">
             <div class="ex-top"><span class="ex-num">${xi + 1}</span>
               <input class="in grow" list="exlist" data-path="days.${di}.exercises.${xi}.name" value="${esc(x.name)}" placeholder="Ejercicio">
-              <button class="mini" data-act="exSwapPlan" data-d="${di}" data-x="${xi}" aria-label="Cambiar ejercicio" title="Cambiar ejercicio">${icon('swap')}</button>
+              <button class="mini" data-act="exSwapPlan" data-d="${di}" data-x="${xi}" aria-label="Cambiar ejercicio" title="Cambiar ejercicio" style="width:auto;padding:0 8px;gap:4px;font-weight:700">${icon('swap')} Cambiar</button>
               <button class="mini" data-act="exMove" data-d="${di}" data-x="${xi}" data-dir="-1" aria-label="Subir">${icon('up')}</button>
               <button class="mini bad" data-act="exDel" data-d="${di}" data-x="${xi}" aria-label="Quitar">${icon('x')}</button></div>
             ${x.detail?.length ? `<div class="det">
@@ -6700,7 +6700,10 @@ const ACT = {
     if (!(await confirmBox('Borrar plan', 'Se borrará para siempre. Los entrenos ya registrados se conservan.', 'Borrar', true))) return;
     await (el.dataset.kind === 'plan' ? api.deletePlan(el.dataset.id) : api.deleteNutrition(el.dataset.id)); toast('Plan borrado'); render();
   },
-  exAdd: el => { S.draft.days[el.dataset.d].exercises.push(blankEx()); render(); },
+  async exAdd(el){ const d = +el.dataset.d, ex = S.draft.days[d].exercises; ex.push(blankEx()); await render();
+    const inp = document.querySelector(`[data-path="days.${d}.exercises.${ex.length - 1}.name"]`);
+    inp?.scrollIntoView({behavior: 'smooth', block: 'center'}); setTimeout(() => inp?.focus({preventScroll: true}), 350);
+    toast('Ejercicio añadido: escribe el nombre'); },
   detOn: el => { const x = S.draft.days[el.dataset.d].exercises[el.dataset.x], n = Math.max(1, parseInt(x.sets) || 3), kg = String(parseFloat(String(x.load || '').replace(',', '.')) || '');
     /* "12/10/8", "aprox - 10 - Back off" o "12, 10, 8": cada parte va a su serie; lo que no es un número va a la nota */
     const parts = String(x.reps || '').split(/\s*(?:\/|,|;|\s-\s)\s*/).map(z => z.trim()).filter(Boolean);
@@ -6830,9 +6833,10 @@ const ACT = {
   exSwap(el){ const e = S.draft.entries[el.dataset.e]; if (!e) return;
     exSwapModal(e.exercise, name => { applyExSwap(e, name); sessPersist(); render();
       toast(vidFor(name) ? `Ahora: ${name}, con su vídeo` : `Ahora: ${name}`); }); },
-  exSwapPlan(el){ const x = S.draft.days[el.dataset.d]?.exercises[el.dataset.x]; if (!x) return;
-    exSwapModal(x.name || 'Ejercicio', name => { x.name = name; x.video = ''; render();
-      toast(vidFor(name) ? `${name}: sale el vídeo de tu biblioteca` : `${name}: sin vídeo en la biblioteca`); }); },
+  exSwapPlan(el){ const d = +el.dataset.d, xi = +el.dataset.x, x = S.draft.days[d]?.exercises[xi]; if (!x) return;
+    exSwapModal(x.name || 'Ejercicio', async name => { x.name = name; x.video = ''; await render();
+      document.querySelector(`[data-path="days.${d}.exercises.${xi}.name"]`)?.scrollIntoView({behavior: 'smooth', block: 'center'});
+      toast(vidFor(name) ? `Cambiado a ${name}, con su vídeo. Guarda el plan para que se quede.` : `Cambiado a ${name}. Guarda el plan para que se quede.`, 4000); }); },
   setAdd: (el, quiet) => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); if (quiet !== true) render(); },
   progEdit: () => go('programs'),
   progAdd: () => { S.draft.list.push({name: '', training: false, every: '1', photos: '4', _old: ''}); render(); },
