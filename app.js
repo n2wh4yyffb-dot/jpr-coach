@@ -786,6 +786,13 @@ function SupabaseAPI(){
       if (error) throw error; if (!data?.length) throw new Error('No se ha podido editar. Falta ejecutar en Supabase el archivo 2-Supabase/fase8-editar-mensajes.sql');
       return data[0];
     },
+    async reactMessage(m, emoji){
+      const reactions = {...(m.reactions || {})};
+      if (emoji) reactions[S.me.id] = emoji; else delete reactions[S.me.id];
+      const {data, error} = await sb.from('messages').update({reactions}).eq('id', m.id).select();
+      if (error || !data?.length) throw new Error('No se ha podido marcar. Falta ejecutar en Supabase el archivo 2-Supabase/fase15-reacciones-chat.sql');
+      return data[0];
+    },
     messagesLight: cid => sb.from('messages').select('sender_id,created_at').eq('client_id', cid).order('created_at', {ascending:false}).limit(60).then(ok),
     intake: cid => sb.from('intake_forms').select('*').eq('client_id', cid).maybeSingle().then(ok),
     intakeSave: row => sb.from('intake_forms').upsert({...pick(row, ['client_id','answers','step','status','submitted_at']), updated_at: new Date().toISOString()}).select().single().then(ok),
@@ -982,6 +989,8 @@ function DemoAPI(){
     async markRead(cid, meId){ db.messages.forEach(m => { if (m.client_id === cid && m.sender_id !== meId && !m.read_at) m.read_at = now(); }); save(); },
     async unread(meId){ const m = {}; db.messages.forEach(r => { if (r.sender_id !== meId && !r.read_at && (sess === 'demo-coach' || r.client_id === sess)) m[r.client_id] = (m[r.client_id] || 0) + 1; }); return m; },
     async editMessage(id, body){ const m = db.messages.find(x => x.id === id && x.sender_id === sess); if (!m) throw new Error('Mensaje no encontrado'); m.body = body; m.edited_at = now(); save(); return wait({...m}); },
+    async reactMessage(m, emoji){ const x = db.messages.find(y => y.id === m.id); if (!x) throw new Error('Mensaje no encontrado');
+      x.reactions = {...(x.reactions || {})}; if (emoji) x.reactions[sess] = emoji; else delete x.reactions[sess]; save(); return wait({...x}); },
     messagesLight: cid => wait(db.messages.filter(m => m.client_id === cid).sort((a,b) => b.created_at.localeCompare(a.created_at)).slice(0, 60).map(m => ({sender_id: m.sender_id, created_at: m.created_at}))),
     intake: cid => wait(db.intake_forms.find(x => x.client_id === cid) || null),
     async intakeSave(row){ const i = db.intake_forms.findIndex(x => x.client_id === row.client_id); const r = {...(i >= 0 ? db.intake_forms[i] : {created_at: now()}), ...row, updated_at: now()}; if (i >= 0) db.intake_forms[i] = r; else db.intake_forms.push(r); save(); return wait(r); },
@@ -5382,10 +5391,13 @@ function bubble(m){
   const bodyTxt = fm ? fm.text : m.body;
   const trc = !mine && S.me.role === 'coach' && LANGS[S.cache.client?.lang] && S.cache.client.lang !== 'es';
   const txt = !bodyTxt || (m.image_path && bodyTxt === 'Foto') || (aud && bodyTxt === 'Audio') ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(bodyTxt)}"` : ''}>${esc(bodyTxt)}</div>`;
+  const reacts = Object.values(m.reactions || {}).filter(Boolean);
+  const reactPill = reacts.length ? `<div class="reactpill">${reacts.map(esc).join(' ')}</div>` : '';
+  const reactBtn = !m._pending ? `<button type="button" class="msgreact" data-act="msgReact" data-id="${esc(m.id)}" aria-label="Reaccionar al mensaje">☺</button>` : '';
   const del = S.me.role === 'coach' && !m._pending ? `<button type="button" class="msgdel" data-act="msgDel" data-id="${esc(m.id)}" aria-label="Eliminar mensaje">${icon('trash')}</button>` : '';
   const bia = img && S.me.role === 'coach' && m.image_path && (!mine || m.body === 'Captura de la báscula') ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
-  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${fileCard}${txt}${bia}
-    <div class="bm">${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
+  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${fileCard}${txt}${bia}${reactPill}
+    <div class="bm">${reactBtn}${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
 const CHATIMG = {};
@@ -6912,6 +6924,19 @@ const ACT = {
     if (!url) return toast('No se ha podido abrir el archivo. Revisa la conexión.', 5000);
     CHATIMG[path] = url;
     window.open(url, '_blank', 'noopener');
+  },
+  msgReact(el, ev){
+    ev?.stopPropagation?.();
+    const m = S.msgById[el.dataset.id]; if (!m) return;
+    const mine = (m.reactions || {})[S.me.id] || '';
+    modal(`<h2>Reaccionar</h2><div class="reactpick">${['👍','😀','❤️','💪','🔥','👏'].map(e => `<button type="button" class="${e === mine ? 'on' : ''}" data-e="${e}" aria-label="Reaccionar con ${e}">${e}</button>`).join('')}</div>
+      <p class="muted" style="margin-top:10px">Toca otra vez el mismo para quitarlo. La otra persona lo ve en el mensaje.</p>`, (md, close) => {
+      md.querySelectorAll('[data-e]').forEach(b => b.onclick = async () => {
+        const e = b.dataset.e === mine ? '' : b.dataset.e; b.disabled = true;
+        try { const r = await api.reactMessage(m, e); onMsgUpdate({...m, ...r}); close(); }
+        catch(err){ toast(err.message, 6000); b.disabled = false; }
+      });
+    });
   },
   async msgDel(el, ev){
     ev?.stopPropagation?.();
