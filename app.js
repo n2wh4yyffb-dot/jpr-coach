@@ -5384,7 +5384,7 @@ function bubble(m){
   const txt = !bodyTxt || (m.image_path && bodyTxt === 'Foto') || (aud && bodyTxt === 'Audio') ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(bodyTxt)}"` : ''}>${esc(bodyTxt)}</div>`;
   const del = S.me.role === 'coach' && !m._pending ? `<button type="button" class="msgdel" data-act="msgDel" data-id="${esc(m.id)}" aria-label="Eliminar mensaje">${icon('trash')}</button>` : '';
   const bia = img && S.me.role === 'coach' && m.image_path && (!mine || m.body === 'Captura de la báscula') ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
-  return `<div class="bub ${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${fileCard}${txt}${bia}
+  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${fileCard}${txt}${bia}
     <div class="bm">${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
@@ -7132,7 +7132,7 @@ const ACT = {
   cmpPose: el => { S.p.cmpPose = el.dataset.v; S.p.cmpA = S.p.cmpB = null; render(); },
   photoNew: () => photoModal(curCid()),
   biaNew: () => biaModal(curCid()),
-  imgView(el){ const u = el.getAttribute('src'); if (!u) return; modal(`<img src="${esc(u)}" alt="Foto" style="width:100%;border-radius:10px;display:block"><div class="grid2" style="margin-top:12px"><a class="btn light" href="${esc(u)}" target="_blank" rel="noopener">Abrir original</a><button class="btn gold" data-x="no">Cerrar</button></div>`, (m, close) => { m.querySelector('[data-x=no]').onclick = close; }); },
+  imgView(el){ const u = el.getAttribute('src'); if (!u) return; modal(`<img src="${esc(u)}" alt="Foto" style="width:100%;max-height:78dvh;object-fit:contain;border-radius:10px;display:block"><div class="grid2" style="margin-top:12px"><a class="btn light" href="${esc(u)}" target="_blank" rel="noopener">Abrir original</a><button class="btn gold" data-x="no">Cerrar</button></div>`, (m, close) => { m.querySelector('[data-x=no]').onclick = close; }, {cls: 'side', esc: true}); },
   dumpProgress: el => dumpProgressModal(el.dataset.id),
   async biaFromMsg(el){
     const m = S.msgById[el.dataset.id]; if (!m || !m.image_path) return;

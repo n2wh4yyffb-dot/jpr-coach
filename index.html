@@ -285,9 +285,9 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 .sheet{background:#fff;width:100%;max-width:520px;border-radius:10px 10px 0 0;padding:22px 18px calc(var(--safe-b) + 18px);max-height:90vh;overflow:auto;border-top:4px solid var(--gold)}
 @media (min-width:700px){ .modal{align-items:center} .sheet{border-radius:var(--r)} }
 /* Pasar a medidas: panel lateral izquierdo en ordenador, sin overlay, para ver el chat y la captura del cliente a la derecha */
-@media (min-width:900px){
+@media (min-width:700px){
   .modal.side{background:transparent;justify-content:flex-start;align-items:stretch;pointer-events:none}
-  .modal.side .sheet{pointer-events:auto;width:min(480px,46vw);max-width:none;max-height:none;height:100dvh;border-radius:0;border-top:0;border-right:3px solid var(--gold);box-shadow:8px 0 24px rgba(27,35,44,.18);overflow-y:auto;padding-top:calc(var(--safe-t) + 22px)}
+  .modal.side .sheet{pointer-events:auto;width:min(440px,48vw);max-width:none;max-height:none;height:100dvh;border-radius:0;border-top:0;border-right:3px solid var(--gold);box-shadow:8px 0 24px rgba(27,35,44,.18);overflow-y:auto;padding-top:calc(var(--safe-t) + 22px)}
 }
 .spinner{width:28px;height:28px;border:3px solid var(--rule);border-top-color:var(--gold);border-radius:50%;animation:spin .8s linear infinite;margin:40px auto}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -296,8 +296,10 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 /* ---------- Mensajes ---------- */
 .chat{display:flex;flex-direction:column;gap:6px;justify-content:flex-end;min-height:calc(100vh - 270px);padding-bottom:6px}
 .bub{max-width:82%;align-self:flex-start;background:#fff;border:1px solid var(--rule);border-radius:12px 12px 12px 3px;padding:8px 12px}
+.bub.scalebub{align-self:flex-start}
 .bub.me{align-self:flex-end;background:var(--navy);color:#fff;border-color:var(--navy);border-radius:12px 12px 3px 12px}
 .bub.pend{opacity:.55}
+.bub.me.scalebub{align-self:flex-start;border-radius:12px 12px 12px 3px}
 .bt{white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px}
 .bm{font-size:12px;opacity:.65;text-align:right;margin-top:2px}
 .bm .rd{color:var(--gold-hi);font-weight:800}
