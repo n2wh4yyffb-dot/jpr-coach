@@ -1639,7 +1639,18 @@ const VIDEO_SEED = {
   'Remo ergómetro': 'https://youtube.com/shorts/nn6e5Iz0El4',
   'Bici': 'https://www.youtube.com/watch?v=zaUWNvgelAU',
   'Cinta': 'https://youtube.com/shorts/tg8GeU9pVQI',
-  'Elíptica': 'https://www.youtube.com/watch?v=I2Cl_neTIfM'
+  'Elíptica': 'https://www.youtube.com/watch?v=I2Cl_neTIfM',
+  // Alias: el mismo ejercicio escrito como lo ponen los planes; reutilizan el vídeo de su ejercicio
+  'Press inclinado con barra': 'https://youtube.com/shorts/HboHdKXrYG8',
+  'Press en multipower': 'https://youtube.com/shorts/g4Ah9uYn8pI',
+  'Press plano en multipower': 'https://youtube.com/shorts/g4Ah9uYn8pI',
+  'Extensión de tríceps con cuerda': 'https://youtube.com/shorts/FELcywKlkqE',
+  'Curl bayesian en polea': 'https://youtube.com/shorts/XGGO0bUmttw',
+  'Curl con mancuernas': 'https://youtube.com/shorts/WrpQYs_n_Pw',
+  'Curl martillo en polea': 'https://youtube.com/shorts/Oy6M5aQPsko',
+  'Aperturas en polea': 'https://youtube.com/shorts/VEtdUq8VxMM',
+  'Gemelos en máquina': 'https://youtube.com/shorts/QEUZrRbX66E',
+  'Gemelos sentado': 'https://youtube.com/shorts/QEUZrRbX66E'
 };
 /* La lista de partida es la base: lo que el coach guarde en su biblioteca manda encima
    (un enlace vacío '' en lo guardado = ejercicio borrado a propósito, no vuelve a salir). */
@@ -1674,8 +1685,9 @@ function vidFor(name){
     if (kw.every(w => nw.includes(w))){ const span = Math.max(...kw.map(w => nw.indexOf(w)));
       if (!best || kw.length > best.n || (kw.length === best.n && span < best.span)) best = {n: kw.length, span, url}; }
     /* Nombre más corto que el de la biblioteca ("Curl femoral", "Katana", "Extensión de tríceps"):
-       vale el vídeo que solo añade una palabra. */
-    else if (kw.length === nw.length + 1 && nw.every(w => kw.includes(w))){ nearN++; if (!near) near = url; } }
+       vale el vídeo que solo añade una palabra, salvo que esa palabra cambie el ejercicio
+       ("Press en multipower" no es el press inclinado en multipower). */
+    else if (kw.length === nw.length + 1 && nw.every(w => kw.includes(w)) && !kw.some(w => VDIFF.includes(w) && !nw.includes(w))){ nearN++; if (!near) near = url; } }
   /* Una sola palabra genérica con varios vídeos posibles ("Elevaciones", "Press") no adivina: mejor sin vídeo que otro ejercicio. */
   return best ? best.url : nw.length === 1 && nearN > 1 ? '' : near;
 }
@@ -3631,7 +3643,9 @@ const FOODS_BASE = [
   ['Pasta integral', 340, 13, 64, 2.5, 0, 'macarrones integrales'],
   ['Pasta cocida', 150, 5.5, 30, 0.9, 0, ''],
   ['Quinoa', 368, 14, 64, 6, 0, 'quinua'],
+  ['Quinoa cocida', 129, 4.5, 22, 2, 0, 'quinua cocida|quinoa hecha'],
   ['Cuscús', 360, 12.8, 72, 0.6, 0, 'cuscus'],
+  ['Cuscús cocido', 126, 4, 25, 0.5, 0, 'cuscus cocido|cuscus hecho'],
   ['Pan integral', 247, 10, 41, 3.4, 30, 'pan integral tostado|tostada integral|tostadas integrales|pan de molde integral|rebanada de pan integral'],
   ['Pan', 265, 9, 49, 3.2, 30, 'pan blanco|barra de pan|pan tostado|tostada'],
   ['Pan sin gluten', 260, 4, 45, 6, 30, 'pan de molde sin gluten|panecillo sin gluten|tostada sin gluten'],
@@ -3665,7 +3679,7 @@ const FOODS_BASE = [
   ['Lomo de cerdo', 140, 21, 0, 6, 0, 'lomo|cinta de lomo|solomillo de cerdo'],
   ['Lomo embuchado', 225, 38, 1, 7.5, 0, 'lomo curado|caña de lomo|lomo iberico'],
   ['Conejo', 133, 23, 0, 4.6, 0, 'carne de conejo'],
-  ['Jamón serrano', 200, 30, 0, 8.5, 15, 'jamon serrano sin tocino|jamon magro|jamon iberico|jamon curado'],
+  ['Jamón serrano', 200, 30, 0, 8.5, 15, 'jamon|jamon serrano sin tocino|jamon magro|jamon iberico|jamon curado'],
   ['Jamón cocido extra', 105, 19, 1.5, 2.5, 15, 'jamon cocido|jamon york|loncha de jamon cocido'],
   ['Hamburguesa de pollo', 150, 18, 3, 7, 100, 'burger de pollo'],
   // Pescado y marisco
@@ -3720,7 +3734,7 @@ const FOODS_BASE = [
   ['Queso curado', 400, 26, 0, 33, 0, 'queso semicurado|queso manchego'],
   ['Queso tierno', 370, 21, 1, 31, 0, 'queso|queso en lonchas|queso de lonchas|loncha de queso|queso edam|queso gouda'],
   ['Proteína en polvo', 380, 78, 8, 5, 30, 'proteina|proteina whey|whey|proteinas en polvo|proteina de suero|scoop de proteina|cacito de proteina'],
-  ['Proteína whey isolate', 370, 88, 2, 1, 30, 'isolate|whey isolate|proteina aislada|whey sin lactosa|proteina sin lactosa'],
+  ['Proteína whey isolate', 370, 88, 2, 1, 30, 'isolate|whey isolate|proteina isolate|proteina whey isolate|isolate de proteina|proteina aislada|whey sin lactosa|proteina sin lactosa'],
   // Grasas, frutos secos y semillas
   ['Aceite de oliva', 899, 0, 0, 99.9, 0, 'aove|aceite|aceite de oliva virgen extra|aceite de oliva virgen'],
   ['Aguacate', 160, 2, 1.8, 15, 150, ''],
@@ -3843,8 +3857,14 @@ const NUM_WORD = {un: 1, una: 1, uno: 1, medio: 0.5, media: 0.5, dos: 2, tres: 3
 function calcPart(raw){
   let t = raw.replace(/\([^)]*\)/g, ' ').replace(/^\s*opci[oó]n\s*\d+\s*:?\s*/i, '').replace(/^\s*([^:\d]{3,40}):\s*(\d+(?:[.,]\d+)?\s*(?:g|gr|ml|kg))\s*$/i, '$2 de $1').replace(/^\s*(la\s+)?mitad\s+de\s+(una?|un)?\s*/i, '½ ').replace(/^\s*[^:]{0,30}:\s*/, m => /\d/.test(m) || findFood(m.replace(/:\s*$/, '')) ? m : ' ').replace(/\s+/g, ' ').trim();
   if (!t) return null;
+  // "1 bocadillo de jamón" sin desglose: no se puede calcular y avisa, no marca 0 en silencio
+  // (con desglose, calcOption quita la etiqueta o el tramo antes de llegar aquí)
+  if (/\bbocadillo\b/i.test(t)) return {txt: raw.trim(), food: '', g: null, k: 0, p: 0, c: 0, f: 0, miss: 'sin desglose del bocadillo', free: false};
+  // "Skyr o queso batido 200 g": la cantidad del final es de la primera opción, no de la segunda
+  { const aq = t.match(/^([^\d]+?)\s+[ou]\s+([^\d]+?)\s+(\d+(?:[.,]\d+)?)\s*(g|gr|ml|kg)\.?$/i);
+    if (aq) t = `${aq[3]} ${aq[4]} de ${aq[1]}${/\bcocid/i.test(aq[2]) && !/\bcocid/i.test(aq[1]) ? ' cocido' : ''}`; }
   // Cantidad: el primer número de la parte (con fracciones) y su unidad
-  const re = /(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|½|¼)\s*(kg|gr|gramos?|g|ml|cl|l)?\b\.?\s*/i;
+  const re = /(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?|½|¼)(?!\s*%)\s*(kg|gr|gramos?|g|ml|cl|l)?\b\.?\s*/i;   // el "0 %" de un alimento no es una cantidad
   let m = t.match(re), qty = null, unit = '', rest = t;
   if (m){
     const s = m[1].replace(',', '.');
@@ -3860,9 +3880,14 @@ function calcPart(raw){
   // Medida casera delante del alimento ("1 cucharadita de aceite", "2 lonchas de jamón")
   let measure = 0; const mm = rest.match(/^([a-zñ]+)\s+(?:de\s+)?(.*)$/i);
   if (!unit && mm && MEASURE_G[mm[1].toLowerCase()]){ measure = MEASURE_G[mm[1].toLowerCase()]; rest = mm[2]; }
-  let lata = false; const lm = rest.match(/^(latas?|botes?|piezas?|unidades?|vasitos?|tarrinas?|envases?)\s+(?:de\s+)?(.*)$/i);
-  if (!unit && !measure && lm){ lata = true; rest = lm[2]; }
-  let fd = findFood(rest || t);
+  let lata = ''; const lm = rest.match(/^(latas?|botes?|piezas?|unidades?|vasitos?|tarrinas?|envases?)\s+(?:de\s+)?(.*)$/i);
+  if (!unit && !measure && lm){ lata = lm[1].toLowerCase(); rest = lm[2]; }
+  // Los gramos escritos mandan sobre la medida casera o la unidad:
+  // "1 bol de avena 50 g" son 50 g, no un bol de 250; "1 yogur griego 200 g" son 200 g
+  if (!unit){ const gm = rest.match(/(\d+(?:[.,]\d+)?)\s*(g|gr|ml)\b/i);
+    if (gm){ qty = parseFloat(gm[1].replace(',', '.')); unit = gm[2].toLowerCase(); measure = 0;
+      rest = (rest.slice(0, gm.index) + ' ' + rest.slice(gm.index + gm[0].length)).replace(/\s+/g, ' ').trim(); } }
+  let fd = findFood(/[a-zñ]/i.test(rest) ? rest : t);   // "queso fresco batido 0 %": tras el 0 solo queda "%"
   const colon = t.match(/^([^:\d]{2,40}):\s*(.+)$/);
   if (colon && qty != null && (!fd || fd.free || fd.k <= 60)){
     const words = colon[1].split(/\s+/);
@@ -3874,13 +3899,17 @@ function calcPart(raw){
   if (!fd){ if (qty == null) return null; out.miss = 'no está en la tabla'; return out; }   // sin número ni alimento: no es un ingrediente
   if (qty == null){
     if (fd.free){ out.free = true; out.g = 0; return out; }
-    if (fd.u){ qty = 1; }                       // "crema de verduras", "huevo": una ración/unidad
+    if (measure || lata){ qty = 1; }            // "vaso de leche", "cucharada de aceite", "tarrina de queso batido": una medida
+    else if (fd.u){ qty = 1; }                  // "crema de verduras", "huevo": una ración/unidad
+    // La leche y el queso batido sin cantidad no son "libres": avisan ("avena con leche" no suma 0 en silencio)
+    else if (/^(leche|bebida de soja|kéfir|queso fresco batido)/i.test(fd.n)){ out.miss = 'sin cantidad'; return out; }
     else if (fd.k <= 60){ out.free = true; out.g = 0; return out; }
     else { out.miss = 'sin cantidad'; return out; }
   }
   let g;
   if (unit) g = qty * UNIT_G[unit.replace(/s$/, '')] || qty * (UNIT_G[unit] || 1);
   else if (measure) g = qty * (/^cucharadas?$/i.test(mm[1]) && fd.f < 90 ? 15 : measure);   // cucharada: 10 g de aceite, 15 g de lo demás
+  else if (/^tarrinas?$/.test(lata) && /^queso fresco batido/i.test(fd.n)) g = qty * 500;   // la tarrina de queso fresco batido 0 % es de 500 g
   else if (fd.u) g = qty * fd.u;
   else if (fd.k === 0){ out.free = true; out.g = 0; return out; }
   else { out.miss = lata ? 'falta el peso de 1 unidad' : 'falta el peso de 1 unidad'; return out; }
@@ -3889,25 +3918,64 @@ function calcPart(raw){
   ['k','p','c','f'].forEach(x => { out[x] = fd[x] * g / 100; });
   return out;
 }
+// ¿El texto es justo el nombre (o un alias) de un alimento de la tabla? ("tostada integral" sí, "pizza de pita" no)
+function exactFood(text){
+  const w = fWords(text); if (!w.length) return false;
+  const key = [...w].sort().join(' ');
+  return foodIndex().some(e => [...e.w].sort().join(' ') === key);
+}
+// Reparte una parte por "con" e "y": cada tramo es un ingrediente
+// ("Tostada integral con 1/2 aguacate y 1 huevo" son tres; "50 g de avena con leche", dos).
+// Lo de delante de "con" solo se descarta si es el nombre del plato y detrás viene su desglose
+// ("Pizza de pita con 1 pan de pita…", "Wrap con 2 tortillas…"); si es un alimento, cuenta.
+function splitConY(p){
+  let label = '';
+  const ci = p.indexOf(':');
+  if (ci > 0 && ci < 45){ label = p.slice(0, ci + 1) + ' '; p = p.slice(ci + 1).trim(); }   // la etiqueta no se reparte: "Lentejas con verduras: 70 g…"
+  const raw = p.split(/\s+(con|y)\s+|\s+(en)\s+(?=\d+(?:[.,]\d+)?\s*(?:g|gr|ml|cl)\b)/i);
+  const segs = [], seps = [];
+  for (let i = 0; i < raw.length; i += 3){ segs.push(raw[i]); if (i + 2 < raw.length) seps.push((raw[i + 1] || raw[i + 2] || '').toLowerCase()); }
+  if (segs.length > 1 && seps[0] === 'con'){
+    const head = segs[0].trim();
+    const headQty = /\d|½|¼|^(un|una|uno|medio|media|dos|tres|cuatro|cinco|seis)\b/i.test(head);
+    const nextQty = /^(\d|½|¼|(un|una|uno|medio|media|dos|tres|cuatro|cinco|seis)\b)/i.test(segs[1].trim());
+    if (!headQty && nextQty){
+      if (/^(pizza|wrap)\b/i.test(head) && !exactFood(head)){ segs.shift(); seps.shift(); }
+      else if (/^batido\s+de\s+/i.test(head) || (!exactFood(head) && /^(revuelto|tortilla|ensalada|sopa|plato)\s+de\s+/i.test(head)))
+        segs[0] = head.replace(/^\S+\s+de\s+/i, '');   // "Revuelto de huevos con 30 g de jamón": los huevos cuentan
+    }
+  }
+  if (label && segs.length) segs[0] = label + segs[0];
+  return segs;
+}
 // Opción completa: en un menú familiar solo cuenta "Tu plato"; las frases de consejo no cuentan
 function calcOption(o){
   let t = String(o || '');
   const tp = t.match(/tu plato:\s*(.+)$/i); if (tp) t = tp[1];
+  // Rangos: "150-180 g de pollo" cuenta el punto medio (165 g), nunca explota ni se cae
+  t = t.replace(/(\d+(?:[.,]\d+)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)(\s*(?:kg|gr|gramos?|g|ml|cl|l)\b)?/gi,
+    (m, a, b, u) => String((parseFloat(a.replace(',', '.')) + parseFloat(b.replace(',', '.'))) / 2).replace('.', ',') + (u || ''));
+  // "arroz (70 g en crudo)", "quinoa (100 g cocida)": la cantidad y el estado entre paréntesis cuentan
+  t = t.replace(/(^|\+\s*|,\s*)(?!(?:un|una|uno|medio|media|dos|tres|cuatro)\s)([^\s\d+(,½¼][^\d+(,½¼]{2,59}?)\s*\((?:unos\s+|aprox\.?\s+)?(\d+(?:[.,]\d+)?)\s*(g|ml)(?:\s+(?:en\s+)?(crudo|seco|cocido|cocida))?\)/gi,
+    (m, pre, food, qty, unit, state) => `${pre}${qty} ${unit} de ${food}${state && /cocid/i.test(state) ? ' cocido' : ''}`);
   // "pan de hamburguesa integral (60 g)": la cantidad entre paréntesis cuenta si no hay otra
-  t = t.replace(/(^|\+\s*|,\s*)(?!(?:un|una|uno|medio|media|dos|tres|cuatro)\s)([^\s\d+(,½¼][^\d+(,½¼]{2,59}?)\s*\((?:unos\s+|aprox\.?\s+)?(\d+(?:[.,]\d+)?)\s*(g|ml)\)/gi, '$1$3 $4 de $2');
   t = t.replace(/\((\d+(?:[.,]\d+)?)\s*(g|ml)\s+de\s+([^)]+)\)/gi, '+ $1 $2 de $3');
-  // "Bocadillo para el barco: 90 g de pan + …": se quita solo la etiqueta y el pan cuenta;
-  // sin cantidad tras los dos puntos ("1 bocadillo de jamón") se descarta el tramo, como antes
+  t = t.replace(/\s*\((?:en\s+)?(cocid[oa]s?)\)/gi, ' cocido').replace(/\s*\(en\s+(?:crudo|seco)\)/gi, ' crudo');
+  // "Bocadillo para el barco: 90 g de pan + …": se quita solo la etiqueta y el pan cuenta.
+  // Sin desglose ("1 bocadillo de jamón") el tramo queda y calcPart avisa, no marca 0 en silencio.
   t = t.replace(/(^|\+)\s*\d*\s*bocadillo[^+:]*:\s*(?=\d)/gi, '$1');
-  t = t.replace(/(^|\+)\s*\d*\s*bocadillo[^+]*?(?=\+|$)/gi, '$1');
   t = t.replace(/caf[eé] con leche/i, 'café + 150 ml de leche').replace(/\+\s*\+/g, '+');
   t = t.replace(/^[^:+]{2,40}:\s*(?=\d)/, m => /\d/.test(m) ? '' : m);
   t = t.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ');
   const sentences = t.split(/\.\s+(?=[A-ZÁÉÍÓÚÑ¿])/).filter(s => !/^\s*(puedes|si |lo puedes|para |te |vale |solo |sin |edulcorante|salm[oó]n \d|como mucho|ensalada al lado|cada uno|ideal|mejor|recuerda|ojo)/i.test(s));
-  // "45 g de whey con 250 ml de leche": lo que va tras "con" + cantidad es otro ingrediente;
-  // en "Pizza de pita con 1 pan…" o "Wrap con 2 tortillas…" lo de delante es el nombre del plato y no cuenta
-  const parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).flatMap(p => { const q = p.split(/\s+(?:con\s+(?=\d)|en\s+(?=\d+(?:[.,]\d+)?\s*(?:g|gr|ml|cl)\b))/i); if (q.length > 1 && !/\d/.test(q[0])) q.shift(); return q; }).map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
+  let parts = sentences.join(' + ').split(/\s+\+\s+|\s*;\s*|,\s+(?=\d)/).flatMap(splitConY)
+    .map(s => s.replace(/^\s*y\s+/i, '').replace(/\.$/, '').trim()).filter(Boolean)
     .map(s => s.split(/\s+o\s+(?=\d)/i)[0]);               // "200 g de skyr o 250 g de queso batido": cuenta la primera
+  // "1 bocadillo pequeño (60 g de pan) con 60 g de jamón": el desglose ya viene en los otros tramos,
+  // el tramo "bocadillo" es solo el nombre y se descarta; sin desglose queda y avisa
+  parts = parts.filter(p => !(/\bbocadillo\b/i.test(p)
+    && parts.some(q => q !== p && /\d/.test(q) && /\bpan\b/i.test(q))
+    && parts.some(q => q !== p && !/\bbocadillo\b/i.test(q) && /\d/.test(q) && !/\bpan\b/i.test(q) && findFood(q))));
   const items = parts.map(calcPart).filter(Boolean);
   const tot = {k: 0, p: 0, c: 0, f: 0};
   items.forEach(it => ['k','p','c','f'].forEach(x => { tot[x] += it[x]; }));
@@ -3917,10 +3985,21 @@ function calcOption(o){
 function calcMeal(options){
   const ops = (options || []).map(calcOption);
   const okAll = ops.filter(o => o.k > 0);
-  const ok = okAll.filter(o => !o.miss.length).length ? okAll.filter(o => !o.miss.length) : okAll;
+  let ok = okAll.filter(o => !o.miss.length).length ? okAll.filter(o => !o.miss.length) : okAll;
+  // Opción parcial reconocida ("150 g de pollo" a secas junto a opciones completas de 413 kcal):
+  // un solo ingrediente y menos de la mitad que la media de las demás: se marca como incompleta.
+  // Si además la diferencia es grande (200 kcal o más), como las no reconocidas queda fuera de
+  // la media en vez de bajarla en silencio; una opción ligera de snack solo avisa, no se excluye.
+  if (ok.length > 1){
+    ok.forEach(o => { const rest = ok.filter(x => x !== o);
+      const restAvg = rest.length ? rest.reduce((a, x) => a + x.k, 0) / rest.length : 0;
+      o.partial = o.items.filter(i => i.k > 0).length === 1 && restAvg > 0 && o.k <= 0.5 * restAvg;
+      o.partialOut = o.partial && restAvg - o.k >= 200; });
+    if (ok.some(o => o.partialOut) && ok.some(o => !o.partialOut)) ok = ok.filter(o => !o.partialOut);
+  }
   const avg = {k: 0, p: 0, c: 0, f: 0};
   if (ok.length) ['k','p','c','f'].forEach(x => { avg[x] = ok.reduce((a, o) => a + o[x], 0) / ok.length; });
-  ops.forEach(o => { o.off = ok.length > 2 && o.k > 0 && Math.abs(o.k - avg.k) / avg.k > 0.25; });
+  ops.forEach(o => { o.off = ok.length > 2 && o.k > 0 && !o.partial && Math.abs(o.k - avg.k) / avg.k > 0.25; });
   return {ops, avg, n: ok.length};
 }
 // Comidas que no suman al día: opcionales y las alternativas de "días sin…"
@@ -3933,8 +4012,12 @@ const mealOptsClean = m => mealOpts(m).map(x => String(x || '').replace(/\s+/g, 
 function optCalcHTML(o){
   if (!o || !o.items.length) return '';
   const missTxt = it => esc(it.txt.replace(/\([^)]*\)/g, '').trim());
-  return `${o.k ? `<span class="${o.off ? 'warn' : ''}">${macroTxt(o)}${o.off ? ' · lejos de la media' : ''}</span>` : '<span class="muted">sin calcular</span>'}
-    ${o.miss.map(it => `<span class="miss">No encuentro «${missTxt(it)}»${it.miss === 'no está en la tabla' ? '' : ` (${esc(it.miss)})`} <button class="lnk" data-act="foodAdd" data-name="${esc(it.food || it.txt)}">Añadir</button></span>`).join('')}`;
+  return `${o.k ? `<span class="${o.off || o.partial ? 'warn' : ''}">${macroTxt(o)}${o.partialOut ? ' · parece incompleta, fuera de la media' : o.partial ? ' · parece incompleta' : o.off ? ' · lejos de la media' : ''}</span>` : '<span class="muted">sin calcular</span>'}
+    ${o.miss.map(it => it.miss === 'sin desglose del bocadillo'
+      ? `<span class="miss">«${missTxt(it)}»: falta el desglose (pan y relleno con cantidades)</span>`
+      : it.miss === 'sin cantidad'
+        ? `<span class="miss">Falta la cantidad de «${missTxt(it)}»</span>`
+        : `<span class="miss">No encuentro «${missTxt(it)}»${it.miss === 'no está en la tabla' ? '' : ` (${esc(it.miss)})`} <button class="lnk" data-act="foodAdd" data-name="${esc(it.food || it.txt)}">Añadir</button></span>`).join('')}`;
 }
 const mealCalc = m => calcMeal(mealOpts(m).map(x => String(x || '').trim()));
 const mealAvgHTML = (m, r) => r.n ? `<b>Media de la comida: ${macroTxt(r.avg)}</b>${mealSkips(m) ? ' <span class="muted">(no suma al día)</span>' : ''}` : '';
@@ -3964,7 +4047,7 @@ const FCATS = [
 const fcatOf = k => FCATS.find(c => c.k === k);
 // Categoría de cada alimento de la tabla base (los que no salen aquí no se cambian: verduras, salsas, dulces, especias…)
 const FOOD_CAT_BASE = {
-  hc: ['Copos de avena','Copos de avena sin gluten','Crema de arroz','Pasta sin gluten','Pan sin gluten','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Cuscús','Pan integral','Pan',
+  hc: ['Copos de avena','Copos de avena sin gluten','Crema de arroz','Pasta sin gluten','Pan sin gluten','Muesli sin azúcar','Cereales corn flakes','Arroz','Arroz integral','Arroz cocido','Pasta','Pasta integral','Pasta cocida','Quinoa','Quinoa cocida','Cuscús','Cuscús cocido','Pan integral','Pan',
     'Pan de hamburguesa integral','Pan de pita integral','Tortilla de trigo integral','Tortitas de arroz','Tortitas de maíz','Biscotes integrales','Base de pizza fina','Patata','Boniato','Maíz dulce',
     'Lentejas','Lentejas cocidas','Garbanzos','Garbanzos cocidos','Alubias cocidas'],
   prot: ['Pechuga de pollo','Contramuslo de pollo','Pechuga de pavo','Fiambre de pavo','Carne picada de pollo o pavo','Carne picada de ternera','Ternera magra','Lomo de cerdo','Lomo embuchado','Conejo','Jamón serrano',
@@ -4293,7 +4376,8 @@ function reviewFoodPlan(p){
       const c = r.ops[i];
       if (!c.items.length || !c.k) errs.push(`${m.name}, opción ${i + 1}: no se puede calcular. «${o}»`);
       c.miss.forEach(it => errs.push(`${m.name}, opción ${i + 1}: no reconozco «${it.txt}» (${it.miss}). Opción: «${o}»`));
-      if (c.off) warns.push(`${m.name}, opción ${i + 1}: ${Math.round(c.k)} kcal, lejos de la media de la comida (${Math.round(r.avg.k)} kcal). «${o}»`);
+      if (c.partial) warns.push(`${m.name}, opción ${i + 1}: ${Math.round(c.k)} kcal, parece incompleta (un solo ingrediente y menos de la mitad que las demás)${c.partialOut ? `; queda fuera de la media de la comida (${Math.round(r.avg.k)} kcal)` : ''}. «${o}»`);
+      else if (c.off) warns.push(`${m.name}, opción ${i + 1}: ${Math.round(c.k)} kcal, lejos de la media de la comida (${Math.round(r.avg.k)} kcal). «${o}»`);
       // Equivalencias: cada alimento cambiable debe tener alternativas de su grupo que cuadren en kcal (±6 %)
       swapItems(o).forEach(it => {
         nSwap++;
