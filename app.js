@@ -61,9 +61,13 @@ const progOf = (cid, planName) => progAll()[cid] || planName || '';
 const ruleText = name => { const r = planRule(name), every = r?.every || 1, ph = r?.photos || 2;
   return `${r?.training === false ? 'Solo nutrición' : 'Nutrición y entrenamiento'} · check-in ${every > 1 ? `cada ${every} semanas` : 'cada semana'} · fotos cada ${ph} semanas`; };
 const ruleOf = cid => cid && cid === S.me?.id ? S.myRule || null : (S.rules || {})[cid] || null;
-/* Servicio: 'nutri' (solo nutrición) o 'full' (nutrición y entrenamiento). Lo que elija el coach en la Ficha manda; si no, el plan. */
+/* Servicio: 'nutri' (solo nutrición), 'full' (nutrición y entrenamiento) o 'train' (solo entrenamiento,
+   planes específicos tipo dominadas o carrera). Lo que elija el coach en la Ficha manda; si no, el plan.
+   De momento 'train' solo marca el servicio: el cliente sigue viendo Dieta y el check-in de siempre;
+   esconder la nutrición y el check-in solo de entrenamiento van en la siguiente tanda. */
 const svcAll = () => { try { return JSON.parse((S.settings || {}).client_service || '{}') || {}; } catch(e){ return {}; } };
 const svcOf = cid => svcAll()[cid] || (ruleOf(cid)?.training === false ? 'nutri' : 'full');
+const svcLabel = cid => ({nutri: 'Solo nutrición', train: 'Solo entrenamiento', full: 'Nutrición y entrenamiento'})[svcOf(cid)] || 'Nutrición y entrenamiento';
 const trainingFor = cid => svcOf(cid) !== 'nutri';
 const trainingOn = () => trainingFor(S.me?.id);
 /* ---------- Competiciones y tapering ----------
@@ -2063,7 +2067,7 @@ VIEWS.clients = async () => {
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${svcOf(c.id) === 'train' ? ' · Solo entrenamiento' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -2644,7 +2648,7 @@ VIEWS.client = async () => {
   return shell(c.full_name || c.email, `
     ${missHTML(miss)}
     <div class="seg" style="margin-bottom:12px">${tabs.map(([k,l]) => `<button class="${tab === k ? 'on' : ''}" data-act="ctab" data-v="${k}">${l}${k === 'chat' ? ` <span class="cnt hidden" data-badge="${esc(c.id)}"></span>` : ''}</button>`).join('')}</div>
-    ${body}`, {backBtn: true, sub: c.status === 'pending' ? 'Pendiente de activar' : (tr ? '' : 'Solo nutrición · ') + (c.goal || 'Cliente')});
+    ${body}`, {backBtn: true, sub: c.status === 'pending' ? 'Pendiente de activar' : (svcOf(c.id) === 'full' ? '' : svcLabel(c.id) + ' · ') + (c.goal || 'Cliente')});
 };
 /* Lo que el cliente ha marcado que come cada día (últimos 7 días con datos) */
 function mealPicksCoachHTML(c, rows){
@@ -2728,7 +2732,7 @@ function summaryHTML(c, plans, nuts, logs, mets){
     <div class="stats" style="margin-top:${c.status === 'pending' ? 12 : 0}px">
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(cur.weight_kg) : '-'}</b>${cur ? '<i>kg</i>' : ''}${diff != null ? `<i class="${diff > 0 ? 'up' : diff < 0 ? 'down' : ''}">${diff === 0 ? '±0' : sign(diff)} kg</i>` : ''}</div>
       ${tr ? `<div class="stat"><small>Entrenos 4 sem.</small><b>${n28}</b></div>
-      <div class="stat"><small>Último entreno</small><b style="font-size:16px">${relDate(logs[0]?.date)}</b></div>` : `<div class="stat"><small>Último check-in</small><b style="font-size:16px">${relDate([...mets].reverse().find(isCheckin)?.date)}</b></div>
+      ${svcOf(c.id) === 'train' ? `<div class="stat"><small>Servicio</small><b style="font-size:16px">Solo entrenamiento</b></div>` : `<div class="stat"><small>Último entreno</small><b style="font-size:16px">${relDate(logs[0]?.date)}</b></div>`}` : `<div class="stat"><small>Último check-in</small><b style="font-size:16px">${relDate([...mets].reverse().find(isCheckin)?.date)}</b></div>
       <div class="stat"><small>Servicio</small><b style="font-size:16px">Solo nutrición</b></div>`}
     </div>
     <div class="sec-title">Peso</div>
@@ -2774,8 +2778,8 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Idioma de su app${langSelectHTML(c.lang)}</label>
     <p class="tiny muted" style="margin:-4px 0 0">Tú lo sigues viendo todo en español. Él ve la app, sus planes y tus mensajes en su idioma, y sus mensajes te llegan traducidos al español.</p>
     <label class="f">Servicio<select class="in" name="svc">${(() => { const cur = svcAll()[c.id] || 'auto', auto = ruleOf(c.id)?.training === false ? 'solo nutrición' : 'nutrición y entrenamiento';
-      return [['auto', `Según su plan (${auto})`], ['nutri', 'Solo nutrición'], ['full', 'Nutrición y entrenamiento']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
-    <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in.</p>
+      return [['auto', `Según su plan (${auto})`], ['nutri', 'Solo nutrición'], ['full', 'Nutrición y entrenamiento'], ['train', 'Solo entrenamiento']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in. Con "Solo entrenamiento" queda marcado como cliente de entreno (dominadas, carrera...); de momento sigue viendo Dieta y el check-in de siempre, eso se ajusta en el siguiente paso.</p>
     <label class="f">Check-in<select class="in" name="ck_every">${(() => { const f = ckFreqAll()[c.id], cur = f?.every != null ? String(+f.every > 1 ? +f.every : 1) : 'auto', r = ruleOf(c.id), dn = DOW[checkinDow(c.id)];
       return [['auto', `Según su plan (${r?.every > 1 ? `cada ${r.every} semanas` : 'cada semana'}${r?.photos ? `, fotos cada ${r.photos} semanas` : ''})`], ['1', `Cada semana (los ${dn})`], ['2', `Cada 2 semanas (los ${dn})`], ['4', `Cada 4 semanas (los ${dn})`]].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
     <label class="f">Día de revisión<select class="in" name="ck_day">${(() => { const f = ckFreqAll()[c.id], cur = f?.day != null ? String(f.day) : 'auto';
@@ -7878,7 +7882,7 @@ function intakeMarkdown(c, f){
   L.push(`# Formulario de inicio · ${c.full_name || 'Cliente'}`, '');
   L.push(`- Cliente: ${c.full_name || '-'}${c.email ? ` (${c.email})` : ''}`);
   if (age != null) L.push(`- Edad: ${age} años${a.sex ? ' · ' + a.sex : ''}`);
-  L.push(`- Servicio: ${tr ? 'Entreno y nutrición' : 'Solo nutrición'}`);
+  L.push(`- Servicio: ${svcLabel(c.id)}`);
   L.push(`- Estado: ${f.status === 'submitted' ? 'enviado el ' + fmtDate((f.submitted_at || '').slice(0, 10), {day: 'numeric', month: 'long', year: 'numeric'}) : 'a medias'}${a._edited_at ? ' · corregido el ' + fmtDate(a._edited_at.slice(0, 10), {day: 'numeric', month: 'long', year: 'numeric'}) : ''}`);
   L.push(`- Avisos de salud: ${fl.length ? fl.map(x => x.t).join('; ') : 'ninguno'}`, '');
   IFS().forEach(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
