@@ -2073,18 +2073,7 @@ VIEWS.clients = async () => {
       <span class="chev">›</span></div>`;
   };
   return shell('Clientes', `
-    <div class="stats" style="grid-template-columns:repeat(3,1fr)">
-      <div class="stat"><small>Activos</small><b>${active}</b></div>
-      <div class="stat"><small>Entrenaron 7 días</small><b>${trained7}</b><i class="muted">de ${trCl.length}</i></div>
-      <div class="stat"><small>Pagos fallidos</small><b class="${bills.some(b => payState(b).k === 'late') ? 'up' : ''}">${bills.filter(b => payState(b).k === 'late').length}</b></div>
-    </div>
-    ${bdays.length ? `<div class="sec-title">🎂 Cumpleaños hoy<span class="r muted">${bdays.length}</span></div>
-    <div class="list">${bdays.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
-      ${avatarHTML(c)}
-      <div class="grow"><b>${esc(c.full_name || c.email)}</b>
-        <div class="small muted">Cumple ${birthdayOf(c).age} años hoy${birthdayCfg().on ? ` · la felicitación automática sale a las ${esc(birthdayCfg().hour)}:00` : ' · felicitación automática desactivada'}</div></div>
-      <button class="btn gold sm" data-act="birthdayMsg" data-id="${esc(c.id)}" data-name="${esc(firstName(c.full_name))}">${icon('chat')} Escribirle</button>
-      </div>`).join('')}</div>` : ''}
+    ${pend.length ? `<div class="sec-title">Pendientes de activar</div><div class="list">${pend.map(row).join('')}</div>` : ''}
     ${queue.length ? `<div class="sec-title">Revisiones pendientes<span class="r muted">${queue.length} · por orden de envío</span></div>
     <div class="list">${queue.map((q, i) => `<div class="card tap item" data-act="openReview" data-id="${esc(q.client.id)}">
       <span class="badge gold" style="flex:0 0 auto">${i + 1}º</span>
@@ -2097,6 +2086,24 @@ VIEWS.clients = async () => {
         <button class="btn light sm" data-act="ckReviewed" data-id="${esc(q.client.id)}" data-mark="${esc(q.mark)}">Marcar revisada</button></span>
       </div>`).join('')}</div>`
     : active ? `<div class="card small" style="margin-top:12px"><b>Sin revisiones pendientes ✓</b> <span class="muted">Cuando un cliente mande su check-in, saldrá aquí por orden de envío.</span></div>` : ''}
+    <div style="position:relative;margin-top:12px"><input class="in" id="q" placeholder="Buscar cliente" value="${esc(S.p.q || '')}" style="padding-left:38px"><span style="position:absolute;left:12px;top:12px;width:18px;color:#a39a8c">${icon('search')}</span></div>
+    <div class="sec-title">Tus clientes <span class="r muted">${rest.length}</span></div>
+    <div class="list">${rest.map(row).join('') || empty('Aún no hay clientes', DEMO ? '' : 'Pásales el enlace de la app para que se registren. Aparecerán aquí para que los actives.')}</div>
+    <div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:14px">
+      <div class="stat"><small>Activos</small><b>${active}</b></div>
+      <div class="stat"><small>Entrenaron 7 días</small><b>${trained7}</b><i class="muted">de ${trCl.length}</i></div>
+      <div class="stat"><small>Pagos fallidos</small><b class="${bills.some(b => payState(b).k === 'late') ? 'up' : ''}">${bills.filter(b => payState(b).k === 'late').length}</b></div>
+    </div>
+    ${bdays.length ? `<div class="sec-title">🎂 Cumpleaños hoy<span class="r muted">${bdays.length}</span></div>
+    <div class="list">${bdays.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
+      ${avatarHTML(c)}
+      <div class="grow"><b>${esc(c.full_name || c.email)}</b>
+        <div class="small muted">Cumple ${birthdayOf(c).age} años hoy${birthdayCfg().on ? ` · la felicitación automática sale a las ${esc(birthdayCfg().hour)}:00` : ' · felicitación automática desactivada'}</div></div>
+      <button class="btn gold sm" data-act="birthdayMsg" data-id="${esc(c.id)}" data-name="${esc(firstName(c.full_name))}">${icon('chat')} Escribirle</button>
+      </div>`).join('')}</div>` : ''}
+    ${DEMO ? '' : `<div class="card cream" style="margin-top:14px"><b>Invitar clientes</b><p class="small muted" style="margin:4px 0 10px">Comparte este enlace. Se registran y te aparecen aquí como pendientes.</p><div class="row"><input class="in grow" readonly value="${esc(location.origin + location.pathname)}"><button class="btn sm" data-act="copyLink">${icon('copy')}</button></div>
+      <button class="btn gold block" style="margin-top:10px" data-act="copyInvite">${icon('copy')} Copiar mensaje para nuevo cliente</button>
+      <p class="tiny muted" style="margin:8px 0 0">El mensaje lleva el enlace y cómo poner la app en la pantalla de inicio en iPhone y Android. Lo puedes retocar en tu Perfil.</p></div>`}
     ${needMsg.length ? `<div class="sec-title">Necesitan un mensaje hoy<span class="r muted">${needMsg.length}</span></div>
     <div class="list">${needMsg.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
       <span class="sema-dot ${risks[c.id].level}"></span>
@@ -2104,13 +2111,6 @@ VIEWS.clients = async () => {
       <span class="badge ${risks[c.id].level === 'red' ? 'bad' : 'warn'}">${risks[c.id].level === 'red' ? 'Hoy' : 'Esta semana'}</span><span class="chev">›</span></div>`).join('')}</div>
     <button class="btn light block" style="margin-top:10px" data-act="riskTelegram">${icon('send')} Avisarme de esto por Telegram</button>`
     : active ? `<div class="card small" style="margin-top:12px"><span class="sema-dot green"></span> <b>Semáforo en verde.</b> <span class="muted">Ningún cliente activo muestra señales de abandono ahora mismo.</span></div>` : ''}
-    <div style="position:relative;margin-top:12px"><input class="in" id="q" placeholder="Buscar cliente" value="${esc(S.p.q || '')}" style="padding-left:38px"><span style="position:absolute;left:12px;top:12px;width:18px;color:#a39a8c">${icon('search')}</span></div>
-    ${pend.length ? `<div class="sec-title">Pendientes de activar</div><div class="list">${pend.map(row).join('')}</div>` : ''}
-    <div class="sec-title">Tus clientes <span class="r muted">${rest.length}</span></div>
-    <div class="list">${rest.map(row).join('') || empty('Aún no hay clientes', DEMO ? '' : 'Pásales el enlace de la app para que se registren. Aparecerán aquí para que los actives.')}</div>
-    ${DEMO ? '' : `<div class="card cream" style="margin-top:14px"><b>Invitar clientes</b><p class="small muted" style="margin:4px 0 10px">Comparte este enlace. Se registran y te aparecen aquí como pendientes.</p><div class="row"><input class="in grow" readonly value="${esc(location.origin + location.pathname)}"><button class="btn sm" data-act="copyLink">${icon('copy')}</button></div>
-      <button class="btn gold block" style="margin-top:10px" data-act="copyInvite">${icon('copy')} Copiar mensaje para nuevo cliente</button>
-      <p class="tiny muted" style="margin:8px 0 0">El mensaje lleva el enlace y cómo poner la app en la pantalla de inicio en iPhone y Android. Lo puedes retocar en tu Perfil.</p></div>`}
   `, {sub: 'Panel del coach', tabs: coachTabs('clients')});
 };
 VIEWS.clients.mount = () => {
