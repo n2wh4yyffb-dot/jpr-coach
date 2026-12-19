@@ -569,6 +569,14 @@ const inviteMsg = () => { const v = (S.settings || {}).invite_message; return v 
 const INTAKE_DONE_DEFAULT = 'Hola {nombre}, gracias por rellenar el formulario. Ya lo tengo todo y estoy preparando tu plan. Aun así, si me hiciera falta cualquier otra cosa te lo pido antes de terminarlo. En cuanto lo tenga listo te llegará un aviso por aquí y empezamos.';
 const intakeDoneMsg = () => { const v = (S.settings || {}).intake_done_message; return v && v.trim() ? v : INTAKE_DONE_DEFAULT; };
 const intakeDoneText = name => intakeDoneMsg().replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
+/* Mensaje universal al actualizar un plan o subir un archivo: el mismo texto
+   para entreno, alimentación y archivo, enviado AUTOMÁTICAMENTE al chat del
+   cliente (ver planNotice). Editable en el Perfil del coach
+   (app_settings.plan_notice_message, vacío = este texto, {nombre} = primer
+   nombre del cliente). */
+const PLAN_NOTICE_DEFAULT = 'Hola {nombre}, te he actualizado tu plan. Échale un ojo en la app y cualquier duda me dices por aquí.';
+const planNoticeMsg = () => { const v = (S.settings || {}).plan_notice_message; return v && v.trim() ? v : PLAN_NOTICE_DEFAULT; };
+const planNoticeText = name => planNoticeMsg().replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
 /* Recordatorio automático de check-in pendiente (lo manda steps-reminder): aviso al móvil
    el día que toca; si al día siguiente no lo ha enviado, mensaje en su chat + aviso; y a los
    3 días, otro mensaje + aviso. Textos editables en Perfil del coach
@@ -582,6 +590,12 @@ const ckReminder2Msg = () => { const v = (S.settings || {}).checkin_reminder_mes
 const autoCkMsgIds = () => { const ids = new Set();
   try { const log = JSON.parse((S.settings || {}).checkin_reminder_log || '{}') || {};
     Object.values(log).forEach(wins => Object.values(wins || {}).forEach(tr => { if (tr?.d1) ids.add(tr.d1); if (tr?.d3) ids.add(tr.d3); })); } catch(e){}
+  return ids; };
+/* Avisos automáticos de plan/archivo (ver planNotice): sus ids se apuntan en
+   plan_notice_log para que no cuenten como respuesta del coach en la cola de
+   revisiones, el semáforo ni la revisión de onboarding. */
+const autoMsgIds = () => { const ids = autoCkMsgIds();
+  try { (JSON.parse((S.settings || {}).plan_notice_log || '[]') || []).forEach(id => ids.add(id)); } catch(e){}
   return ids; };
 async function doCopyInvite(){
   // En el Perfil copia lo que se ve en el cuadro (aunque aún no lo haya guardado);
@@ -615,21 +629,23 @@ function modal(html, onMount, opts = {}){
   const m = document.createElement('div'); m.className = 'modal' + (opts.cls ? ' ' + opts.cls : '');
   m.innerHTML = `<div class="sheet">${html}</div>`;
   document.body.appendChild(m);
-  const close = () => { document.removeEventListener('keydown', onKey); m.remove(); };
+  let closed = false;
+  const close = () => { if (closed) return; closed = true; document.removeEventListener('keydown', onKey); m.remove(); opts.onClose && opts.onClose(); };
   const onKey = e => { if (e.key === 'Escape') close(); };
   if (opts.esc) document.addEventListener('keydown', onKey);
   m.addEventListener('click', e => { if (e.target === m) close(); });
   onMount && onMount(m, close);
   return close;
 }
-function confirmBox(title, text, okLabel = 'Sí, continuar', danger = false){
+function confirmBox(title, text, okLabel = 'Sí, continuar', danger = false, cancelLabel = 'Cancelar'){
   return new Promise(res => {
+    let done = false; const fin = v => { if (!done){ done = true; res(v); } };
     modal(`<h2>${esc(title)}</h2><p class="muted">${esc(text)}</p>
-      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">${esc(cancelLabel)}</button>
       <button class="btn ${danger ? 'danger' : ''}" data-x="ok">${esc(okLabel)}</button></div>`, (m, close) => {
-      m.querySelector('[data-x=no]').onclick = () => { close(); res(false); };
-      m.querySelector('[data-x=ok]').onclick = () => { close(); res(true); };
-    });
+      m.querySelector('[data-x=no]').onclick = () => { fin(false); close(); };
+      m.querySelector('[data-x=ok]').onclick = () => { fin(true); close(); };
+    }, {esc: true, onClose: () => fin(false)});
   });
 }
 
@@ -783,10 +799,10 @@ function SupabaseAPI(){
     async saveSetting(key, value){ return ok(await sb.from('app_settings').upsert({key, value, updated_at: new Date().toISOString()})); },
     async updateProfile(id, patch, asCoach){ return ok(await sb.from('profiles').update(pick(patch, asCoach ? PROFILE_FIELDS_COACH : PROFILE_FIELDS_CLIENT)).eq('id', id).select().single()); },
     plans: cid => list('workout_plans', cid),
-    savePlan: async row => { const r = await setActive('workout_plans', row); if (row.active) notifyClient(row.client_id, 'plan', 'Tu plan de entreno está actualizado', 'Ábrelo para ver lo que toca.', 'train'); return r; },
+    savePlan: async row => { const r = await setActive('workout_plans', row); if (row.active) planNotice(row.client_id, 'plan', 'Tu plan de entreno está actualizado', 'Ábrelo para ver lo que toca.', 'train'); return r; },
     deletePlan: id => del('workout_plans', id),
     nutrition: cid => list('nutrition_plans', cid),
-    saveNutrition: async row => { const r = await setActive('nutrition_plans', row); if (row.active) notifyClient(row.client_id, 'nut', 'Tu plan de alimentación está actualizado', 'Ábrelo para ver tus comidas.', 'food'); return r; },
+    saveNutrition: async row => { const r = await setActive('nutrition_plans', row); if (row.active) planNotice(row.client_id, 'nut', 'Tu plan de alimentación está actualizado', 'Ábrelo para ver tus comidas.', 'food'); return r; },
     deleteNutrition: id => del('nutrition_plans', id),
     logs: cid => sb.from('workout_logs').select('*').eq('client_id', cid).order('date', {ascending:false}).order('created_at', {ascending:false}).limit(300).then(ok),
     saveLog: row => upsert('workout_logs', row),
@@ -801,7 +817,7 @@ function SupabaseAPI(){
       if (before) q = q.lt('created_at', before);
       const rows = await q.order('created_at', {ascending:false}).limit(500).then(ok); return rows.reverse(); },
     sendMessage: async row => { const r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single());
-      if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at){
+      if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at && !row._noPush){
         const ck = /he revisado tu check-in/i.test(row.body || ''), fm = parseFileMark(row.body), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : fm ? (fm.text || `📎 ${fm.name}`) : String(row.body || '');
         notifyClient(row.client_id, 'msg-' + row.id, ck ? `${firstName(CFG.COACH_NAME) || 'Tu coach'} ha revisado tu check-in` : `Mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`, txt.length > 150 ? txt.slice(0, 147) + '…' : txt, 'chat', true); }
       return r; },
@@ -999,10 +1015,10 @@ function DemoAPI(){
     async saveSetting(key, value){ db.settings = {...(db.settings || {}), [key]: value}; save(); return wait(null); },
     async updateProfile(id, patch, asCoach){ const p = db.profiles.find(x => x.id === id); Object.assign(p, pick(patch, asCoach ? PROFILE_FIELDS_COACH : PROFILE_FIELDS_CLIENT)); save(); return wait(p); },
     plans: cid => wait(byClient('workout_plans', cid).sort((a,b) => b.created_at.localeCompare(a.created_at))),
-    savePlan: row => upsert('workout_plans', row),
+    savePlan: async row => { const r = await upsert('workout_plans', row); if (row.active) planNotice(row.client_id, 'plan', 'Tu plan de entreno está actualizado', 'Ábrelo para ver lo que toca.', 'train'); return r; },
     deletePlan: id => del('workout_plans', id),
     nutrition: cid => wait(byClient('nutrition_plans', cid).sort((a,b) => b.created_at.localeCompare(a.created_at))),
-    saveNutrition: row => upsert('nutrition_plans', row),
+    saveNutrition: async row => { const r = await upsert('nutrition_plans', row); if (row.active) planNotice(row.client_id, 'nut', 'Tu plan de alimentación está actualizado', 'Ábrelo para ver tus comidas.', 'food'); return r; },
     deleteNutrition: id => del('nutrition_plans', id),
     logs: cid => wait(byClient('workout_logs', cid).sort((a,b) => (b.date + b.created_at).localeCompare(a.date + a.created_at))),
     saveLog: row => upsert('workout_logs', row),
@@ -1239,6 +1255,35 @@ function notifyClient(cid, kind, title, body, view, always = false, delay = 0){
   const k = 'jpr-ntf-' + cid + '-' + kind;
   if (!always){ try { const last = +localStorage.getItem(k) || 0; if (Date.now() - last < 15 * 60e3) return; localStorage.setItem(k, String(Date.now())); } catch(e){} }
   setTimeout(() => api.notify({client_id: cid, title, body, view, tag: always ? undefined : kind}).catch(e => console.warn('aviso', e)), delay);
+}
+/* Plan guardado/activado o archivo subido: aviso al móvil + mensaje AUTOMÁTICO
+   en el chat del cliente con el texto universal (planNoticeMsg, editable en
+   Perfil), con freno de 15 min por tipo y cliente para que guardar varias
+   veces seguidas no llene el chat. El mensaje va sin push propio (ya va el
+   del plan) y su id se apunta antes de enviarlo en plan_notice_log para que
+   no cuente como respuesta del coach (cola de revisiones y semáforo). Si algo
+   falla, el guardado del plan no se entera: esto va en segundo plano. */
+async function planNotice(cid, kind, title, body, view){
+  try {
+    if (!cid || S.me?.role !== 'coach') return;
+    const k = 'jpr-ntf-' + cid + '-' + kind;
+    try { const last = +localStorage.getItem(k) || 0; if (Date.now() - last < 15 * 60e3) return; localStorage.setItem(k, String(Date.now())); } catch(e){}
+    if (api.notify) api.notify({client_id: cid, title, body, view, tag: kind}).catch(e => console.warn('aviso', e));
+    const id = uid();
+    let st = {};
+    try {
+      st = await api.settings().catch(() => ({}));
+      let log = []; try { log = JSON.parse(st.plan_notice_log || '[]') || []; } catch(e){}
+      log = [...log.filter(x => x !== id), id].slice(-800);
+      await api.saveSetting('plan_notice_log', JSON.stringify(log));
+      S.settings = {...(S.settings || {}), plan_notice_log: JSON.stringify(log)};
+    } catch(e){ console.warn('aviso plan: no se ha podido apuntar el mensaje', e); }
+    let name = '';
+    try { name = (await api.profile(cid))?.full_name || ''; } catch(e){}
+    const tpl = st.plan_notice_message && st.plan_notice_message.trim() ? st.plan_notice_message : planNoticeMsg();
+    const txt = tpl.replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
+    await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body: txt, _noPush: true});
+  } catch(e){ console.warn('aviso plan', e); }
 }
 /* Abrir la pantalla del aviso al tocarlo */
 const goFromPush = v => { if (S.me && S.me.role !== 'coach' && ['today', 'train', 'food', 'progress', 'chat', 'profile'].includes(v) && !S.intakeReq) go(v); };
@@ -2032,7 +2077,7 @@ VIEWS.clients = async () => {
   act.mets.forEach(m => { if (m.weight_kg != null && (!lastW[m.client_id] || m.date > lastW[m.client_id].date)) lastW[m.client_id] = m; });
   // Semáforo: último check-in, mensaje sin responder, hábitos y última actividad por cliente
   const lastCk = {}; act.mets.forEach(m => { if (isCheckin(m) && (!lastCk[m.client_id] || m.date > lastCk[m.client_id])) lastCk[m.client_id] = m.date; });
-  const lastMsg = {}, lastClientMsg = {}, autoIds = autoCkMsgIds();
+  const lastMsg = {}, lastClientMsg = {}, autoIds = autoMsgIds();
   risk.msgs.forEach(m => { if (!lastMsg[m.client_id] && !(m.id && autoIds.has(m.id))) lastMsg[m.client_id] = m;
     if (m.sender_id === m.client_id && !lastClientMsg[m.client_id]) lastClientMsg[m.client_id] = m; });
   const hab7 = {}, habEver = {}, lastPick = {};
@@ -2517,6 +2562,13 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn block" type="submit">${icon('check')} Guardar</button>
     <p class="tiny muted" style="margin:-4px 0 0">Si lo dejas vacío y guardas, vuelve el mensaje original.</p>
   </form>
+  <div class="sec-title">Mensaje al actualizar el plan</div>
+  <form class="card stack" id="fPlanNotice">
+    <p class="small muted" style="margin:0">Un único mensaje para todo: al guardar o activar un plan de entreno o de alimentación, o al subirle un archivo, este texto se le envía solo a su chat, además del aviso al móvil. Escribe {nombre} y saldrá el nombre de cada cliente.</p>
+    <label class="f">Mensaje<textarea class="in" name="text" rows="4" maxlength="2000">${esc(planNoticeMsg())}</textarea></label>
+    <button class="btn block" type="submit">${icon('check')} Guardar</button>
+    <p class="tiny muted" style="margin:-4px 0 0">Si lo dejas vacío y guardas, vuelve el mensaje original.</p>
+  </form>
   <div class="stack" style="margin-top:14px">
     <button class="btn light block" data-act="privacy">Ver política de privacidad (borrador)</button>
     ${DEMO ? '<button class="btn light block" data-act="resetDemo">Reiniciar datos de la demo</button>' : ''}
@@ -2586,6 +2638,16 @@ VIEWS.coachProfile.mount = () => {
       await api.saveSetting('intake_done_message', fd.text.value.trim());
       await refreshSettings(); fd.text.value = intakeDoneMsg();
       toast('Mensaje formulario completado guardado');
+    } catch(err){ toast(err.message); }
+    b.disabled = false;
+  };
+  const fpn = $('#fPlanNotice');
+  if (fpn) fpn.onsubmit = async e => {
+    e.preventDefault(); const b = fpn.querySelector('[type=submit]'); b.disabled = true;
+    try {
+      await api.saveSetting('plan_notice_message', fpn.text.value.trim());
+      await refreshSettings(); fpn.text.value = planNoticeMsg();
+      toast('Mensaje al actualizar el plan guardado');
     } catch(err){ toast(err.message); }
     b.disabled = false;
   };
@@ -3145,9 +3207,10 @@ async function planFromPdf(data, fileName){
   return imp;
 }
 async function offerImport(imp, cid, src){
-  if (!imp.nEx){ toast('No he encontrado ejercicios con series en este PDF. Puedes crear el plan a mano.', 5000); return; }
+  if (!imp.nEx){ toast('No he encontrado ejercicios con series en este PDF. Puedes crear el plan a mano.', 5000); return false; }
   const ok = await confirmBox('He leído el plan del PDF', `Tiene ${imp.nDays} ${imp.nDays === 1 ? 'día' : 'días'} y ${imp.nEx} ejercicios. ¿Quieres revisarlo y crear con él el plan de entreno de la app?`, 'Revisar plan');
   if (ok) go('planEdit', {clientId: cid, imported: imp, src});
+  return ok;
 }
 
 /* ---------- Importar dieta desde PDF (formato JPR: "◆ COMIDA (ELIGE UNA OPCIÓN)" + tabla Opción | Detalle) ---------- */
@@ -3345,9 +3408,10 @@ async function dietFromPdf(data, fileName){
     guidelines: d.guide.join('\n'), nMeals: d.meals.length, nOpt: d.nOpt};
 }
 async function offerDietImport(d, cid, src){
-  if (!d.nOpt){ toast('No he encontrado comidas con opciones en este PDF. Puedes crear el plan a mano.', 5000); return; }
+  if (!d.nOpt){ toast('No he encontrado comidas con opciones en este PDF. Puedes crear el plan a mano.', 5000); return false; }
   const ok = await confirmBox('He leído la dieta del PDF', `Tiene ${d.nMeals} ${d.nMeals === 1 ? 'comida' : 'comidas'} y ${d.nOpt} opciones. ¿Quieres revisarla y crear con ella el plan de alimentación de la app?`, 'Revisar dieta');
   if (ok) go('nutEdit', {clientId: cid, imported: d, src});
+  return ok;
 }
 /* Plantillas de alimentación del coach (dietas ya montadas para reutilizar) */
 const nutTplAll = () => { try { return JSON.parse((S.settings || {}).nut_templates || '[]') || []; } catch(e){ return []; } };
@@ -4605,7 +4669,8 @@ function onboardingState(c, d = {}){
     Object.keys(r.picks || {}).some(k => k !== '_habits')).map(r => r.day));
   const ck1 = mets.find(m => isCheckin(m) && dayDiff(start, m.date) >= 3);
   const photo = (d.photos || []).some(p => p.date >= start);
-  const coachMsg = (d.msgs || []).some(m => m.sender_id !== c.id && since(m.created_at) &&
+  const autoIds = autoMsgIds();
+  const coachMsg = (d.msgs || []).some(m => m.sender_id !== c.id && !(m.id && autoIds.has(m.id)) && since(m.created_at) &&
     dayDiff(start, m.created_at.slice(0, 10)) >= 11);
   const ck2 = mets.find(m => isCheckin(m) && dayDiff(start, m.date) >= 11);
   const intakeDone = d.intake?.status === 'submitted' || intakeModeAll()[c.id] === 'skip';
@@ -5791,7 +5856,9 @@ function mountChat(cid){
     f.querySelector('[data-rec=ok]').onclick = () => finish(true);
     rec.start(1000);
   };
-  if (S.p.prefill){ ta.value = S.p.prefill; S.p.prefill = null; grow(); ta.focus(); }
+  if (S.p.prefill){ const txt = S.p.prefill, append = S.p.prefillAppend; S.p.prefill = null; S.p.prefillAppend = null;
+    ta.value = append && ta.value.trim() ? ta.value.replace(/\s+$/, '') + '\n\n' + txt : txt;
+    grow(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); ta.scrollTop = ta.scrollHeight; }
   f.onsubmit = async e => {
     e.preventDefault();
     const body = ta.value.trim();
@@ -6156,10 +6223,11 @@ document.addEventListener('change', async e => {
     if (f.size > 15 * 1024 * 1024) return toast('El PDF pesa más de 15 MB');
     toast('Subiendo PDF', 15000);
     const cid = S.p.id, kind = t.dataset.docup;
+    const fromPdf = kind === 'entreno' || kind === 'alimentacion';
     try { const nm = f.name.replace(/\.pdf$/i, ''); await api.uploadDoc({id: uid(), client_id: cid, name: nm, kind}, f); toast('PDF subido. Tu cliente ya lo puede ver.'); render();
-      notifyClient(cid, 'doc-' + nm, kind === 'tapering' ? 'Tienes tu plan de TAPERING' : 'Tienes un archivo nuevo', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te ha subido "${nm}".`, kind === 'alimentacion' ? 'food' : 'train', true); }
+      planNotice(cid, 'doc', kind === 'tapering' ? 'Tienes tu plan de TAPERING' : 'Tienes un archivo nuevo', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te ha subido "${nm}".`, kind === 'alimentacion' ? 'food' : 'train'); }
     catch(err){ return toast(isNetErr(err) ? 'Sin conexión. Inténtalo de nuevo.' : err.message); }
-    if (kind === 'entreno' || kind === 'alimentacion'){
+    if (fromPdf){
       toast('Leyendo el PDF para crear el plan', 15000);
       try {
         const data = new Uint8Array(await f.arrayBuffer());
