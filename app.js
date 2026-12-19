@@ -7359,7 +7359,7 @@ const IF_DEFAULT = [
   {t: 'Tú y tu objetivo', f: [
     {k: 'birth_date', t: 'date', l: 'Fecha de nacimiento', req: 1},
     {k: 'sex', t: 'radio', l: 'Sexo', o: ['Mujer', 'Hombre'], req: 1},
-    {k: 'phone', t: 'text', l: 'Teléfono / WhatsApp'},
+    {k: 'phone', t: 'text', l: 'Teléfono'},
     {k: 'city', t: 'text', l: 'Ciudad / País'},
     {k: 'job', t: 'text', l: 'Profesión'},
     {k: 'instagram', t: 'text', l: 'Usuario de Instagram', ph: '@tuusuario'},
@@ -7475,19 +7475,27 @@ const IF_DEFAULT = [
     {k: 'prev', t: 'radio', l: '¿Has trabajado antes con un nutricionista o coach?', o: ['Sí, presencial', 'Sí, online', 'No']},
     {k: 'worked', t: 'area', l: '¿Qué te funcionó, qué no y por qué crees que no funcionó?'},
     {k: 'rev_day', t: 'radio', l: 'Día preferido para la revisión semanal', o: ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']},
-    {k: 'contact', t: 'radio', l: '¿Cómo prefieres que hablemos?', o: ['WhatsApp', 'Correo', 'Llamada / Videollamada']},
     {k: 'more', t: 'area', l: '¿Algo más que deba saber?'},
     {k: 'c_true', t: 'consent', l: 'Confirmo que los datos son ciertos y te avisaré de cualquier cambio en mi salud.', req: 1},
     {k: 'c_data', t: 'consent', l: 'Autorizo a JPR Coach a usar mis datos personales y de salud solo para preparar y seguir mi plan. Puedo retirar este permiso cuando quiera.', req: 1},
     {k: 'c_social', t: 'consent', l: '(Opcional) Autorizo usar mis fotos de antes y después en redes sociales, sin mostrar mi cara.'},
   ]},
 ];
+/* Norma de la casa, fija fuera del formulario editable: se ve también con
+   formulario personalizado y hay que aceptarla para poder enviarlo. Solo en
+   el formulario sin enviar (clientes nuevos o a quien se le pida otra vez);
+   a los clientes actuales no se les manda ningún aviso. */
+const IF_APP_RULE = {k: 'c_app', t: 'consent', req: 1,
+  l: 'Entendido: las revisiones se hacen por la app, con mi check-in y mi progreso, y hablo con Julián por el chat de la app. Por WhatsApp no se hacen revisiones.'};
+const ifAppRuleHTML = a => `<div class="iq" data-q="c_app"><p class="small iq-info" style="margin-bottom:10px"><b>Cómo trabajamos:</b> todo va por esta app. Las revisiones se hacen aquí, con tu check-in y tu progreso, y conmigo hablas por el chat de la app. Por WhatsApp no hago revisiones: si me las mandas por ahí, se me quedan fuera y no te puedo seguir bien.</p>
+  <label class="check"><input type="checkbox" data-iq="c_app" ${a.c_app ? 'checked' : ''}><span>${esc(IF_APP_RULE.l)}<i class="req">*</i></span></label></div>`;
 /* El formulario que ven los clientes: el que guarde el coach en Ajustes (app_settings.intake_form) o, si no hay, el de por defecto */
 function IFS(){
   const raw = (S.settings || {}).intake_form || '';
   if (raw !== IFS._raw){ IFS._raw = raw; IFS._v = null;
     try { const x = raw ? JSON.parse(raw) : null; if (Array.isArray(x) && x.length && x.every(st => st && Array.isArray(st.f))) IFS._v = x; } catch(e){} }
-  return IFS._v || IF_DEFAULT;
+  // La pregunta de contacto (WhatsApp/correo/llamada) ya no se pregunta: todo va por la app
+  return (IFS._v || IF_DEFAULT).map(st => ({...st, f: st.f.filter(f => f.k !== 'contact')}));
 }
 // "Mostrar solo si": la respuesta a otra pregunta es una de estas (o cualquier cosa menos "Ninguna")
 const ifCond = (c, a) => { if (!c || !c.k) return true; const v = a[c.k];
@@ -7592,10 +7600,10 @@ VIEWS.intake = async () => {
     ${navBtns}`, {backBtn: true, sub: d._cname || 'Cliente'});
   return shell(d._sub ? 'Mis datos de inicio' : 'Formulario de inicio', `
     ${d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Aquí tienes lo que contestaste al empezar. Si algo está mal o ha cambiado, corrígelo y pulsa <b>Guardar cambios</b> (puedes hacerlo desde cualquier paso). A ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} le llega un aviso con lo que has cambiado.</div>` : ''}
-    ${!d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Para hacerte un plan que puedas seguir de verdad, primero necesito conocerte: cómo comes ahora, tus horarios, tu salud y lo que te gusta. Contesta con sinceridad, aquí no hay respuestas buenas ni malas. Son unos 10 minutos y se guarda solo: si lo dejas a medias, sigues luego donde lo dejaste.</div>` : ''}
+    ${!d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Para hacerte un plan que puedas seguir de verdad, primero necesito conocerte: cómo comes ahora, tus horarios, tu salud y lo que te gusta. Contesta con sinceridad, aquí no hay respuestas buenas ni malas. Son unos 10 minutos y se guarda solo: si lo dejas a medias, sigues luego donde lo dejaste.<br><br><b>Y una cosa importante desde el principio:</b> las revisiones se hacen por la app, con tu check-in y tu progreso, y conmigo hablas por el chat de la app. Por WhatsApp no hago revisiones.</div>` : ''}
     <div class="iq-prog"><div style="width:${Math.round((d.step + 1) / n * 100)}%"></div></div>
     <div class="ck-step"><span>${d.step + 1}</span>${esc(st.t)}<small class="muted" style="margin-left:auto;font-weight:600;font-size:13px">Paso ${d.step + 1} de ${n}</small></div>
-    <div class="card stack">${st.f.map(f => ifFieldHTML(f, d.a)).join('')}</div>
+    <div class="card stack">${st.f.map(f => ifFieldHTML(f, d.a)).join('')}${last && !d._sub ? ifAppRuleHTML(d.a) : ''}</div>
     ${navBtns}
     <p class="tiny muted center" style="margin-top:10px">Los campos con <i class="req">*</i> son obligatorios.${d._sub ? '' : ` Cuando lo envíes, ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} empieza a preparar tu plan.`}</p>
     ${free ? '' : '<button class="btn ghost block" data-act="logout" style="margin-top:4px">Cerrar sesión</button>'}
@@ -7647,6 +7655,7 @@ const intakeActs = {
   async iqSend(el){
     const d = S.draft, a = d.a, id = S.me.id;
     for (let s = 0; s < IFS().length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
+    if (!a.c_app){ if (d.step !== IFS().length - 1){ d.step = IFS().length - 1; S.nav = true; await render(); } return ifGoMissing(IF_APP_RULE); }
     el.disabled = true; el.textContent = 'Enviando...'; clearTimeout(ifTimer);
     const wasReq = S.intakeReq; a._metric_id = a._metric_id || uid(); a._metric_date = a._metric_date || today();
     try {
@@ -7841,7 +7850,7 @@ VIEWS.intakeView = async () => {
     </div>
     ${IFS().map(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
       return rows.length ? `<div class="sec-title">${esc(st.t)}</div><div class="card iq-ans">${rows.map(x => `<div><small>${esc(x.l)}</small><div>${esc(ifVal(x, a[x.k])).replace(/\n/g, '<br>')}</div></div>`).join('')}</div>` : ''; }).join('')}
-    ${(() => { const now = new Set(IFS().flatMap(st => st.f.map(x => x.k))), old = IF_DEFAULT.flatMap(st => st.f);
+    ${(() => { const now = new Set(IFS().flatMap(st => st.f.map(x => x.k))), old = [...IF_DEFAULT.flatMap(st => st.f), IF_APP_RULE];
       const rest = Object.keys(a).filter(k => !k.startsWith('_') && !now.has(k) && (Array.isArray(a[k]) ? a[k].length : a[k] != null && typeof a[k] !== 'object' && String(a[k]).trim() !== ''));
       return rest.length ? `<div class="sec-title">Otras respuestas</div><div class="card iq-ans">${rest.map(k => { const x = old.find(y => y.k === k) || {k, l: k, t: Array.isArray(a[k]) ? 'checks' : 'text'};
         return `<div><small>${esc(x.l)}</small><div>${esc(ifVal(x, a[k])).replace(/\n/g, '<br>')}</div></div>`; }).join('')}</div>` : ''; })()}
@@ -7887,7 +7896,7 @@ function intakeMarkdown(c, f){
   L.push(`- Avisos de salud: ${fl.length ? fl.map(x => x.t).join('; ') : 'ninguno'}`, '');
   IFS().forEach(st => { const rows = st.f.filter(x => x.k && ifVisible(x, a, tr) && !ifEmpty(x, a[x.k]));
     if (rows.length){ L.push(`## ${st.t}`, ''); rows.forEach(x => line(x, a[x.k])); L.push(''); } });
-  const now = new Set(IFS().flatMap(st => st.f.map(x => x.k))), old = IF_DEFAULT.flatMap(st => st.f);
+  const now = new Set(IFS().flatMap(st => st.f.map(x => x.k))), old = [...IF_DEFAULT.flatMap(st => st.f), IF_APP_RULE];
   const rest = Object.keys(a).filter(k => !k.startsWith('_') && !now.has(k) && (Array.isArray(a[k]) ? a[k].length : a[k] != null && typeof a[k] !== 'object' && String(a[k]).trim() !== ''));
   if (rest.length){ L.push('## Otras respuestas', ''); rest.forEach(k => line(old.find(y => y.k === k) || {k, l: k, t: Array.isArray(a[k]) ? 'checks' : 'text'}, a[k])); L.push(''); }
   L.push(`_Exportado desde JPR Coach el ${fmtDate(today(), {day: 'numeric', month: 'long', year: 'numeric'})}._`);
