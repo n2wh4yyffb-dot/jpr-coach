@@ -558,6 +558,13 @@ A partir de ahí entra siempre desde el icono de JPR Coach. Crea tu cuenta con t
 
 Cualquier duda me dices 🙌`;
 const inviteMsg = () => { const v = (S.settings || {}).invite_message; return v && v.trim() ? v : INVITE_DEFAULT; };
+/* Mensaje de formulario de inicio completado: botón en el chat (solo coach, junto
+   a enviar) que lo deja como borrador editable, sin enviarlo. Editable en el
+   Perfil del coach; se guarda en app_settings.intake_done_message y {nombre}
+   se sustituye por el primer nombre del cliente. Vacío = este texto. */
+const INTAKE_DONE_DEFAULT = 'Hola {nombre}, gracias por rellenar el formulario. Ya lo tengo todo y estoy preparando tu plan. Aun así, si me hiciera falta cualquier otra cosa te lo pido antes de terminarlo. En cuanto lo tenga listo te llegará un aviso por aquí y empezamos.';
+const intakeDoneMsg = () => { const v = (S.settings || {}).intake_done_message; return v && v.trim() ? v : INTAKE_DONE_DEFAULT; };
+const intakeDoneText = name => intakeDoneMsg().replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
 async function doCopyInvite(){
   // En el Perfil copia lo que se ve en el cuadro (aunque aún no lo haya guardado);
   // en la lista de clientes, el texto guardado o el de por defecto.
@@ -632,6 +639,7 @@ const I = {
   chat:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
   camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   file:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>',
+  form:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4a3 3 0 0 1 6 0"/><path d="m9 14 2 2 4-4"/>',
   send:'<path d="M4 12 20 4l-6 16-3-7z"/>',
   mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   upload:'<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>',
@@ -2481,6 +2489,13 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn block" type="submit">${icon('check')} Guardar</button>
     <p class="tiny muted" style="margin:-4px 0 0">Si lo dejas vacío y guardas, vuelve el mensaje original.</p>
   </form>
+  <div class="sec-title">Mensaje formulario completado</div>
+  <form class="card stack" id="fIntakeDone">
+    <p class="small muted" style="margin:0">En el chat con un cliente tienes un botón junto a la flechita de enviar que pone este mensaje en el cuadro de escribir, como borrador para retocarlo antes de enviarlo. Escribe {nombre} y saldrá el nombre de cada cliente.</p>
+    <label class="f">Mensaje<textarea class="in" name="text" rows="6" maxlength="2000">${esc(intakeDoneMsg())}</textarea></label>
+    <button class="btn block" type="submit">${icon('check')} Guardar</button>
+    <p class="tiny muted" style="margin:-4px 0 0">Si lo dejas vacío y guardas, vuelve el mensaje original.</p>
+  </form>
   <div class="stack" style="margin-top:14px">
     <button class="btn light block" data-act="privacy">Ver política de privacidad (borrador)</button>
     ${DEMO ? '<button class="btn light block" data-act="resetDemo">Reiniciar datos de la demo</button>' : ''}
@@ -2535,6 +2550,16 @@ VIEWS.coachProfile.mount = () => {
       await api.saveSetting('invite_message', fi.text.value.trim());
       await refreshSettings(); fi.text.value = inviteMsg();
       toast('Mensaje para nuevos clientes guardado');
+    } catch(err){ toast(err.message); }
+    b.disabled = false;
+  };
+  const fd = $('#fIntakeDone');
+  if (fd) fd.onsubmit = async e => {
+    e.preventDefault(); const b = fd.querySelector('[type=submit]'); b.disabled = true;
+    try {
+      await api.saveSetting('intake_done_message', fd.text.value.trim());
+      await refreshSettings(); fd.text.value = intakeDoneMsg();
+      toast('Mensaje formulario completado guardado');
     } catch(err){ toast(err.message); }
     b.disabled = false;
   };
@@ -5606,10 +5631,12 @@ function chatHTML(msgs, cid){
   const {inner, last} = chatInner(msgs);
   const who = S.me.role === 'coach' ? 'tu cliente' : (firstName(CFG.COACH_NAME) || 'tu coach');
   const older = cid && msgs.length >= 500 && msgs[0]?.created_at ? `<div class="center" style="margin:4px 0 10px"><button class="btn sm light" data-act="chatOlder" data-id="${esc(cid)}" data-before="${esc(msgs[0].created_at)}">Ver mensajes anteriores</button></div>` : '';
+  const intakeBtn = S.me.role === 'coach' && cid && cid !== S.me.id
+    ? `<button type="button" class="btn light att" id="chatIntakeDone" data-name="${esc(S.cache.client && S.cache.client.id === cid ? (S.cache.client.full_name || '') : '')}" aria-label="Poner el mensaje de formulario completado" title="Mensaje de formulario completado (se pone como borrador, no se envía)">${icon('form')}</button>` : '';
   const volcar = S.me.role === 'coach' && cid && cid !== S.me.id ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn light sm" data-act="dumpProgress" data-id="${esc(cid)}">${icon('chart')} Volcar datos en progreso</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
     <form class="composer" id="fChat"><div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar una foto o un archivo" title="Adjuntar foto o archivo (también puedes arrastrarlo al chat o pegarlo)">${icon('camera')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
-    <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
+    <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${intakeBtn}
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
 function appendMsg(m){
@@ -5696,6 +5723,17 @@ function mountChat(cid){
     }
   };
   ta.addEventListener('input', grow);
+  // Mensaje de formulario completado (solo coach): lo deja como borrador editable
+  const intakeBtnEl = f.querySelector('#chatIntakeDone');
+  if (intakeBtnEl) intakeBtnEl.onclick = async () => {
+    let name = intakeBtnEl.dataset.name || (S.cache.client && S.cache.client.id === cid ? S.cache.client.full_name : '');
+    if (!name){ try { name = (await api.profile(cid))?.full_name || ''; } catch(e){} }
+    const txt = intakeDoneText(name);
+    const cur = ta.value;
+    ta.value = cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + txt : txt;
+    grow(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.scrollTop = ta.scrollHeight;
+  };
   // Audios: se graban con el micrófono del móvil (máx. 5 min) y se mandan como un mensaje
   const mic = f.querySelector('#chatMic');
   if (mic) mic.onclick = async () => {
