@@ -7366,7 +7366,7 @@ const IF_DEFAULT = [
     {t: 'info', l: 'Si tienes alguna enfermedad o tomas medicación, el plan se adapta a ello, pero no sustituye a tu médico. Cualquier cambio en tu tratamiento lo hablas con él.'},
   ]},
   {t: 'Medidas y fotos', f: [
-    {t: 'info', l: 'Pésate en ayunas, después de ir al baño. Mide la cintura a la altura del ombligo.'},
+    {t: 'info', l: 'Estas son tus primeras medidas de inicio. Pésate en ayunas, después de ir al baño. Mide la cintura a la altura del ombligo. Las fotos iniciales van aquí mismo, junto con estas medidas y el mismo día, para que todo cuadre desde el principio.'},
     {k: 'height_cm', t: 'num', l: 'Altura (cm)', req: 1},
     {k: 'weight', t: 'num', l: 'Peso actual (kg)', req: 1},
     {k: 'weight_goal', t: 'num', l: 'Peso objetivo (kg)'},
@@ -7377,7 +7377,7 @@ const IF_DEFAULT = [
     {k: 'visceral', t: 'num', l: 'Grasa visceral (si lo sabes)'},
     {k: 'w_trend', t: 'radio', l: 'Tu peso en el último año', o: ['Estable', 'He subido', 'He bajado', 'Sube y baja mucho']},
     {k: 'tools', t: 'checks', l: 'Tengo en casa', o: ['Báscula', 'Báscula de bioimpedancia', 'Cinta métrica', 'Báscula de cocina']},
-    {k: 'photos', t: 'photos', l: 'Fotos de partida: frente, perfil y espalda, con buena luz y ropa ajustada. Solo las vemos tú y yo.'},
+    {k: 'photos', t: 'photos', l: 'Fotos iniciales de partida: de frente, de perfil y de espalda. En la de perfil, levanta los brazos hacia adelante, extendidos al frente, no hacia arriba, para que no te tapen la barriga. Que se te vea la barriga entera, desde la pelvis hasta el abdomen, con buena luz y ropa ajustada que no la tape. Súbelas aquí, con tus primeras medidas de inicio. Solo las vemos tú y yo.'},
   ]},
   {t: 'Tu día a día y tu entreno', f: [
     {k: 'work_h', t: 'text', l: 'Horario de trabajo', ph: 'De 8 a 15, a turnos...'},
@@ -7522,7 +7522,7 @@ function ifFieldHTML(f, a){
     case 'yn': return `<div class="iq yn" data-q="${f.k}"><div class="small">${esc(f.l)}${req}</div><div class="iq-chips">${['Sí', 'No'].map(o => chip(o, v === o, 'iqPick')).join('')}</div></div>`;
     case 'consent': return `<label class="check iq" data-q="${f.k}"><input type="checkbox" data-iq="${f.k}" ${v ? 'checked' : ''}><span>${esc(f.l)}${req}</span></label>`;
     case 'photos': return `<div class="iq" data-q="${f.k}">${head}<div class="grid3">${['frente', 'perfil', 'espalda'].map(p => `<label class="upl"><input type="file" accept="image/*" data-pose="${p}" hidden><span class="upl-box ${(v || {})[p] ? 'has' : ''}" data-prev="${p}" ${S.ifPrev?.[p] ? `style="background-image:url('${S.ifPrev[p]}')"` : ''}>${icon('plus')}<b>${cap(p)}</b><small>${(v || {})[p] ? 'Subida ✓' : 'Toca para subir'}</small></span></label>`).join('')}</div>
-      <p class="tiny muted" style="margin:6px 0 0">Se suben al momento a tu Progreso. Si ahora no puedes, sigue y súbelas luego.</p></div>`;
+      <p class="small" style="margin:8px 0 0"><b>Importante:</b> las fotos iniciales se suben aquí, junto con tus primeras medidas de inicio y el mismo día, para que cuadren con tu peso y tus medidas. Hazlas de frente, de perfil y de espalda; en la de perfil, brazos levantados hacia adelante, extendidos al frente y no hacia arriba, para que no te tapen la barriga. Que se te vea la barriga entera, desde la pelvis hasta el abdomen, con ropa ajustada que no la tape. Se guardan en tu Progreso y solo las vemos tú y yo. Si en este momento no puedes, súbelas hoy mismo: no las dejes para otro día.</p></div>`;
   }
   return '';
 }
