@@ -449,12 +449,12 @@ function pullForm(cid, row, kind0){
 const ckReviewedAll = () => { try { return JSON.parse((S.settings || {}).ck_reviewed || '{}') || {}; } catch(e){ return {}; } };
 const ckMsgTitle = body => { const first = String(body || '').split('\n')[0].trim();
   return /^Check-in( inicial| de semana \d+( de \d+)?)?$/.test(first) ? first : null; };
-function reviewQueue(clients, mets, msgs, ckMsgs, reviewed){
+function reviewQueue(clients, mets, msgs, ckMsgs, reviewed, autoIds){
   const lastMet = {}, lastCkMsg = {}, lastCoachMsg = {};
   (mets || []).forEach(m => { if (isCheckin(m) && (!lastMet[m.client_id] || m.date > lastMet[m.client_id].date)) lastMet[m.client_id] = m; });
   (ckMsgs || []).forEach(m => { if (m.sender_id === m.client_id && ckMsgTitle(m.body) &&
     (!lastCkMsg[m.client_id] || m.created_at > lastCkMsg[m.client_id].created_at)) lastCkMsg[m.client_id] = m; });
-  (msgs || []).forEach(m => { if (m.sender_id !== m.client_id &&
+  (msgs || []).forEach(m => { if (m.sender_id !== m.client_id && !(autoIds && m.id && autoIds.has(m.id)) &&
     (!lastCoachMsg[m.client_id] || m.created_at > lastCoachMsg[m.client_id])) lastCoachMsg[m.client_id] = m.created_at; });
   const out = [];
   (clients || []).forEach(c => {
@@ -565,6 +565,20 @@ const inviteMsg = () => { const v = (S.settings || {}).invite_message; return v 
 const INTAKE_DONE_DEFAULT = 'Hola {nombre}, gracias por rellenar el formulario. Ya lo tengo todo y estoy preparando tu plan. Aun así, si me hiciera falta cualquier otra cosa te lo pido antes de terminarlo. En cuanto lo tenga listo te llegará un aviso por aquí y empezamos.';
 const intakeDoneMsg = () => { const v = (S.settings || {}).intake_done_message; return v && v.trim() ? v : INTAKE_DONE_DEFAULT; };
 const intakeDoneText = name => intakeDoneMsg().replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
+/* Recordatorio automático de check-in pendiente (lo manda steps-reminder): aviso al móvil
+   el día que toca; si al día siguiente no lo ha enviado, mensaje en su chat + aviso; y a los
+   3 días, otro mensaje + aviso. Textos editables en Perfil del coach
+   (checkin_reminder_message / checkin_reminder_message2, vacío = original, {nombre}).
+   La función apunta los ids de esos mensajes en checkin_reminder_log para no repetir y para
+   que aquí no cuenten como respuesta del coach (cola de revisiones y semáforo). */
+const CK_REMINDER_DEFAULT = 'Hola {nombre}, te falta el check-in de esta semana. Cuando puedas mándamelo por la app y te reviso cómo vas. Si esta semana no puedes hacerlo, dímelo y lo dejamos para la siguiente.';
+const CK_REMINDER2_DEFAULT = 'Hola {nombre}, todavía me falta tu check-in de esta semana. Cuando puedas mándamelo por la app y te reviso cómo vas. Si esta semana no puedes hacerlo, dímelo y lo dejamos para la siguiente.';
+const ckReminderMsg = () => { const v = (S.settings || {}).checkin_reminder_message; return v && v.trim() ? v : CK_REMINDER_DEFAULT; };
+const ckReminder2Msg = () => { const v = (S.settings || {}).checkin_reminder_message2; return v && v.trim() ? v : CK_REMINDER2_DEFAULT; };
+const autoCkMsgIds = () => { const ids = new Set();
+  try { const log = JSON.parse((S.settings || {}).checkin_reminder_log || '{}') || {};
+    Object.values(log).forEach(wins => Object.values(wins || {}).forEach(tr => { if (tr?.d1) ids.add(tr.d1); if (tr?.d3) ids.add(tr.d3); })); } catch(e){}
+  return ids; };
 async function doCopyInvite(){
   // En el Perfil copia lo que se ve en el cuadro (aunque aún no lo haya guardado);
   // en la lista de clientes, el texto guardado o el de por defecto.
@@ -908,7 +922,7 @@ function SupabaseAPI(){
     // Semáforo anti-abandono: últimos mensajes y marcas (comidas + hábitos) de todos los clientes
     async riskData(){
       const [msgs, picks, ckMsgs] = await Promise.all([
-        sb.from('messages').select('client_id,sender_id,created_at').order('created_at', {ascending:false}).limit(3000).then(ok),
+        sb.from('messages').select('id,client_id,sender_id,created_at').order('created_at', {ascending:false}).limit(3000).then(ok),
         sb.from('meal_picks').select('client_id,day,picks').gte('day', isoDaysAgo(21)).then(ok),
         // Mensajes de check-in con su hora: marca de envío para la cola de revisiones
         sb.from('messages').select('client_id,sender_id,body,created_at').ilike('body', 'Check-in%').order('created_at', {ascending:false}).limit(1000).then(ok).catch(() => []),
@@ -2014,14 +2028,14 @@ VIEWS.clients = async () => {
   act.mets.forEach(m => { if (m.weight_kg != null && (!lastW[m.client_id] || m.date > lastW[m.client_id].date)) lastW[m.client_id] = m; });
   // Semáforo: último check-in, mensaje sin responder, hábitos y última actividad por cliente
   const lastCk = {}; act.mets.forEach(m => { if (isCheckin(m) && (!lastCk[m.client_id] || m.date > lastCk[m.client_id])) lastCk[m.client_id] = m.date; });
-  const lastMsg = {}, lastClientMsg = {};
-  risk.msgs.forEach(m => { if (!lastMsg[m.client_id]) lastMsg[m.client_id] = m;
+  const lastMsg = {}, lastClientMsg = {}, autoIds = autoCkMsgIds();
+  risk.msgs.forEach(m => { if (!lastMsg[m.client_id] && !(m.id && autoIds.has(m.id))) lastMsg[m.client_id] = m;
     if (m.sender_id === m.client_id && !lastClientMsg[m.client_id]) lastClientMsg[m.client_id] = m; });
   const hab7 = {}, habEver = {}, lastPick = {};
   risk.picks.forEach(r => { if (!lastPick[r.client_id] || r.day > lastPick[r.client_id]) lastPick[r.client_id] = r.day;
     const hb = r.picks?._habits; if (!hb) return; habEver[r.client_id] = true;
     if (r.day >= isoDaysAgo(6)) hab7[r.client_id] = (hab7[r.client_id] || 0) + Object.values(hb).filter(v => v === 1).length; });
-  const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll());
+  const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll(), autoIds);
   const bdays = birthdaysToday(clients);
   const inQueue = {}; queue.forEach(q => { inQueue[q.client.id] = true; });
   const risks = {};
@@ -2443,9 +2457,12 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
   <div class="sec-title">Check-in semanal</div>
   <form class="card stack" id="fCheckin">
     <label class="f">Día de revisión por defecto<select class="in" name="day">${[1,2,3,4,5,6,0].map(d => `<option value="${d}" ${checkinDow() === d ? 'selected' : ''}>${cap(DOW[d])}</option>`).join('')}</select></label>
-    <div class="grid2"><label class="f">Aviso al móvil<select class="in" name="on"><option value="on" ${(S.settings || {}).checkin_reminder !== 'off' ? 'selected' : ''}>Activado</option><option value="off" ${(S.settings || {}).checkin_reminder === 'off' ? 'selected' : ''}>Desactivado</option></select></label>
+    <div class="grid2"><label class="f">Recordatorios automáticos<select class="in" name="on"><option value="on" ${(S.settings || {}).checkin_reminder !== 'off' ? 'selected' : ''}>Activado</option><option value="off" ${(S.settings || {}).checkin_reminder === 'off' ? 'selected' : ''}>Desactivado</option></select></label>
       <label class="f">Hora del aviso<select class="in" name="hour">${[8,9,10,11,12,13,17,18,19,20,21].map(h => `<option value="${h}" ${String((S.settings || {}).checkin_hour || '10') === String(h) ? 'selected' : ''}>${h}:00</option>`).join('')}</select></label></div>
-    <p class="tiny muted" style="margin:-4px 0 0">Este es el día general. En la Ficha de cada cliente puedes fijarle otro día de revisión (martes, miércoles, jueves…) y ese manda para él. Su día, cada cliente ve en Hoy que le toca el check-in y le llega un aviso al móvil a esa hora (si ha activado los avisos en su Perfil). Si 2 días después sigue pendiente, le llega un recordatorio. Quién lo hace cada 2 semanas también se elige en su Ficha. Cuando lo envían, te llega un resumen a Mensajes.</p>
+    <p class="tiny muted" style="margin:-4px 0 0">Este es el día general. En la Ficha de cada cliente puedes fijarle otro día de revisión (martes, miércoles, jueves…) y ese manda para él, igual que si su check-in es cada 2 o 4 semanas. El día que le toca ve en Hoy que tiene check-in y le llega un aviso al móvil a esa hora. Si al día siguiente sigue sin enviarlo, le llega este mensaje en su chat, como si se lo escribieras tú, más un aviso al móvil. Y si a los 3 días sigue pendiente, el segundo mensaje. Después ya no se le recuerda más esa semana. En cuanto lo envía, dejan de salir. Solo a clientes activos; a los pausados no les llega nada.</p>
+    <label class="f">Mensaje al día siguiente<textarea class="in" name="msg1" rows="4" maxlength="2000">${esc(ckReminderMsg())}</textarea></label>
+    <label class="f">Mensaje a los 3 días<textarea class="in" name="msg2" rows="4" maxlength="2000">${esc(ckReminder2Msg())}</textarea></label>
+    <p class="tiny muted" style="margin:-4px 0 0">Escribe {nombre} y saldrá el nombre de cada cliente. Si dejas un mensaje vacío y guardas, vuelve el original. Si esa semana le tocan fotos, al final se añade solo: «Esta vez también tocan fotos: de frente, de perfil y de espalda.»</p>
     <button class="btn" type="submit">${icon('check')} Guardar</button>
   </form>
   <div class="sec-title">Conectar mi salud</div>
@@ -2518,7 +2535,12 @@ VIEWS.coachProfile.mount = () => {
     b.disabled = false;
   };
   const fc = $('#fCheckin');
-  if (fc) fc.onsubmit = async e => { e.preventDefault(); try { await api.saveSetting('checkin_day', fc.day.value); await api.saveSetting('checkin_reminder', fc.on.value); await api.saveSetting('checkin_hour', fc.hour.value); await refreshSettings(); toast('Check-in guardado'); } catch(err){ toast(err.message); } };
+  if (fc) fc.onsubmit = async e => { e.preventDefault(); const b = fc.querySelector('[type=submit]'); b.disabled = true;
+    try { await api.saveSetting('checkin_day', fc.day.value); await api.saveSetting('checkin_reminder', fc.on.value); await api.saveSetting('checkin_hour', fc.hour.value);
+      await api.saveSetting('checkin_reminder_message', fc.msg1.value.trim()); await api.saveSetting('checkin_reminder_message2', fc.msg2.value.trim());
+      await refreshSettings(); fc.msg1.value = ckReminderMsg(); fc.msg2.value = ckReminder2Msg();
+      toast(fc.on.value === 'on' ? 'Check-in guardado. Recordatorios automáticos activados.' : 'Check-in guardado (recordatorios desactivados)', 3500);
+    } catch(err){ toast(err.message); } b.disabled = false; };
   const fh = $('#fHealthUrl');
   if (fh) fh.onsubmit = async e => {
     e.preventDefault(); const u = fh.url.value.trim();

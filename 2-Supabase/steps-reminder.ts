@@ -2,6 +2,7 @@
 // Cada hora la llama la base de datos (pg_cron). A la hora elegida (21:00 por defecto, hora de Madrid)
 // manda un aviso al móvil a cada cliente con Salud conectada que no llega a la meta de pasos.
 // También felicita el cumpleaños a cada cliente activo el día que cumple años.
+// Y manda Navidad (24 dic) y Año Nuevo (31 dic) a las 18:00 de Madrid a cada cliente activo.
 // También sirve para que un usuario se mande un aviso de prueba a sí mismo ({"test": true} con su sesión).
 // Verify JWT desactivado: comprueba la clave del cron o la sesión del usuario por su cuenta.
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -95,10 +96,21 @@ async function pushTo(userId: string, data: Record<string, unknown>) {
 }
 
 // ---------- Aviso de check-in (día y frecuencia según la Ficha del cliente o, si no, día general y su programa) ----------
-// Si ese día también le tocan fotos (según el programa), el aviso lo dice.
 // El día de revisión de cada cliente (checkin_freq[clientId].day; si no tiene, el general checkin_day),
-// a la hora elegida, avisa a quien aún no lo ha enviado. 2 días después, recordatorio si sigue pendiente.
-const DOW_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+// a la hora elegida, aviso al móvil a quien aún no lo ha enviado (si ese día también le tocan fotos
+// según el programa, el aviso lo dice). Si al día siguiente sigue sin enviarlo, mensaje automático
+// en su chat (como enviado por el coach) + aviso al móvil; y a los 3 días, otro mensaje + aviso.
+// Después, nada más en esa ventana. Solo clientes activos y solo en la ventana que les toca
+// (cada semana, cada 2 o cada 4 según ficha/programa).
+// Sin duplicados aunque el cron pase varias veces: app_settings.checkin_reminder_log
+// {clientId: {fechaInicioVentana: {d0: 'push', d1: idMensaje, d3: idMensaje}}}.
+// Los ids d1/d3 los usa la app para que el recordatorio automático NO cuente como respuesta
+// del coach en la cola de revisiones ni tape un mensaje del cliente sin contestar.
+// Textos editables en Perfil del coach: checkin_reminder_message (día siguiente) y
+// checkin_reminder_message2 (a los 3 días), con {nombre}; vacío = texto por defecto.
+// Si la pasada de la hora elegida fallara, sale en la siguiente del mismo día (el log evita repetir).
+const CK_REMINDER_DEFAULT = 'Hola {nombre}, te falta el check-in de esta semana. Cuando puedas mándamelo por la app y te reviso cómo vas. Si esta semana no puedes hacerlo, dímelo y lo dejamos para la siguiente.';
+const CK_REMINDER2_DEFAULT = 'Hola {nombre}, todavía me falta tu check-in de esta semana. Cuando puedas mándamelo por la app y te reviso cómo vas. Si esta semana no puedes hacerlo, dímelo y lo dejamos para la siguiente.';
 const pd = (s: string) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 function ckWindow(day: string, dow: number, f?: { every?: number | string; from?: string }) {
@@ -125,14 +137,28 @@ const PROG_DEFAULT = [
 const CK_ANCHOR = '2026-11-23';
 const normS = (s: string) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 async function checkinReminders(now: ReturnType<typeof madrid>, force = false) {
-  const { data: st } = await sb.from('app_settings').select('key, value').in('key', ['checkin_reminder', 'checkin_hour', 'checkin_day', 'checkin_freq', 'client_program', 'program_catalog']);
+  const { data: st } = await sb.from('app_settings').select('key, value')
+    .in('key', ['checkin_reminder', 'checkin_hour', 'checkin_day', 'checkin_freq', 'client_program', 'program_catalog',
+      'checkin_reminder_message', 'checkin_reminder_message2', 'checkin_reminder_log']);
   const set = Object.fromEntries((st || []).map(x => [x.key, x.value]));
   const on = (set.checkin_reminder ?? 'on') !== 'off';
   const hour = Math.min(23, Math.max(0, parseInt(set.checkin_hour ?? '10')));
-  if (!force && (!on || now.hour !== hour)) return { skip: `no toca (aviso a las ${hour}:00${on ? '' : ', desactivado'})` };
+  if (!force && (!on || now.hour < hour)) return { skip: `no toca (aviso a las ${hour}:00${on ? '' : ', desactivado'})` };
   const dowN = parseInt(set.checkin_day ?? '1'); const dow = dowN >= 0 && dowN <= 6 ? dowN : 1;
   let freq: Record<string, { every?: number; from?: string; day?: number }> = {};
   try { freq = JSON.parse(set.checkin_freq || '{}') || {}; } catch { /* sin datos */ }
+  // Log anti-duplicados; se podan ventanas de hace más de 60 días para que no crezca sin fin.
+  type CkLog = Record<string, Record<string, Record<string, string>>>;
+  let log: CkLog = {};
+  try { log = JSON.parse(set.checkin_reminder_log || '{}') || {}; } catch { /* sin datos */ }
+  if (!log || typeof log !== 'object' || Array.isArray(log)) log = {};
+  const cutoff = isoDay(new Date(pd(now.day).getTime() - 60 * 864e5));
+  let logChanged = false;
+  for (const cid of Object.keys(log)) {
+    if (!log[cid] || typeof log[cid] !== 'object') { delete log[cid]; logChanged = true; continue; }
+    for (const win of Object.keys(log[cid])) if (win < cutoff) { delete log[cid][win]; logChanged = true; }
+    if (!Object.keys(log[cid]).length) { delete log[cid]; logChanged = true; }
+  }
   const { data: clients } = await sb.from('profiles').select('id, full_name').eq('role', 'client').eq('status', 'active');
   const { data: bills } = await sb.from('billing').select('client_id, plan_name');
   let prog: Record<string, string> = {}; try { prog = JSON.parse(set.client_program || '{}') || {}; } catch { /* sin datos */ }
@@ -142,6 +168,9 @@ async function checkinReminders(now: ReturnType<typeof madrid>, force = false) {
     if (x) return { every: +(x.every ?? 1) || 1, photos: +(x.photos ?? 2) || 2 };
     return PLAN_RULES.find(r => r.re.test(n)) || null; };
   const planOf = { ...Object.fromEntries((bills || []).map(b => [b.client_id, b.plan_name || ''])), ...prog };
+  const text1 = String(set.checkin_reminder_message || '').trim() ? String(set.checkin_reminder_message) : CK_REMINDER_DEFAULT;
+  const text2 = String(set.checkin_reminder_message2 || '').trim() ? String(set.checkin_reminder_message2) : CK_REMINDER2_DEFAULT;
+  let coach: { id: string; full_name: string } | null | undefined; // se busca solo si hay que mandar mensaje al chat
   const out: unknown[] = [];
   for (const c of clients || []) {
     const rule = ruleFor(planOf[c.id] || '');
@@ -149,19 +178,45 @@ async function checkinReminders(now: ReturnType<typeof madrid>, force = false) {
     const dowC = f && Number.isInteger(f.day) && f.day! >= 0 && f.day! <= 6 ? f.day! : dow;
     // La frecuencia manual de la Ficha manda solo si every está puesto; una entrada solo con day no pisa la del programa.
     const w = ckWindow(now.day, dowC, f && f.every != null ? f : (rule && rule.every > 1 ? { every: rule.every, from: CK_ANCHOR } : undefined));
-    if (w.back !== 0 && w.back !== 2) { out.push({ c: c.id, skip: 'hoy no toca' }); continue; }
-    const { data: mets } = await sb.from('body_metrics').select('weight_kg, waist_cm, sleep, energy').eq('client_id', c.id).gte('date', w.start);
+    if (w.back !== 0 && w.back !== 1 && w.back !== 3) { out.push({ c: c.id, skip: 'hoy no toca' }); continue; }
+    const tramo = 'd' + w.back;
+    if (log[c.id]?.[w.start]?.[tramo]) { out.push({ c: c.id, skip: 'ya recordado en esta ventana' }); continue; }
+    // Enviado = medidas de check-in guardadas en la ventana (peso o cintura, y sueño o energía),
+    // igual que isCheckin en app.js. Cuenta aunque el mensaje del chat no llegara (caso Paco/Elena).
+    const { data: mets } = await sb.from('body_metrics').select('weight_kg, waist_cm, sleep, energy')
+      .eq('client_id', c.id).gte('date', w.start).lte('date', now.day);
     if ((mets || []).some(m => (m.weight_kg != null || m.waist_cm != null) && (m.sleep != null || m.energy != null))) { out.push({ c: c.id, skip: 'ya enviado' }); continue; }
     const { data: ph } = await sb.from('progress_photos').select('date').eq('client_id', c.id).order('date', { ascending: false }).limit(1);
     const lastPh = ph?.[0]?.date as string | undefined, pw = rule?.photos || 2;
     const photos = !lastPh || daysBetween(lastPh, now.day) >= pw * 7 - 3;
     const name = String(c.full_name || '').trim().split(/\s+/)[0];
-    const msg = w.back === 0
-      ? { title: photos ? 'Hoy toca check-in y fotos' : 'Hoy toca tu check-in', body: `${name ? name + ', hoy' : 'Hoy'} toca tu check-in${photos ? ' con fotos' : ''}. Peso, medidas${photos ? ', fotos' : ''} y cómo ha ido la semana. Son ${photos ? 5 : 3} minutos.` }
-      : { title: 'Tienes el check-in pendiente', body: `${name ? name + ', te' : 'Te'} falta enviar el check-in${photos ? ' y las fotos' : ''} del ${DOW_ES[dowC]}. Mándalo hoy y así ajusto tu plan.` };
-    const r = await pushTo(c.id, { ...msg, url: APP_URL, tag: 'checkin-' + w.start });
-    out.push({ c: c.id, back: w.back, every: w.every, photos, ...r });
+    if (w.back === 0) {
+      // Día que toca: solo aviso al móvil, como hasta ahora.
+      const msg = { title: photos ? 'Hoy toca check-in y fotos' : 'Hoy toca tu check-in',
+        body: `${name ? name + ', hoy' : 'Hoy'} toca tu check-in${photos ? ' con fotos' : ''}. Peso, medidas${photos ? ', fotos' : ''} y cómo ha ido la semana. Son ${photos ? 5 : 3} minutos.` };
+      const r = await pushTo(c.id, { ...msg, url: APP_URL, tag: 'checkin-' + w.start });
+      log[c.id] = { ...(log[c.id] || {}), [w.start]: { ...(log[c.id]?.[w.start] || {}), d0: 'push' } }; logChanged = true;
+      out.push({ c: c.id, back: 0, every: w.every, photos, ...r });
+      continue;
+    }
+    // Día siguiente (back=1) y a los 3 días (back=3): mensaje en el chat + aviso al móvil.
+    if (coach === undefined) {
+      const { data } = await sb.from('profiles').select('id, full_name').eq('role', 'coach').limit(1).maybeSingle();
+      coach = data || null;
+    }
+    if (!coach) { out.push({ c: c.id, error: 'sin coach' }); continue; }
+    const coachName = String(coach.full_name || 'tu coach').trim().split(/\s+/)[0];
+    let body = (w.back === 1 ? text1 : text2).replace(/\{nombre\}/gi, name).replace(/\s+,/g, ',').trim();
+    if (photos) body += ' Esta vez también tocan fotos: de frente, de perfil y de espalda.';
+    const msgId = crypto.randomUUID();
+    const { error } = await sb.from('messages').insert({ id: msgId, client_id: c.id, sender_id: coach.id, body });
+    if (error) { out.push({ c: c.id, error: error.message }); continue; }
+    const r = await pushTo(c.id, { title: `Mensaje de ${coachName}`,
+      body: body.length > 160 ? body.slice(0, 157) + '…' : body, url: APP_URL + '?go=chat', tag: `checkin-pendiente-${w.start}-${tramo}` });
+    log[c.id] = { ...(log[c.id] || {}), [w.start]: { ...(log[c.id]?.[w.start] || {}), [tramo]: msgId } }; logChanged = true;
+    out.push({ c: c.id, back: w.back, every: w.every, photos, sent_msg: true, ...r });
   }
+  if (logChanged) await sb.from('app_settings').upsert({ key: 'checkin_reminder_log', value: JSON.stringify(log), updated_at: new Date().toISOString() });
   return { results: out };
 }
 
@@ -255,6 +310,41 @@ async function birthdayMessages(now: ReturnType<typeof madrid>, force = false) {
   return { results: out };
 }
 
+// ---------- Navidad y Año Nuevo ----------
+// El 24 y el 31 de diciembre, desde las 18:00 de Madrid, cada cliente activo recibe
+// el mensaje del coach en Mensajes y un aviso al móvil. Una vez por cliente y año:
+// app_settings.holiday_log {christmas:{clientId:año}, newyear:{clientId:año}}.
+// Si la pasada de las 18:00 fallara, sale en la siguiente del mismo día.
+const HOLIDAYS = [
+  { key: 'christmas', md: '12-24', tag: 'navidad', text: 'Desde JPR Coach te deseo una feliz Nochebuena y una feliz Navidad. Hoy a disfrutar con la familia, sin culpa. El lunes seguimos trabajando.' },
+  { key: 'newyear', md: '12-31', tag: 'ano-nuevo', text: 'Se acaba el año y quería darte las gracias. Gracias por confiar en mi trabajo y por dar el paso de cuidarte, que no todo el mundo lo da. Quiero que sepas que valoro mucho el esfuerzo que haces por llevar unos hábitos de vida saludables, porque sé que con familia, trabajo y poco tiempo cuesta mucho. Y eso es de admirar. Has puesto tu salud en mis manos y eso no me lo tomo a la ligera. Recuerda el día que empezamos y mírate ahora, lo que has progresado. El año que viene seguimos, paso a paso, hasta conseguir lo que buscas. JPR Coach te desea un feliz año 2027.' },
+] as const;
+async function holidayMessages(now: ReturnType<typeof madrid>) {
+  const holiday = HOLIDAYS.find(h => now.day.slice(5) === h.md);
+  if (!holiday) return { skip: 'hoy no es 24 ni 31 de diciembre' };
+  if (now.hour < 18) return { skip: 'sale a las 18:00' };
+  const year = +now.day.slice(0, 4);
+  const { data: st } = await sb.from('app_settings').select('key, value').eq('key', 'holiday_log').maybeSingle();
+  let log: Record<string, Record<string, number>> = {};
+  try { log = JSON.parse(st?.value || '{}') || {}; } catch { /* sin datos */ }
+  if (!log[holiday.key] || typeof log[holiday.key] !== 'object') log[holiday.key] = {};
+  const { data: coach } = await sb.from('profiles').select('id, full_name').eq('role', 'coach').limit(1).maybeSingle();
+  if (!coach) return { error: 'sin coach' };
+  const coachName = String(coach.full_name || 'tu coach').trim().split(/\s+/)[0];
+  const { data: clients } = await sb.from('profiles').select('id').eq('role', 'client').eq('status', 'active');
+  const out: unknown[] = []; let changed = false;
+  for (const c of clients || []) {
+    if (log[holiday.key][c.id] === year) { out.push({ c: c.id, skip: 'ya enviado este año' }); continue; }
+    const { error } = await sb.from('messages').insert({ client_id: c.id, sender_id: coach.id, body: holiday.text });
+    if (error) { out.push({ c: c.id, error: error.message }); continue; }
+    const r = await pushTo(c.id, { title: `Mensaje de ${coachName}`, body: holiday.text, url: APP_URL + '?go=chat', tag: `${holiday.tag}-${year}` });
+    log[holiday.key][c.id] = year; changed = true;
+    out.push({ c: c.id, sent_msg: true, ...r });
+  }
+  if (changed) await sb.from('app_settings').upsert({ key: 'holiday_log', value: JSON.stringify(log), updated_at: new Date().toISOString() });
+  return { holiday: holiday.key, year, results: out };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
@@ -304,13 +394,14 @@ Deno.serve(async (req) => {
   const checkin = await checkinReminders(madrid(), body.force_checkin === true).catch(e => ({ error: String(e) }));
   const nudge = await healthNudge(madrid()).catch(e => ({ error: String(e) }));
   const birthday = await birthdayMessages(madrid()).catch(e => ({ error: String(e) }));
+  const holiday = await holidayMessages(madrid()).catch(e => ({ error: String(e) }));
   const { data: st } = await sb.from('app_settings').select('key, value').in('key', ['steps_reminder', 'steps_goal', 'steps_hour']);
   const set = Object.fromEntries((st || []).map(x => [x.key, x.value]));
   const on = (set.steps_reminder ?? 'on') !== 'off';
   const goal = Math.max(1000, parseInt(set.steps_goal) || 10000);
   const hour = Math.min(23, Math.max(0, parseInt(set.steps_hour ?? '21')));
   const now = madrid();
-  if (!body.force && (!on || now.hour !== hour)) return json({ ok: true, skip: `${now.hm}: no toca (aviso a las ${hour}:00${on ? '' : ', desactivado'})`, checkin, nudge, birthday });
+  if (!body.force && (!on || now.hour !== hour)) return json({ ok: true, skip: `${now.hm}: no toca (aviso a las ${hour}:00${on ? '' : ', desactivado'})`, checkin, nudge, birthday, holiday });
 
   const { data: links } = await sb.from('health_links').select('client_id, metrics, last_sync_at');
   const out: unknown[] = [];
@@ -328,5 +419,5 @@ Deno.serve(async (req) => {
     await sb.from('health_reminders').upsert({ client_id: l.client_id, day: now.day, steps: row.steps, goal, sent: r.sent });
     out.push({ c: l.client_id, steps: row.steps, ...r });
   }
-  return json({ ok: true, day: now.day, goal, results: out, checkin, nudge, birthday });
+  return json({ ok: true, day: now.day, goal, results: out, checkin, nudge, birthday, holiday });
 });
