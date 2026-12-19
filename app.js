@@ -61,13 +61,17 @@ const progOf = (cid, planName) => progAll()[cid] || planName || '';
 const ruleText = name => { const r = planRule(name), every = r?.every || 1, ph = r?.photos || 2;
   return `${r?.training === false ? 'Solo nutrición' : 'Nutrición y entrenamiento'} · check-in ${every > 1 ? `cada ${every} semanas` : 'cada semana'} · fotos cada ${ph} semanas`; };
 const ruleOf = cid => cid && cid === S.me?.id ? S.myRule || null : (S.rules || {})[cid] || null;
-/* Servicio: 'nutri' (solo nutrición), 'full' (nutrición y entrenamiento) o 'train' (solo entrenamiento,
-   planes específicos tipo dominadas o carrera). Lo que elija el coach en la Ficha manda; si no, el plan.
-   De momento 'train' solo marca el servicio: el cliente sigue viendo Dieta y el check-in de siempre;
-   esconder la nutrición y el check-in solo de entrenamiento van en la siguiente tanda. */
+/* Servicio: 'nutri' (solo nutrición), 'full' (nutrición y entrenamiento), 'train' (solo entrenamiento,
+   planes específicos tipo carrera) o 'pullups' (entrenamiento específico de dominadas: es el que
+   enciende el cuaderno de dominadas). Lo que elija el coach en la Ficha manda; si no, el plan.
+   Compatibilidad: quien tuviera el cuaderno marcado con el antiguo checkbox (client_start.pull)
+   y ningún servicio asignado cuenta como 'pullups' hasta que el coach guarde su ficha, momento
+   en el que queda guardado como servicio y la marca antigua se retira.
+   De momento 'train'/'pullups' solo marcan el servicio: el cliente sigue viendo Dieta y el
+   check-in de siempre; esconder la nutrición va en la siguiente tanda. */
 const svcAll = () => { try { return JSON.parse((S.settings || {}).client_service || '{}') || {}; } catch(e){ return {}; } };
-const svcOf = cid => svcAll()[cid] || (ruleOf(cid)?.training === false ? 'nutri' : 'full');
-const svcLabel = cid => ({nutri: 'Solo nutrición', train: 'Solo entrenamiento', full: 'Nutrición y entrenamiento'})[svcOf(cid)] || 'Nutrición y entrenamiento';
+const svcOf = cid => svcAll()[cid] || ((blockAll()[cid] || {}).pull ? 'pullups' : ruleOf(cid)?.training === false ? 'nutri' : 'full');
+const svcLabel = cid => ({nutri: 'Solo nutrición', train: 'Solo entrenamiento', pullups: 'Entrenamiento específico de dominadas', full: 'Nutrición y entrenamiento'})[svcOf(cid)] || 'Nutrición y entrenamiento';
 const trainingFor = cid => svcOf(cid) !== 'nutri';
 const trainingOn = () => trainingFor(S.me?.id);
 /* ---------- Competiciones y tapering ----------
@@ -252,14 +256,16 @@ function checkinTitle(cid, on = today()){
    [{reps, kg (lastre), assist (asistencia), rir}]}]; el cliente ya puede
    escribir sus filas y el coach leerlas (pausado no escribe, por RLS).
    Se aparta de los entrenos normales (historial, contadores, volumen) con
-   isPullLog. Sale solo si el plan activo incluye dominadas, si ya hay apuntes
-   o si el coach lo activa en la Ficha (client_start[clientId].pull, que viaja
-   al cliente con el resto de su bloque por my_settings). */
+   isPullLog. Es un programa específico: sale SOLO a quien tenga asignado en
+   su Ficha el servicio «Entrenamiento específico de dominadas»
+   (client_service[clientId] = 'pullups', que viaja al cliente por
+   my_settings; compatibilidad con la marca antigua client_start.pull en
+   svcOf). Ni el plan con dominadas ni los apuntes ya guardados lo muestran
+   por su cuenta; si se le cambia el servicio, los apuntes quedan guardados
+   y vuelven a salir al volver a asignárselo. */
 const PULL_DAY = 'Cuaderno de dominadas';
 const isPullLog = l => !!l && l.day_name === PULL_DAY;
-const pullOn = cid => !!(blockAll()[cid] || {}).pull;
-const planHasPull = plan => !!(plan && (plan.days || []).some(d => (d.exercises || []).some(x => /dominada/i.test(x.name || ''))));
-const pullVisible = (cid, plan, logs) => pullOn(cid) || planHasPull(plan) || (logs || []).some(isPullLog);
+const pullVisible = cid => svcOf(cid) === 'pullups';
 const pullEntry = l => ((l && l.entries) || []).find(e => e.notebook) || ((l && l.entries) || [])[0] || {exercise: 'Dominadas', sets: []};
 const pullSets = l => pullEntry(l).sets || [];
 /* Semana tipo del bloque de dominadas (Francisco): 7 sesiones, cada una con
@@ -2124,7 +2130,7 @@ VIEWS.clients = async () => {
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${svcOf(c.id) === 'train' ? ' · Solo entrenamiento' : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${['train', 'pullups'].includes(svcOf(c.id)) ? ' · ' + svcLabel(c.id) : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -2700,7 +2706,7 @@ VIEWS.client = async () => {
     const picks = tab === 'food' ? await soft(api.mealPicks(c.id, 14), 'comidas marcadas', []) : [];
     const docs = await soft(api.docs(c.id), 'documentos', []); const urls = await soft(api.fileUrls(docs.map(d => d.path)), 'enlaces de documentos', {});
     S.cache.docs = docs;
-    body = tab === 'train' ? plansListHTML(c, plans, 'plan') + (pullVisible(c.id, plans.find(x => x.active), pullLogs) ? pullNotebookHTML(c.id, pullLogs, true) : '') + docsHTML(docs, urls, 'entreno', true) + docsHTML(docs, urls, 'tapering', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true) + docsHTML(docs, urls, 'tapering', true);
+    body = tab === 'train' ? plansListHTML(c, plans, 'plan') + (pullVisible(c.id) ? pullNotebookHTML(c.id, pullLogs, true) : '') + docsHTML(docs, urls, 'entreno', true) + docsHTML(docs, urls, 'tapering', true) : mealPicksCoachHTML(c, picks) + plansListHTML(c, nuts, 'nut') + docsHTML(docs, urls, 'alimentacion', true) + docsHTML(docs, urls, 'tapering', true);
   }
   if (tab === 'progress'){
     const photos = await soft(api.photos(c.id), 'fotos', []);
@@ -2806,7 +2812,7 @@ function summaryHTML(c, plans, nuts, logs, mets){
     <div class="stats" style="margin-top:${c.status === 'pending' ? 12 : 0}px">
       <div class="stat"><small>Peso actual</small><b>${cur ? fmtNum(cur.weight_kg) : '-'}</b>${cur ? '<i>kg</i>' : ''}${diff != null ? `<i class="${diff > 0 ? 'up' : diff < 0 ? 'down' : ''}">${diff === 0 ? '±0' : sign(diff)} kg</i>` : ''}</div>
       ${tr ? `<div class="stat"><small>Entrenos 4 sem.</small><b>${n28}</b></div>
-      ${svcOf(c.id) === 'train' ? `<div class="stat"><small>Servicio</small><b style="font-size:16px">Solo entrenamiento</b></div>` : `<div class="stat"><small>Último entreno</small><b style="font-size:16px">${relDate(logs[0]?.date)}</b></div>`}` : `<div class="stat"><small>Último check-in</small><b style="font-size:16px">${relDate([...mets].reverse().find(isCheckin)?.date)}</b></div>
+      ${['train', 'pullups'].includes(svcOf(c.id)) ? `<div class="stat"><small>Servicio</small><b style="font-size:16px">${svcLabel(c.id)}</b></div>` : `<div class="stat"><small>Último entreno</small><b style="font-size:16px">${relDate(logs[0]?.date)}</b></div>`}` : `<div class="stat"><small>Último check-in</small><b style="font-size:16px">${relDate([...mets].reverse().find(isCheckin)?.date)}</b></div>
       <div class="stat"><small>Servicio</small><b style="font-size:16px">Solo nutrición</b></div>`}
     </div>
     <div class="sec-title">Peso</div>
@@ -2851,9 +2857,9 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Objetivo<input class="in" name="goal" value="${esc(c.goal)}"></label>
     <label class="f">Idioma de su app${langSelectHTML(c.lang)}</label>
     <p class="tiny muted" style="margin:-4px 0 0">Tú lo sigues viendo todo en español. Él ve la app, sus planes y tus mensajes en su idioma, y sus mensajes te llegan traducidos al español.</p>
-    <label class="f">Servicio<select class="in" name="svc">${(() => { const cur = svcAll()[c.id] || 'auto', auto = ruleOf(c.id)?.training === false ? 'solo nutrición' : 'nutrición y entrenamiento';
-      return [['auto', `Según su plan (${auto})`], ['nutri', 'Solo nutrición'], ['full', 'Nutrición y entrenamiento'], ['train', 'Solo entrenamiento']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
-    <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in. Con "Solo entrenamiento" queda marcado como cliente de entreno (dominadas, carrera...); de momento sigue viendo Dieta y el check-in de siempre, eso se ajusta en el siguiente paso.</p>
+    <label class="f">Servicio<select class="in" name="svc">${(() => { const cur = svcAll()[c.id] || ((blockAll()[c.id] || {}).pull ? 'pullups' : 'auto'), auto = ruleOf(c.id)?.training === false ? 'solo nutrición' : 'nutrición y entrenamiento';
+      return [['auto', `Según su plan (${auto})`], ['nutri', 'Solo nutrición'], ['full', 'Nutrición y entrenamiento'], ['train', 'Solo entrenamiento'], ['pullups', 'Entrenamiento específico de dominadas']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
+    <p class="tiny muted" style="margin:-4px 0 0">Con "Solo nutrición" el cliente no ve nada de entrenamiento: ni la pestaña Entreno, ni entrenos en Hoy, Progreso o el check-in. Con "Solo entrenamiento" queda marcado como cliente de entreno (carrera y planes específicos); de momento sigue viendo Dieta y el check-in de siempre, eso se ajusta en el siguiente paso. Con "Entrenamiento específico de dominadas" le sale el cuaderno de dominadas en su Entreno para apuntar series, repeticiones, lastre o ayuda y RIR cada día; solo le sale a quien tenga este servicio asignado, y tú lo ves en su pestaña Entreno semana a semana del bloque. Si le cambias el servicio, sus apuntes quedan guardados y vuelven al asignárselo otra vez.</p>
     <label class="f">Check-in<select class="in" name="ck_every">${(() => { const f = ckFreqAll()[c.id], cur = f?.every != null ? String(+f.every > 1 ? +f.every : 1) : 'auto', r = ruleOf(c.id), dn = DOW[checkinDow(c.id)];
       return [['auto', `Según su plan (${r?.every > 1 ? `cada ${r.every} semanas` : 'cada semana'}${r?.photos ? `, fotos cada ${r.photos} semanas` : ''})`], ['1', `Cada semana (los ${dn})`], ['2', `Cada 2 semanas (los ${dn})`], ['4', `Cada 4 semanas (los ${dn})`]].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
     <label class="f">Día de revisión<select class="in" name="ck_day">${(() => { const f = ckFreqAll()[c.id], cur = f?.day != null ? String(f.day) : 'auto';
@@ -2863,8 +2869,6 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Duración del bloque<select class="in" name="block_weeks">${(() => { const cur = blockOf(c.id)?.weeks || 0;
       return [[0, 'Sin bloque'], [4, '4 semanas (1 mes)'], [12, '12 semanas (3 meses)'], [24, '24 semanas (6 meses)']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join(''); })()}</select></label></div>
     <p class="tiny muted" style="margin:-4px 0 0">Esa fecha es la semana 0, la de las medidas iniciales: el check-in de semana 1 llega a los 7 días. En Progreso se ve la semana en la que estáis. Borra la fecha para quitarlo.</p>
-    <label class="check"><input type="checkbox" name="pull_nb" ${pullOn(c.id) ? 'checked' : ''}><span>Cuaderno de dominadas en su Entreno, para que apunte series, repeticiones, lastre o ayuda y RIR cada día</span></label>
-    <p class="tiny muted" style="margin:-4px 0 0">También le sale solo si su plan activo incluye dominadas. Tú lo ves en su pestaña Entreno, semana a semana del bloque.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${compSectionHTML(c)}
@@ -2881,9 +2885,7 @@ VIEWS.client.mount = () => {
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
     if (!validBirthDate(fd.birth_date)) return toast('Revisa la fecha de nacimiento: no puede ser futura ni de hace más de 110 años.', 4000);
     const ck = fd.ck_every, ckDay = fd.ck_day, svc = fd.svc; delete fd.ck_every; delete fd.ck_day; delete fd.svc;
-    const pullNb = !!fd.pull_nb; delete fd.pull_nb;
-    const blockBase = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
-    const block = blockBase || pullNb ? {...(blockBase || {}), ...(pullNb ? {pull: true} : {})} : null;
+    const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
     delete fd.block_start; delete fd.block_weeks;
     const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
     const fdAll = new FormData(f), cNames = fdAll.getAll('comp_name'), cDates = fdAll.getAll('comp_date'),
@@ -4605,7 +4607,7 @@ VIEWS.train = async () => {
   const tapBlock = docsHTML(docs, durls, 'tapering', false), docBlock = docsHTML(docs, durls, 'entreno', false);
   await refreshSettings();
   const hello = missHTML(miss) + `<div style="margin-bottom:6px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1><p class="muted small" style="margin:2px 0 0">${logs[0] ? `Tu último entreno fue ${relDate(logs[0].date)}.` : '¡A por el primer entreno!'}</p></div>` + payBanner(bill);
-  const pullBlock = pullVisible(S.me.id, plan, pull) ? pullNotebookHTML(S.me.id, pull, false) : '';
+  const pullBlock = pullVisible(S.me.id) ? pullNotebookHTML(S.me.id, pull, false) : '';
   if (!plan) return shell('Entreno', hello + tapBlock + pullBlock + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
   const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
   const nextIdx = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0;
