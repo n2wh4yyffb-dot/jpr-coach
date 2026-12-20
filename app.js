@@ -1327,20 +1327,19 @@ async function render(){
 }
 
 
-/* Modo noche: el ajuste vive en este móvil (localStorage jpr-theme, lo aplica
-   el script de index.html antes de pintar). Automático = modo oscuro del
-   iPhone (que cambia al atardecer si está en automático) o puesta de sol
-   aproximada por fecha/zona, sin pedir ubicación. */
-const themePref = () => (window.JPRTheme ? JPRTheme.get() : 'auto');
+/* Aspecto: Oscuro permanente por defecto. El ajuste vive en este móvil
+   (localStorage jpr-theme, lo aplica el script de index.html antes de
+   pintar). Claro y Automático al atardecer quedan como opción manual. */
+const themePref = () => (window.JPRTheme ? JPRTheme.get() : 'dark');
 const themeCardHTML = () => `
     <div class="sec-title">Modo noche</div>
     <div class="card"><label class="f">Aspecto de la app<select class="in" name="jprtheme">
-      <option value="auto" ${themePref() === 'auto' ? 'selected' : ''}>Automático (oscuro al ponerse el sol)</option>
-      <option value="light" ${themePref() === 'light' ? 'selected' : ''}>Claro siempre</option>
-      <option value="dark" ${themePref() === 'dark' ? 'selected' : ''}>Oscuro siempre</option></select></label>
-      <p class="tiny muted" style="margin:6px 0 0">En automático sigue el modo oscuro de tu móvil y la puesta de sol aproximada de tu zona. Se guarda en este móvil.</p></div>`;
+      <option value="dark" ${themePref() === 'dark' ? 'selected' : ''}>Oscuro (por defecto)</option>
+      <option value="light" ${themePref() === 'light' ? 'selected' : ''}>Claro</option>
+      <option value="auto" ${themePref() === 'auto' ? 'selected' : ''}>Automático al atardecer</option></select></label>
+      <p class="tiny muted" style="margin:6px 0 0">El oscuro es el aspecto de la app. Si prefieres, ponlo en claro o en automático para que cambie al ponerse el sol. Se guarda en este móvil.</p></div>`;
 const themeMount = () => { const t = document.querySelector('[name=jprtheme]');
-  if (t) t.onchange = () => { if (window.JPRTheme) JPRTheme.set(t.value); toast(t.value === 'auto' ? 'Modo noche automático' : t.value === 'dark' ? 'Modo oscuro siempre' : 'Modo claro siempre'); }; };
+  if (t) t.onchange = () => { if (window.JPRTheme) JPRTheme.set(t.value); toast(t.value === 'auto' ? 'Automático al atardecer' : t.value === 'dark' ? 'Modo oscuro' : 'Modo claro'); }; };
 
 /* ---------- Idioma del cliente ----------
    El coach escribe en español. Si el cliente elige otro idioma, todo lo que sale en pantalla (menús, botones, planes,

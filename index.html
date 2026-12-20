@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="dark" data-theme-pref="dark" style="background:#0d141b;color-scheme:dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -7,19 +7,31 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JPR Coach">
-<meta name="theme-color" content="#202a34">
+<meta name="theme-color" content="#0d141b">
 <title>JPR Coach</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 <script>
-/* Modo noche: Automático (por defecto) sigue el modo oscuro del iPhone
-   (prefers-color-scheme, que con «Automático» en iOS cambia al atardecer)
-   y, además, una puesta/amanecer aproximados por fecha y zona horaria,
-   sin pedir ubicación. En Perfil se puede fijar Claro u Oscuro. */
+/* Aspecto: Oscuro permanente por defecto. En Perfil se puede elegir Claro
+   o Automático al atardecer (modo oscuro del iPhone / puesta de sol
+   aproximada por fecha y zona horaria, sin pedir ubicación).
+   Migración única: quien venía en Automático pasa a Oscuro; quien ya
+   eligió Claro u Oscuro a mano conserva su elección. */
 (function(){
-  var KEY='jpr-theme';
-  function pref(){ try{ var v=localStorage.getItem(KEY); return v==='light'||v==='dark'?v:'auto'; }catch(e){ return 'auto'; } }
+  var KEY='jpr-theme', MIG='jpr-theme-dark-default';
+  function pref(){
+    try{
+      var v=localStorage.getItem(KEY);
+      if(v==='light'||v==='dark') return v;
+      if(!localStorage.getItem(MIG)){
+        localStorage.setItem(MIG,'1');
+        localStorage.setItem(KEY,'dark');
+        return 'dark';
+      }
+      return v==='auto'?'auto':'dark';
+    }catch(e){ return 'dark'; }
+  }
   function coords(){
     var tz=''; try{ tz=Intl.DateTimeFormat().resolvedOptions().timeZone||''; }catch(e){}
     var m={'Europe/Madrid':[40.4,-3.7],'Atlantic/Canary':[28.3,-16.5],'Europe/London':[51.5,-0.1],
@@ -41,10 +53,12 @@
     var p=pref(), dark=p==='dark'||(p==='auto'&&((window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)||isNight(new Date())));
     document.documentElement.dataset.theme=dark?'dark':'light';
     document.documentElement.dataset.themePref=p;
+    document.documentElement.style.background=dark?'#0d141b':'#e9ecef';
+    document.documentElement.style.colorScheme=dark?'dark':'light';
     var meta=document.querySelector('meta[name=theme-color]'); if(meta) meta.content=dark?'#0d141b':'#202a34';
     return dark;
   }
-  window.JPRTheme={get:pref,apply:apply,set:function(v){ try{ v==='auto'?localStorage.removeItem(KEY):localStorage.setItem(KEY,v); }catch(e){} apply(); }};
+  window.JPRTheme={get:pref,apply:apply,set:function(v){ try{ localStorage.setItem(MIG,'1'); localStorage.setItem(KEY,v==='light'||v==='auto'?v:'dark'); }catch(e){} apply(); }};
   apply();
   if(window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',apply);
   setInterval(apply,60000);
@@ -895,7 +909,7 @@ main{padding:20px 16px}
 .tick{border-radius:12px}
 @media (max-width:380px){ .card{padding:14px} .stat{padding:12px 10px 13px} .stat b{font-size:34px} }
 
-/* ---------- Modo noche (automático al atardecer / sistema, o fijo en Perfil) ---------- */
+/* ---------- Modo oscuro por defecto (Claro o Automático en Perfil) ---------- */
 html[data-theme=dark]{color-scheme:dark;
   --chalk:#0d141b; --sheet:#16202a; --rule:rgba(201,163,92,.30); --rule-2:rgba(255,255,255,.09);
   --ink:#edf1f4; --steel:#aeb9c4; --steel-2:#8493a1; --cream:#1c252e;
