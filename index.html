@@ -12,6 +12,45 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<script>
+/* Modo noche: Automático (por defecto) sigue el modo oscuro del iPhone
+   (prefers-color-scheme, que con «Automático» en iOS cambia al atardecer)
+   y, además, una puesta/amanecer aproximados por fecha y zona horaria,
+   sin pedir ubicación. En Perfil se puede fijar Claro u Oscuro. */
+(function(){
+  var KEY='jpr-theme';
+  function pref(){ try{ var v=localStorage.getItem(KEY); return v==='light'||v==='dark'?v:'auto'; }catch(e){ return 'auto'; } }
+  function coords(){
+    var tz=''; try{ tz=Intl.DateTimeFormat().resolvedOptions().timeZone||''; }catch(e){}
+    var m={'Europe/Madrid':[40.4,-3.7],'Atlantic/Canary':[28.3,-16.5],'Europe/London':[51.5,-0.1],
+      'Europe/Paris':[48.9,2.4],'Europe/Berlin':[52.5,13.4],'Europe/Rome':[41.9,12.5],'Europe/Lisbon':[38.7,-9.1],
+      'America/Mexico_City':[19.4,-99.1],'America/Bogota':[4.7,-74.1],'America/Lima':[-12,-77],
+      'America/Santiago':[-33.4,-70.7],'America/Argentina/Buenos_Aires':[-34.6,-58.4]};
+    if(m[tz]) return m[tz];
+    return [40, -new Date().getTimezoneOffset()/4]; /* meridiano de la zona */
+  }
+  function isNight(now){
+    var start=new Date(now.getFullYear(),0,0), N=Math.floor((now-start)/864e5);
+    var decl=-23.44*Math.cos(2*Math.PI/365*(N+10))*Math.PI/180, c=coords(), lat=c[0]*Math.PI/180;
+    var cosH=-Math.tan(lat)*Math.tan(decl); if(cosH<-1||cosH>1) return false;
+    var H=Math.acos(cosH)*180/Math.PI/15, meridian=-now.getTimezoneOffset()/4;
+    var noon=12+(meridian-c[1])/15, h=now.getHours()+now.getMinutes()/60;
+    return h<noon-H||h>=noon+H;
+  }
+  function apply(){
+    var p=pref(), dark=p==='dark'||(p==='auto'&&((window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches)||isNight(new Date())));
+    document.documentElement.dataset.theme=dark?'dark':'light';
+    document.documentElement.dataset.themePref=p;
+    var meta=document.querySelector('meta[name=theme-color]'); if(meta) meta.content=dark?'#0d141b':'#202a34';
+    return dark;
+  }
+  window.JPRTheme={get:pref,apply:apply,set:function(v){ try{ v==='auto'?localStorage.removeItem(KEY):localStorage.setItem(KEY,v); }catch(e){} apply(); }};
+  apply();
+  if(window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change',apply);
+  setInterval(apply,60000);
+  document.addEventListener('visibilitychange',function(){ if(!document.hidden) apply(); });
+})();
+</script>
 <style>
 @font-face{font-family:"Archivo";font-style:normal;font-weight:100 900;font-stretch:62% 125%;font-display:swap;src:url(fonts/archivo-latin-wdth-normal.woff2) format("woff2")}
 @font-face{font-family:"Archivo";font-style:italic;font-weight:100 900;font-stretch:62% 125%;font-display:swap;src:url(fonts/archivo-latin-wdth-italic.woff2) format("woff2")}
@@ -709,17 +748,15 @@ label.prog input[type=radio]{margin-top:4px;accent-color:var(--gold)}
 .lc-rng button.on{background:#fff;color:var(--ink);box-shadow:0 1px 3px rgba(20,30,40,.14)}
 .lc-plot{position:relative;touch-action:pan-y}
 .lc-svg{overflow:visible;cursor:crosshair}
-.lc-svg .s0{stop-color:var(--navy-3)} .lc-svg .s1{stop-color:var(--gold)}
-.lc-svg.ok .s1{stop-color:var(--ok)} .lc-svg.bad .s1{stop-color:var(--bad)}
+/* Degradado de la curva: azul marino → verde suave → dorado (siempre termina en dorado) */
 .lc-svg .gl{stroke:#eceff2;stroke-width:1;stroke-dasharray:2 5}
 .lc-svg .base{stroke:var(--steel-2);stroke-width:1.2;stroke-dasharray:5 5;opacity:.7}
 .lc-svg .base-t{font-size:16px;fill:var(--steel-2);font-weight:700}
-.lc-svg .ln{fill:none;stroke-width:3.2;stroke-linejoin:round;stroke-linecap:round}
-.lc-svg .dt{fill:#fff;stroke:var(--navy-3);stroke-width:1.6;opacity:.85}
-.lc-svg .dt.last{fill:var(--gold);stroke:#fff;stroke-width:2.5;opacity:1}
-.lc-svg.ok .dt.last{fill:var(--ok)} .lc-svg.bad .dt.last{fill:var(--bad)}
-.lc-svg .pulse{fill:var(--gold);opacity:.35;transform-box:fill-box;transform-origin:center;animation:lcp 2s ease-out infinite}
-.lc-svg.ok .pulse{fill:var(--ok)} .lc-svg.bad .pulse{fill:var(--bad)}
+.lc-svg .ln{fill:none;stroke-width:2.3;stroke-linejoin:round;stroke-linecap:round}
+.lc-svg .ln-glow{fill:none;stroke-width:8;stroke-linejoin:round;stroke-linecap:round;opacity:.16}
+.lc-svg .dt{fill:#fff;stroke-width:1.7;opacity:.95}
+.lc-svg .dt.last{fill:var(--gold-hi);stroke:#fff;stroke-width:2.5;opacity:1;filter:drop-shadow(0 0 5px rgba(201,163,92,.85))}
+.lc-svg .pulse{fill:var(--gold-hi);opacity:.35;transform-box:fill-box;transform-origin:center;animation:lcp 2s ease-out infinite}
 @keyframes lcp{0%{transform:scale(1);opacity:.4}100%{transform:scale(2.8);opacity:0}}
 .lc-svg .lc-tag text{font-size:17px;font-weight:800;fill:var(--steel)}
 .lc-svg .ax{font-size:16px;fill:var(--steel-2)}
@@ -728,6 +765,15 @@ label.prog input[type=radio]{margin-top:4px;accent-color:var(--gold)}
 .lc-tip{position:absolute;pointer-events:none;background:var(--navy);color:#fff;border-radius:10px;padding:6px 10px;font-size:12px;line-height:1.25;white-space:nowrap;box-shadow:0 6px 18px rgba(20,30,40,.25);display:flex;flex-direction:column;z-index:2}
 .lc-tip b{font-size:14px} .lc-tip span{opacity:.75}
 @media (prefers-reduced-motion:reduce){.lc-svg .pulse{animation:none;display:none}}
+/* Gráficas: solo la curva fina con degradado a dorado, dibujándose de inicio a fin al entrar */
+.lc-svg .yl{font-size:14px}
+@keyframes lcDraw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes lcFade{from{opacity:0}to{opacity:1}}
+.lc-svg.anim .ln,.lc-svg.anim .ln-glow{stroke-dasharray:1;animation:lcDraw 1.35s cubic-bezier(.4,0,.2,1) both}
+.lc-svg.anim .dt{animation:lcFade .35s ease both}
+.lc-svg.anim .lc-area{animation:lcFade .9s ease .35s both}
+@media (prefers-reduced-motion:reduce){.lc-svg.anim .ln,.lc-svg.anim .ln-glow,.lc-svg.anim .dt,.lc-svg.anim .lc-area{animation:none}}
+
 /* Adjuntos del chat: arrastrar y soltar, pegar o botón; vista previa antes de enviar */
 .attbar{flex:1 1 100%;display:flex;flex-wrap:wrap;gap:6px}
 .attbar.hidden{display:none}
@@ -848,6 +894,79 @@ main{padding:20px 16px}
 .scale button{border-radius:12px}
 .tick{border-radius:12px}
 @media (max-width:380px){ .card{padding:14px} .stat{padding:12px 10px 13px} .stat b{font-size:34px} }
+
+/* ---------- Modo noche (automático al atardecer / sistema, o fijo en Perfil) ---------- */
+html[data-theme=dark]{color-scheme:dark;
+  --chalk:#0d141b; --sheet:#16202a; --rule:rgba(201,163,92,.30); --rule-2:rgba(255,255,255,.09);
+  --ink:#edf1f4; --steel:#aeb9c4; --steel-2:#8493a1; --cream:#1c252e;
+  --gold:#c9a35c; --gold-soft:rgba(201,163,92,.18);
+  --ok:#5fc98d; --ok-soft:rgba(46,122,81,.28); --warn:#e0aa54; --warn-soft:rgba(165,102,28,.28);
+  --bad:#f08a76; --bad-soft:rgba(179,65,47,.30);
+  --gold-frame:rgba(201,163,92,.42);
+  --gold-wash:linear-gradient(180deg,rgba(201,163,92,.14),rgba(201,163,92,.045));
+  --card-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 8px 22px rgba(0,0,0,.35)}
+html[data-theme=dark] body::after{opacity:.05;mix-blend-mode:screen}
+html[data-theme=dark] .top,html[data-theme=dark] .tabs{background:#101922}
+html[data-theme=dark] h1,html[data-theme=dark] h2,html[data-theme=dark] h3,html[data-theme=dark] .sec-title,
+html[data-theme=dark] .empty b,html[data-theme=dark] .form-h,html[data-theme=dark] .exr-top b,
+html[data-theme=dark] .sum-head b,html[data-theme=dark] .htile b,html[data-theme=dark] .lc-v,
+html[data-theme=dark] .rnotes h4,html[data-theme=dark] .comp-sec summary,html[data-theme=dark] details summary,
+html[data-theme=dark] .exlist summary{color:#f2f5f7}
+html[data-theme=dark] a,html[data-theme=dark] .lnk{color:var(--gold-hi)}
+html[data-theme=dark] .card.tap:active{background:linear-gradient(180deg,rgba(201,163,92,.20),rgba(201,163,92,.08)),var(--sheet)}
+html[data-theme=dark] .list > .card{background:rgba(255,255,255,.03)}
+html[data-theme=dark] .badge.gold,html[data-theme=dark] .chip.gold,html[data-theme=dark] .lc-ch b{color:var(--gold-hi)}
+html[data-theme=dark] .badge.tt{background:var(--sheet)}
+html[data-theme=dark] .btn.light{background:var(--sheet);color:#f2f5f7;border-color:rgba(201,163,92,.6)}
+html[data-theme=dark] .btn.ghost{color:var(--gold-hi)}
+html[data-theme=dark] .btn.danger{background:var(--sheet);border-color:rgba(240,138,118,.55)}
+html[data-theme=dark] .mini{background:var(--sheet);color:var(--gold-hi)}
+html[data-theme=dark] .in,html[data-theme=dark] select.in,html[data-theme=dark] textarea.in,
+html[data-theme=dark] .scale button,html[data-theme=dark] .day,html[data-theme=dark] .exs,
+html[data-theme=dark] .meal,html[data-theme=dark] .obox,html[data-theme=dark] .tbl-wrap,
+html[data-theme=dark] .ntbl-wrap,html[data-theme=dark] .sheet,html[data-theme=dark] .bub,
+html[data-theme=dark] .iq-chip,html[data-theme=dark] .tick,html[data-theme=dark] .exswap-it,
+html[data-theme=dark] .reactpick button,html[data-theme=dark] .attchip,html[data-theme=dark] .fe-row,
+html[data-theme=dark] .hab-tick,html[data-theme=dark] .ob-tick,html[data-theme=dark] .auth .box,
+html[data-theme=dark] .tbl.prog td.ex,html[data-theme=dark] .composer .rec{background:#1a2632;color:var(--ink)}
+html[data-theme=dark] .in::placeholder{color:var(--steel-2)}
+html[data-theme=dark] .day-foot,html[data-theme=dark] .exs-foot,html[data-theme=dark] .calc,
+html[data-theme=dark] .iq-info,html[data-theme=dark] .upl-box,html[data-theme=dark] .notes-prev,
+html[data-theme=dark] .fe-q.info,html[data-theme=dark] .fe-row.info,html[data-theme=dark] .comp-row.past,
+html[data-theme=dark] .set-cn,html[data-theme=dark] .set.drop,html[data-theme=dark] .det-row.det-drop,
+html[data-theme=dark] .setnotes,html[data-theme=dark] .plz-r,html[data-theme=dark] .nudge-r{background:#131e28}
+html[data-theme=dark] .seg button.on,html[data-theme=dark] .scale button.on{color:#fff}
+html[data-theme=dark] .scale button.on{background:var(--gold);border-color:var(--gold);color:#141a20}
+html[data-theme=dark] .iq-chip.on{background:var(--gold);border-color:var(--gold);color:#141a20}
+html[data-theme=dark] .set .in{color:#f2f5f7}
+html[data-theme=dark] .set .in::placeholder{color:#5f6d7a}
+html[data-theme=dark] .opt.special{background:rgba(201,163,92,.10)}
+html[data-theme=dark] .calc-row.off,html[data-theme=dark] .swwarn{background:rgba(179,65,47,.16)}
+html[data-theme=dark] .ocalc,html[data-theme=dark] .okcal{color:var(--steel)}
+html[data-theme=dark] .chart .gl{stroke:rgba(255,255,255,.10)}
+html[data-theme=dark] .lc-svg .gl{stroke:rgba(255,255,255,.10)}
+html[data-theme=dark] .lc-svg .dt{fill:#16202a}
+html[data-theme=dark] .lc-svg .cd{fill:#16202a;stroke:var(--gold-hi)}
+html[data-theme=dark] .lc-rng{background:rgba(255,255,255,.07)}
+html[data-theme=dark] .lc-rng button.on{background:#263442;color:#fff;box-shadow:none}
+html[data-theme=dark] .bub.me{background:#263442;border-color:rgba(201,163,92,.4)}
+html[data-theme=dark] .toast{background:#263442}
+html[data-theme=dark] .vid{color:var(--gold-hi)}
+html[data-theme=dark] .upl-box{color:var(--gold-hi);border-color:rgba(201,163,92,.45)}
+html[data-theme=dark] .xfer b{color:#f2f5f7}
+html[data-theme=dark] .info{color:var(--gold-hi)}
+html[data-theme=dark] .tcal .t1{background:rgba(201,163,92,.12)} html[data-theme=dark] .tcal .t2{background:rgba(201,163,92,.22)}
+html[data-theme=dark] .tcal .t3{background:rgba(201,163,92,.38)}
+html[data-theme=dark] .exs.ss{border-color:rgba(120,150,240,.45)}
+html[data-theme=dark] .ss-round,html[data-theme=dark] .set-tag.ty-super,html[data-theme=dark] .chip.ty-super,
+html[data-theme=dark] .ty-pill.ty-super{background:rgba(43,92,214,.28);color:#a9c2ff}
+html[data-theme=dark] .set-tag.ty-bo,html[data-theme=dark] .chip.ty-bo,html[data-theme=dark] .ty-pill.ty-backoff{background:rgba(180,35,42,.30);color:#ffb3ab}
+html[data-theme=dark] .risk .rk2{color:#f0a35e} html[data-theme=dark] .risk .rk1{color:#e0c07a}
+html[data-theme=dark] .rtag.w{background:rgba(201,163,92,.20);color:var(--gold-hi)}
+html[data-theme=dark] .ntbl tr:nth-child(even) td{background:rgba(255,255,255,.03)}
+html[data-theme=dark] .avatar.avph{background:#263442}
+html[data-theme=dark] .paycard.bad{background:rgba(179,65,47,.14)}
+html[data-theme=dark] .ckhead{background:var(--sheet)}
 </style>
 </head>
 <body>

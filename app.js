@@ -1326,6 +1326,22 @@ async function render(){
   updateBadges();
 }
 
+
+/* Modo noche: el ajuste vive en este móvil (localStorage jpr-theme, lo aplica
+   el script de index.html antes de pintar). Automático = modo oscuro del
+   iPhone (que cambia al atardecer si está en automático) o puesta de sol
+   aproximada por fecha/zona, sin pedir ubicación. */
+const themePref = () => (window.JPRTheme ? JPRTheme.get() : 'auto');
+const themeCardHTML = () => `
+    <div class="sec-title">Modo noche</div>
+    <div class="card"><label class="f">Aspecto de la app<select class="in" name="jprtheme">
+      <option value="auto" ${themePref() === 'auto' ? 'selected' : ''}>Automático (oscuro al ponerse el sol)</option>
+      <option value="light" ${themePref() === 'light' ? 'selected' : ''}>Claro siempre</option>
+      <option value="dark" ${themePref() === 'dark' ? 'selected' : ''}>Oscuro siempre</option></select></label>
+      <p class="tiny muted" style="margin:6px 0 0">En automático sigue el modo oscuro de tu móvil y la puesta de sol aproximada de tu zona. Se guarda en este móvil.</p></div>`;
+const themeMount = () => { const t = document.querySelector('[name=jprtheme]');
+  if (t) t.onchange = () => { if (window.JPRTheme) JPRTheme.set(t.value); toast(t.value === 'auto' ? 'Modo noche automático' : t.value === 'dark' ? 'Modo oscuro siempre' : 'Modo claro siempre'); }; };
+
 /* ---------- Idioma del cliente ----------
    El coach escribe en español. Si el cliente elige otro idioma, todo lo que sale en pantalla (menús, botones, planes,
    avisos y mensajes del coach) se traduce al vuelo con DeepL. Cada frase se traduce una sola vez: queda guardada
@@ -1477,9 +1493,9 @@ function lcSmooth(P){
     d += `C${(P[i][0] + h).toFixed(1)},${(P[i][1] + t[i] * h).toFixed(1)} ${(P[i + 1][0] - h).toFixed(1)},${(P[i + 1][1] - t[i + 1] * h).toFixed(1)} ${P[i + 1][0].toFixed(1)},${P[i + 1][1].toFixed(1)}`; }
   return d;
 }
-function lcInner(cfg, r){
+function lcInner(cfg, r, anim = true){
   const {unit, decimals, good} = cfg, all = cfg.pts, pts = lcSlice(all, r), id = 'lc' + (++lcSeq);
-  const W = 600, H = 220, L = 10, R = 16, T = 24, B = 30;
+  const W = 600, H = 230, L = 48, R = 16, T = 26, B = 32;
   const xs = pts.map(p => parseDate(p.x).getTime()), ys = pts.map(p => p.y);
   let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) x1 = x0 + 1;
   let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * .22 || 1; y0 -= pad; y1 += pad * .8;
@@ -1491,7 +1507,12 @@ function lcInner(cfg, r){
   const arrow = ch > 0 ? '▲' : ch < 0 ? '▼' : '•';
   const pct = first ? Math.abs(ch / first * 100) : null;
   const iMax = ys.indexOf(Math.max(...ys)), iMin = ys.indexOf(Math.min(...ys));
-  const grid = [.25, .5, .75].map(f => `<line class="gl" x1="${L}" x2="${W - R}" y1="${(T + f * (H - T - B)).toFixed(1)}" y2="${(T + f * (H - T - B)).toFixed(1)}"/>`).join('');
+  const grid = [0, .25, .5, .75, 1].map(f => { const gy = T + f * (H - T - B), gv = y1 - f * (y1 - y0);
+    return `<line class="gl" x1="${L}" x2="${W - R}" y1="${gy.toFixed(1)}" y2="${gy.toFixed(1)}"/><text class="ax yl" x="${L - 7}" y="${(gy + 5).toFixed(1)}" text-anchor="end">${fmtNum(gv, decimals)}</text>`; }).join('');
+  // Color de cada punto según su avance: rojo al inicio → verde → dorado al final
+  const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const dotCol = t => { const c = t < .5 ? mix([207, 58, 42], [46, 158, 91], t * 2) : mix([46, 158, 91], [201, 163, 92], (t - .5) * 2);
+    return `rgb(${c.join(',')})`; };
   const ranges = [['1', '1M'], ['3', '3M'], ['6', '6M'], ['all', 'Todo']].filter(([k]) => k === 'all' || all.some(p => p.x < lcSlice(all, k)[0].x));
   const tag = (i, cls) => { const [x, y] = P[i], up = cls === 'mx'; return `<g class="lc-tag ${cls}"><text x="${Math.min(Math.max(x, 30), W - 30).toFixed(1)}" y="${(up ? y - 10 : y + 18).toFixed(1)}" text-anchor="middle">${fmtNum(pts[i].y, decimals)}</text></g>`; };
   return `
@@ -1502,17 +1523,28 @@ function lcInner(cfg, r){
     </div>
     ${ranges.length > 1 ? `<div class="lc-rng">${ranges.map(([k, l]) => `<button type="button" class="${k === r ? 'on' : ''}" data-lcr="${k}">${l}</button>`).join('')}</div>` : ''}
     <div class="lc-plot">
-    <svg class="chart lc-svg ${tone}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfica">
+    <svg class="chart lc-svg ${tone}${anim ? ' anim' : ''}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfica">
       <defs>
-        <linearGradient id="${id}a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s1" stop-opacity=".30"/><stop offset=".7" class="s1" stop-opacity=".06"/><stop offset="1" class="s1" stop-opacity="0"/></linearGradient>
-        <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient>
+        <linearGradient id="${id}l" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#cf3a2a"/><stop offset=".5" stop-color="#2e9e5b"/>
+          <stop offset=".82" stop-color="#b08a45"/><stop offset="1" stop-color="#d9b264"/>
+        </linearGradient>
+        <linearGradient id="${id}a" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#cf3a2a" stop-opacity=".34"/><stop offset=".5" stop-color="#2e9e5b" stop-opacity=".30"/>
+          <stop offset="1" stop-color="#c9a35c" stop-opacity=".40"/>
+        </linearGradient>
+        <linearGradient id="${id}f" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#fff"/><stop offset=".7" stop-color="#fff" stop-opacity=".55"/><stop offset="1" stop-color="#fff" stop-opacity=".08"/>
+        </linearGradient>
+        <mask id="${id}m"><rect x="${L}" y="${T - 14}" width="${W - L - R}" height="${H - T - B + 14}" fill="url(#${id}f)"/></mask>
       </defs>
       ${grid}
       <line class="base" x1="${L}" x2="${W - R}" y1="${Y(first).toFixed(1)}" y2="${Y(first).toFixed(1)}"/>
       <text class="base-t" x="${W - R}" y="${(Y(first) + (Y(first) > H - B - 14 ? -6 : 14)).toFixed(1)}" text-anchor="end">inicio ${fmtNum(first, decimals)}</text>
-      <path d="${area}" fill="url(#${id}a)"/>
-      <path class="ln" d="${d}" style="stroke:url(#${id}l)"/>
-      ${P.length <= 40 ? P.slice(0, -1).map(([x, y]) => `<circle class="dt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3"/>`).join('') : ''}
+      <path class="lc-area" d="${area}" fill="url(#${id}a)" mask="url(#${id}m)"/>
+      <path class="ln-glow" pathLength="1" d="${d}" style="stroke:url(#${id}l)"/>
+      <path class="ln" pathLength="1" d="${d}" style="stroke:url(#${id}l)"/>
+      ${P.length <= 40 ? P.slice(0, -1).map(([x, y], i) => `<circle class="dt" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.6" style="stroke:${dotCol(P.length > 2 ? i / (P.length - 1) : 0)};animation-delay:${Math.round(i / Math.max(P.length - 1, 1) * 1150)}ms"/>`).join('') : ''}
       ${pts.length > 2 && iMax > 0 && iMax !== pts.length - 1 ? tag(iMax, 'mx') : ''}${pts.length > 2 && iMin > 0 && iMin !== pts.length - 1 && iMin !== iMax ? tag(iMin, 'mn') : ''}
       <circle class="pulse" cx="${P.at(-1)[0].toFixed(1)}" cy="${P.at(-1)[1].toFixed(1)}" r="6"/>
       <circle class="dt last" cx="${P.at(-1)[0].toFixed(1)}" cy="${P.at(-1)[1].toFixed(1)}" r="5.5"/>
@@ -1526,13 +1558,13 @@ function lcBind(){
   if (window._lcBound) return; window._lcBound = true;
   document.addEventListener('click', e => {
     const b = e.target.closest('.lc [data-lcr]'); if (!b) return;
-    const box = b.closest('.lc'); box.innerHTML = lcInner(JSON.parse(box.dataset.lc), b.dataset.lcr);
+    const box = b.closest('.lc'); box.innerHTML = lcInner(JSON.parse(box.dataset.lc), b.dataset.lcr, false);
   });
   const move = e => {
     const svg = e.target.closest?.('.lc-svg'); if (!svg) return;
     const box = svg.closest('.lc'), cfg = JSON.parse(box.dataset.lc), r = box.querySelector('[data-lcr].on')?.dataset.lcr || 'all';
     const pts = lcSlice(cfg.pts, r), rc = svg.getBoundingClientRect(), vx = (e.clientX - rc.left) / rc.width * 600;
-    const W = 600, H = 220, L = 10, R = 16, T = 24, B = 30, xs = pts.map(p => parseDate(p.x).getTime()), ys = pts.map(p => p.y);
+    const W = 600, H = 230, L = 48, R = 16, T = 26, B = 32, xs = pts.map(p => parseDate(p.x).getTime()), ys = pts.map(p => p.y);
     let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) x1 = x0 + 1;
     let y0 = Math.min(...ys), y1 = Math.max(...ys); const pad = (y1 - y0) * .22 || 1; y0 -= pad; y1 += pad * .8;
     const X = x => L + (x - x0) / (x1 - x0) * (W - L - R), Y = y => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
@@ -1543,7 +1575,7 @@ function lcBind(){
     const dv = k ? ys[k] - ys[k - 1] : null;
     tip.innerHTML = `<b>${fmtNum(ys[k], cfg.decimals)}${cfg.unit ? ' ' + esc(cfg.unit) : ''}</b><span>${fmtDate(pts[k].x, {day: 'numeric', month: 'short', year: '2-digit'})}${dv != null && Math.abs(dv) > 1e-9 ? ` · ${dv > 0 ? '+' : '−'}${fmtNum(Math.abs(dv), cfg.decimals)}` : ''}</span>`;
     tip.style.display = ''; const px = cx / 600 * rc.width, tw = tip.offsetWidth;
-    tip.style.left = Math.min(Math.max(px - tw / 2, 0), rc.width - tw) + 'px'; tip.style.top = Math.max(cy / 220 * rc.height - 52, -6) + 'px';
+    tip.style.left = Math.min(Math.max(px - tw / 2, 0), rc.width - tw) + 'px'; tip.style.top = Math.max(cy / 230 * rc.height - 52, -6) + 'px';
   };
   const hide = e => { const svg = e.target.closest?.('.lc-svg'); if (!svg) return; const box = svg.closest('.lc');
     svg.querySelector('.lc-cur').style.display = 'none'; box.querySelector('.lc-tip').style.display = 'none'; };
@@ -2502,6 +2534,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
   const [ncl, nhov] = await Promise.all([api.clients().catch(() => []), api.healthOverview().catch(() => ({links: []}))]);
   return shell('Perfil', `
   <div class="card item"><div class="avatar lg">${esc(initials(S.me.full_name))}</div><div><h2>${esc(S.me.full_name)}</h2><div class="muted small">${esc(S.me.email || '')}</div><span class="badge navy">Coach</span></div></div>
+  ${themeCardHTML()}
   <div class="sec-title">Tu biblioteca</div>
   <div class="card stack">
     <button class="btn light block" data-act="openTpl">${icon('copy')} Plantillas de entreno (${tplAll().length})</button>
@@ -2594,6 +2627,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <p class="tiny muted center" style="margin-top:10px">Versión ${APP_VERSION}</p>
   </div>`, {sub: CFG.BRAND, tabs: coachTabs('coachProfile')}); };
 VIEWS.coachProfile.mount = () => {
+  themeMount();
   const fp = $('#fPayCfg');
   if (fp) fp.onsubmit = async e => {
     e.preventDefault();
@@ -5541,6 +5575,7 @@ VIEWS.profile = async () => {
     <div class="sec-title">Idioma</div>
     <div class="card"><label class="f">Idioma de la app y de tus planes${langSelectHTML(c.lang, 'mylang')}</label>
       <p class="tiny muted" style="margin:6px 0 0">Tu coach escribe en español: los planes y sus mensajes se traducen solos. La primera vez puede tardar unos segundos.</p></div>
+    ${themeCardHTML()}
     <div class="sec-title">Tus datos</div>
     <form class="stack" id="fMe">
       <label class="f">Nombre y apellidos<input class="in" name="full_name" value="${esc(c.full_name)}"></label>
@@ -5558,6 +5593,7 @@ VIEWS.profile = async () => {
     </div>`, {tabs: clientTabs('profile'), sub: CFG.BRAND});
 };
 VIEWS.profile.mount = () => {
+  themeMount();
   const av = document.querySelector('[data-avatar]');
   if (av) av.onchange = async () => {
     const file = av.files && av.files[0]; if (!file) return;
