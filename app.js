@@ -5537,7 +5537,7 @@ VIEWS.profile = async () => {
     ${healthCardHTML(hlink)}
     ${pushCardHTML(pst)}
     ${itk !== undefined ? `<div class="card tap item" data-act="iqEdit" style="margin-top:10px"><span class="mini">${icon('edit')}</span><div class="grow"><b>${itk?.status === 'submitted' ? 'Mis datos de inicio' : 'Rellenar mis datos de inicio'}</b>
-      <div class="small muted">${itk?.status === 'submitted' ? 'Lo que contestaste al empezar: revísalo o corrige algún error' : itk ? 'Lo tienes a medias: sigue donde lo dejaste' : 'Tu salud, tus horarios y cómo comes, para ajustar tu plan'}</div></div><span class="chev">›</span></div>` : ''}
+      <div class="small muted">${itk?.status === 'submitted' ? 'Lo que contestaste al empezar, para consultarlo' : itk ? 'Lo tienes a medias: sigue donde lo dejaste' : 'Tu salud, tus horarios y cómo comes, para ajustar tu plan'}</div></div><span class="chev">›</span></div>` : ''}
     <div class="sec-title">Idioma</div>
     <div class="card"><label class="f">Idioma de la app y de tus planes${langSelectHTML(c.lang, 'mylang')}</label>
       <p class="tiny muted" style="margin:6px 0 0">Tu coach escribe en español: los planes y sus mensajes se traducen solos. La primera vez puede tardar unos segundos.</p></div>
@@ -5545,8 +5545,9 @@ VIEWS.profile = async () => {
     <form class="stack" id="fMe">
       <label class="f">Nombre y apellidos<input class="in" name="full_name" value="${esc(c.full_name)}"></label>
       <div class="grid2"><label class="f">Teléfono<input class="in" name="phone" type="tel" value="${esc(c.phone)}"></label>
-      <label class="f">Altura (cm)<input class="in" name="height_cm" inputmode="decimal" value="${esc(c.height_cm)}"></label></div>
-      <label class="f">Fecha de nacimiento<input class="in" name="birth_date" type="date" value="${esc(c.birth_date)}"></label>
+      <label class="f">Altura (cm)<input class="in" name="height_cm" inputmode="decimal" value="${esc(c.height_cm)}" ${itk?.status === 'submitted' ? 'disabled' : ''}></label></div>
+      <label class="f">Fecha de nacimiento<input class="in" name="birth_date" type="date" value="${esc(c.birth_date)}" ${itk?.status === 'submitted' ? 'disabled' : ''}></label>
+      ${itk?.status === 'submitted' ? '<p class="tiny muted" style="margin:-4px 0 0">Tu altura y tu fecha de nacimiento son datos de inicio: si algo está mal, dímelo por el chat y lo actualizo yo.</p>' : ''}
       <button class="btn block" type="submit">Guardar</button>
     </form>
     <div class="stack" style="margin-top:14px">
@@ -5570,8 +5571,10 @@ VIEWS.profile.mount = () => {
     catch(err){ toast(err.message); ls.disabled = false; } };
   const f = $('#fMe');
   f.onsubmit = async e => {
-    e.preventDefault(); const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
-    if (!validBirthDate(fd.birth_date)) return toast('Revisa tu fecha de nacimiento.', 4000);
+    e.preventDefault(); const fd = Object.fromEntries(new FormData(f));
+    // Altura y nacimiento deshabilitados (datos de inicio enviados) no viajan en el FormData: no se tocan
+    if ('height_cm' in fd) fd.height_cm = num(fd.height_cm);
+    if ('birth_date' in fd && !validBirthDate(fd.birth_date)) return toast('Revisa tu fecha de nacimiento.', 4000);
     try { S.me = await api.updateProfile(S.me.id, fd, false); toast('Datos guardados'); render(); } catch(err){ toast(err.message); }
   };
 };
@@ -7714,6 +7717,18 @@ function ifFieldHTML(f, a){
   }
   return '';
 }
+/* Datos de inicio ya enviados: el cliente los consulta, no los toca.
+   Solo el coach los corrige desde la ficha (iqCoachEdit). */
+const ifReadOnly = d => !!(d?._sub && !d._coach);
+function ifFieldReadHTML(f, a){
+  if (!ifVisible(f, a)) return '';
+  if (f.t === 'info') return `<p class="small muted iq-info">${esc(f.l)}</p>`;
+  const v = f.t === 'photos'
+    ? ['frente', 'perfil', 'espalda'].map(p => `${cap(p)}: ${(a.photos || {})[p] ? 'subida ✓' : 'sin subir'}`).join(' · ')
+    : ifVal(f, a[f.k]);
+  return `<div class="iq" data-q="${f.k}"><div class="iq-l">${esc(f.l)}</div>
+    <div class="small" style="white-space:pre-wrap">${v ? esc(v) : '<span class="muted">Sin contestar</span>'}</div></div>`;
+}
 VIEWS.intake = async () => {
   if (S.p.cid && (!S.draft || !S.draft._intake)){
     // Coach: rellena o corrige los datos de inicio de un cliente (clientes antiguos, datos que faltan)
@@ -7742,7 +7757,7 @@ VIEWS.intake = async () => {
   const d = S.draft, st = IFS()[d.step], n = IFS().length, last = d.step === n - 1, free = !S.intakeReq;
   const navBtns = d._sub
     ? `<div class="grid2" style="margin-top:14px"><button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button><button class="btn light" data-act="iqNext" ${last ? 'disabled' : ''}>Siguiente</button></div>
-      <button class="btn gold block" data-act="iqUpdate" style="margin-top:10px">${icon('check')} Guardar cambios</button>`
+      ${d._coach ? `<button class="btn gold block" data-act="iqUpdate" style="margin-top:10px">${icon('check')} Guardar cambios</button>` : ''}`
     : `<div class="grid2" style="margin-top:14px"><button class="btn light" data-act="iqBack" ${d.step === 0 ? 'disabled' : ''}>Atrás</button>
       ${last ? `<button class="btn gold" data-act="iqSend">${icon('send')} Enviar</button>` : `<button class="btn gold" data-act="iqNext">Siguiente</button>`}</div>`;
   if (d._coach) return shell('Datos de inicio', `
@@ -7753,13 +7768,13 @@ VIEWS.intake = async () => {
     <div class="card stack">${st.f.map(f => ifFieldHTML(f, d.a)).join('')}</div>
     ${navBtns}`, {backBtn: true, sub: d._cname || 'Cliente'});
   return shell(d._sub ? 'Mis datos de inicio' : 'Formulario de inicio', `
-    ${d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Aquí tienes lo que contestaste al empezar. Si algo está mal o ha cambiado, corrígelo y pulsa <b>Guardar cambios</b> (puedes hacerlo desde cualquier paso). A ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} le llega un aviso con lo que has cambiado.</div>` : ''}
+    ${d._sub ? `<div class="card cream small" style="margin-bottom:12px">Aquí tienes lo que contestaste al empezar. Si algo ha cambiado, dímelo por el chat y lo actualizo yo.</div>` : ''}
     ${!d._sub && d.step === 0 ? `<div class="card cream small" style="margin-bottom:12px">Para hacerte un plan que puedas seguir de verdad, primero necesito conocerte: cómo comes ahora, tus horarios, tu salud y lo que te gusta. Contesta con sinceridad, aquí no hay respuestas buenas ni malas. Son unos 10 minutos y se guarda solo: si lo dejas a medias, sigues luego donde lo dejaste.<br><br><b>Y una cosa importante desde el principio:</b> las revisiones se hacen por la app, con tu check-in y tu progreso, y conmigo hablas por el chat de la app. Por WhatsApp no hago revisiones.</div>` : ''}
     <div class="iq-prog"><div style="width:${Math.round((d.step + 1) / n * 100)}%"></div></div>
     <div class="ck-step"><span>${d.step + 1}</span>${esc(st.t)}<small class="muted" style="margin-left:auto;font-weight:600;font-size:13px">Paso ${d.step + 1} de ${n}</small></div>
-    <div class="card stack">${st.f.map(f => ifFieldHTML(f, d.a)).join('')}${last && !d._sub ? ifAppRuleHTML(d.a) : ''}</div>
+    <div class="card stack">${st.f.map(f => ifReadOnly(d) ? ifFieldReadHTML(f, d.a) : ifFieldHTML(f, d.a)).join('')}${last && !d._sub ? ifAppRuleHTML(d.a) : ''}</div>
     ${navBtns}
-    <p class="tiny muted center" style="margin-top:10px">Los campos con <i class="req">*</i> son obligatorios.${d._sub ? '' : ` Cuando lo envíes, ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} empieza a preparar tu plan.`}</p>
+    ${d._sub ? '' : `<p class="tiny muted center" style="margin-top:10px">Los campos con <i class="req">*</i> son obligatorios. Cuando lo envíes, ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} empieza a preparar tu plan.</p>`}
     ${free ? '' : '<button class="btn ghost block" data-act="logout" style="margin-top:4px">Cerrar sesión</button>'}
   `, free ? {backBtn: true, sub: CFG.BRAND} : {sub: CFG.BRAND});
 };
@@ -7772,6 +7787,7 @@ function ifSaveSoon(now){
   if (now) return go_() || null; ifTimer = setTimeout(go_, 1500);
 }
 VIEWS.intake.mount = () => {
+  if (ifReadOnly(S.draft)) return;
   document.querySelectorAll('[data-iq]').forEach(el => {
     const ev = el.type === 'checkbox' ? 'change' : 'input';
     el.addEventListener(ev, () => { S.draft.a[el.dataset.iq] = el.type === 'checkbox' ? el.checked : el.value; ifSaveSoon(); });
@@ -7794,15 +7810,15 @@ function ifGoMissing(f){
   const el = document.querySelector(`[data-q="${f.k}"]`); if (el){ el.classList.add('miss'); el.scrollIntoView({behavior: 'smooth', block: 'center'}); }
 }
 const intakeActs = {
-  iqPick(el){ const d = S.draft; d.a[el.dataset.k] = el.dataset.v; ifSaveSoon(); render(); },
+  iqPick(el){ const d = S.draft; if (ifReadOnly(d)) return; d.a[el.dataset.k] = el.dataset.v; ifSaveSoon(); render(); },
   iqToggle(el){
-    const d = S.draft, k = el.dataset.k, v = el.dataset.v; let cur = [...(d.a[k] || [])];
+    const d = S.draft; if (ifReadOnly(d)) return; const k = el.dataset.k, v = el.dataset.v; let cur = [...(d.a[k] || [])];
     if (cur.includes(v)) cur = cur.filter(x => x !== v);
     else cur = NONE.includes(v) ? [v] : [...cur.filter(x => !NONE.includes(x)), v];
     d.a[k] = cur; ifSaveSoon(); render();
   },
   iqNext(){
-    const d = S.draft, miss = !d._coach && ifMissing(d.step, d.a); if (miss) return ifGoMissing(miss);
+    const d = S.draft, miss = !d._coach && !ifReadOnly(d) && ifMissing(d.step, d.a); if (miss) return ifGoMissing(miss);
     d.step++; ifSaveSoon(true); S.nav = true; window.scrollTo(0, 0); render();
   },
   iqBack(){ const d = S.draft; if (d.step > 0){ d.step--; ifSaveSoon(true); S.nav = true; window.scrollTo(0, 0); render(); } },
@@ -7833,6 +7849,7 @@ const intakeActs = {
   async iqUpdate(el){
     const d = S.draft, a = d.a, id = d._cid || S.me.id;
     if (d._coach) return intakeCoachSave(el);
+    if (ifReadOnly(d)) return toast('Si algo ha cambiado, dímelo por el chat y lo actualizo yo.', 4000);
     for (let s = 0; s < IFS().length; s++){ const miss = ifMissing(s, a); if (miss){ if (s !== d.step){ d.step = s; S.nav = true; await render(); } return ifGoMissing(miss); } }
     const tr = ifTr(), ch = [];
     IFS().forEach(st => st.f.forEach(f => { if (!f.k || f.t === 'photos' || !ifVisible(f, a, tr)) return;
