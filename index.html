@@ -474,6 +474,12 @@ label.btn{cursor:pointer}
 .paycard{border-top:4px solid var(--gold)}
 .paycard.bad{border-top-color:var(--bad);background:#fdf5f3}
 .paycard .badge{flex:0 0 auto}
+/* Pastilla Toca pagar: bombita con pulso suave, llama sin agredir */
+.pay-pill{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;border:1px solid rgba(201,163,92,.75);background:linear-gradient(180deg,rgba(217,164,65,.28),rgba(201,163,92,.14));color:var(--ink);font-weight:800;font-size:13px;padding:7px 12px;border-radius:999px;cursor:pointer;box-shadow:0 4px 14px rgba(156,122,60,.25);animation:payPillPulse 2.2s ease-in-out infinite}
+.pay-bomb{display:inline-block;font-size:17px;line-height:1;transform-origin:50% 80%;animation:payBombWiggle 2.2s ease-in-out infinite}
+@keyframes payPillPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.045)}}
+@keyframes payBombWiggle{0%,100%{transform:rotate(0)}12%{transform:rotate(-9deg)}24%{transform:rotate(8deg)}36%{transform:rotate(-5deg)}48%{transform:rotate(0)}}
+@media (prefers-reduced-motion:reduce){.pay-pill,.pay-bomb{animation:none}}
 .paycard b[style]{font-style:italic;font-stretch:72%;font-weight:800}
 
 @media (min-width:700px){ main{padding:24px 20px} }

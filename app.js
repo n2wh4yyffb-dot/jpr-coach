@@ -5106,8 +5106,8 @@ VIEWS.today = async () => {
   S.cache.hab = {hist: habHist, auto: habA};
   const obD = await onboardingData(S.me, {logs, mets, picks: habRows});
   return shell('Hoy', `
-    <div style="margin-bottom:10px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
-      ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>
+    <div class="row between" style="margin-bottom:10px;gap:10px;align-items:flex-start"><div><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
+      ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>${payDuePill(bill)}</div>
     ${missHTML(miss)}${payBanner(bill)}
     <div class="sec-title" style="margin-top:10px">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
     ${tr ? `<div class="sec-title">Entreno de hoy</div>${sessResumeHTML(S.me.id)}${trainCard}` : ''}
@@ -5781,7 +5781,7 @@ VIEWS.profile = async () => {
   const [bill, pays, hlink, pst, , itk] = await Promise.all([softLoad(api.billing(c.id), 'tu estado de pago', null, miss), softLoad(api.payments(c.id), 'tu historial de pagos', [], miss), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c]), api.intake(c.id).catch(() => undefined)]);
   return shell('Perfil', missHTML(miss) + `
     <div class="card item"><label class="avpick" title="Cambiar foto de perfil">${avatarHTML(c, 'lg')}<span class="avcam">${icon('camera')}</span><input type="file" accept="image/*" hidden data-avatar></label>
-      <div class="grow"><h2>${esc(c.full_name)}</h2><div class="muted small">${esc(c.email || '')}</div>
+      <div class="grow"><div class="row between" style="gap:10px;align-items:flex-start"><h2>${esc(c.full_name)}</h2>${payDuePill(bill, payCfg().mode === 'transfer' ? 'payTransfer' : 'payNow')}</div><div class="muted small">${esc(c.email || '')}</div>
         <div class="row" style="gap:12px;margin-top:4px"><button class="lnk" data-act="avatarPick">${c.avatar_path ? 'Cambiar foto' : 'Poner foto de perfil'}</button>${c.avatar_path ? '<button class="lnk" data-act="avatarDel">Quitar</button>' : ''}</div></div></div>
     ${progOf(c.id, bill?.plan_name) ? `<div class="card cream" style="margin-top:10px"><div class="small muted">Tu programa</div><b>${esc(progOf(c.id, bill?.plan_name))}</b></div>` : ''}
     ${c.goal ? `<div class="card cream" style="margin-top:10px"><div class="small muted">Tu objetivo</div><b>${esc(c.goal)}</b></div>` : ''}
@@ -6664,6 +6664,17 @@ function payState(b){
   if (b.status === 'canceled') return {k:'canceled', short:'Cancelado', cls:'warn', label:'Suscripción cancelada'};
   if (b.manual_until) return {k:'pending', short:'Toca pagar', cls:'gold', label:`Pagado hasta el ${fmtDate(b.manual_until, {day:'numeric', month:'long'})}. ${splitOf(b.client_id) ? 'Toca el siguiente plazo' : 'Toca renovar'}`};
   return {k:'pending', short:'Sin pagar', cls:'gold', label:'Pendiente del primer pago'};
+}
+/* Pastilla «Toca pagar» arriba del inicio/perfil del cliente, solo con plazo
+   vencido de verdad: pagado hasta (manual_until) ya pasado o cobro fallido.
+   Al día, sin plan o primer pago sin fecha: no sale. El fin de bloque solo
+   no basta, porque puede estar pagado. Bombita animada suave, amable. */
+function payDuePill(b, act){
+  if (!b || !b.amount_cents) return '';
+  const due = (b.manual_until && b.manual_until < today() && !['active','trialing','paid_once'].includes(b.status))
+    || ['past_due','unpaid'].includes(b.status);
+  if (!due) return '';
+  return `<button class="pay-pill" data-act="${act || 'tab'}" ${act ? '' : 'data-v="profile"'} aria-label="Toca pagar, ver cómo pagar"><span class="pay-bomb" aria-hidden="true">💣</span> Toca pagar</button>`;
 }
 function payBanner(b){
   const ps = payState(b);
