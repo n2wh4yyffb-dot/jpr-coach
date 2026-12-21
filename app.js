@@ -218,6 +218,10 @@ function checkinWindow(cid, on = today()){
   return {start: isoOf(st), back, dueToday: back === 0, dow, day: DOW[dow], every: f.every, next: isoOf(nx)};
 }
 const isCheckin = m => m && (m.weight_kg != null || m.waist_cm != null) && (m.sleep != null || m.energy != null);
+/* Escala del check-in (dieta/sueño/estrés/energía): hasta el 21-12-2026 era 1-5 y desde
+   entonces 1-10. Los registros antiguos se muestran tal cual con su /5, sin reinterpretar:
+   un valor >5 o la nota «Dieta x/10» marca el registro nuevo, y la fecha cubre el resto. */
+const ckScaleMax = m => !m ? 10 : ([m.sleep, m.stress, m.energy].some(v => num(v) > 5) || /Dieta \d+\/10/.test(m.notes || '') || String(m.date || '') >= '2026-12-22' ? 10 : 5);
 const checkinOf = (mets, w = checkinWindow(S.me?.id)) => [...mets].reverse().find(m => m.date >= w.start && isCheckin(m)) || null;
 /* Bloque del cliente: el coach pone en la Ficha la fecha de inicio y la duración
    (client_start {clientId: {start: 'AAAA-MM-DD', weeks: 4 | 12 | 24 | 0}}; 0 = sin duración).
@@ -1332,7 +1336,7 @@ function seed(){
       entries: day.exercises.slice(0,3).map(e => { const base = parseFloat(e.load) || 10; return {exercise: e.name, sets: Array.from({length: +e.sets || 3}, () => ({reps: String(parseInt(e.reps) || 10), kg: String(base + prog)}))}; })});
   }
   const mets = [];
-  for (let k = 56; k >= 0; k -= 7){ const i = (56 - k) / 7; mets.push({id: uid(), client_id:'demo-ana', date: d(k), weight_kg: +(72.4 - i*0.45 + (i%2 ? .2 : 0)).toFixed(1), waist_cm: +(84 - i*0.6).toFixed(1), hip_cm: +(102 - i*0.3).toFixed(1), body_fat: +(29 - i*0.35).toFixed(1), visceral_fat: +(7 - i*0.15).toFixed(1), muscle_kg: +(24.1 + i*0.12).toFixed(1), height_cm: i === 0 ? 165 : undefined, sleep: 3 + (i%2), stress: 3, energy: 3 + (i>4?1:0), created_at: ts(k)}); }
+  for (let k = 56; k >= 0; k -= 7){ const i = (56 - k) / 7; mets.push({id: uid(), client_id:'demo-ana', date: d(k), weight_kg: +(72.4 - i*0.45 + (i%2 ? .2 : 0)).toFixed(1), waist_cm: +(84 - i*0.6).toFixed(1), hip_cm: +(102 - i*0.3).toFixed(1), body_fat: +(29 - i*0.35).toFixed(1), visceral_fat: +(7 - i*0.15).toFixed(1), muscle_kg: +(24.1 + i*0.12).toFixed(1), height_cm: i === 0 ? 165 : undefined, sleep: 6 + (i%2), stress: 5, energy: 6 + (i>4?1:0), created_at: ts(k)}); }
   for (let k = 21; k >= 0; k -= 7){ const i = (21-k)/7; mets.push({id: uid(), client_id:'demo-luis', date: d(k), weight_kg: +(74 + i*0.3).toFixed(1), created_at: ts(k)}); }
   logs.push({id: uid(), client_id:'demo-luis', plan_id:null, day_name:'Torso', date: d(9), entries:[{exercise:'Press banca', sets:[{reps:'8', kg:'60'},{reps:'8', kg:'60'}]}], created_at: ts(9)});
   const opt = (...o) => o;
@@ -3003,7 +3007,7 @@ function lastCheckinHTML(c, mets){
   const ck = [...mets].reverse().find(isCheckin); if (!ck) return '';
   const prev = [...mets].reverse().find(m => m.date < ck.date && m.weight_kg != null);
   const dw = ck.weight_kg != null && prev ? num(ck.weight_kg) - num(prev.weight_kg) : null;
-  const sc = [['Sueño', ck.sleep], ['Estrés', ck.stress], ['Energía', ck.energy]].filter(x => x[1] != null).map(([l, v]) => `${l} ${v}/5`).join(' · ');
+  const sc = [['Sueño', ck.sleep], ['Estrés', ck.stress], ['Energía', ck.energy]].filter(x => x[1] != null).map(([l, v]) => `${l} ${v}/${ckScaleMax(ck)}`).join(' · ');
   const w = checkinWindow(c.id), due = ck.date < w.start, pinned = ckPinned(ckPendingAll()[c.id], ck.date);
   return `<div class="sec-title">Última revisión</div><div class="card stack">
     <div class="row between"><b>${esc(cap(fmtDate(ck.date, {weekday:'long', day:'numeric', month:'long'})))}</b><span>${pinned ? '<span class="ck-tag">📌 Te falta terminarla</span>' : ''}<span class="ck-tag ${due ? '' : 'ok'}">${due ? 'Toca nueva' : 'Al día'}</span></span></div>
@@ -5232,7 +5236,7 @@ VIEWS.checkin = async () => {
   const m = S.draft, prev = m._prev;
   const lastPhoto = (await api.photos(S.me.id).catch(() => []))[0]?.date;
   const pw = ruleOf(S.me.id)?.photos || 2, photosDue = !lastPhoto || daysAgo(lastPhoto) >= pw * 7 - 3;
-  const scale = (k, l) => `<div><div class="small muted" style="margin-bottom:6px">${l}</div><div class="scale">${[1,2,3,4,5].map(v => `<button class="${m[k] === v ? 'on' : ''}" data-act="mscale" data-k="${k}" data-v="${v}">${v}</button>`).join('')}</div></div>`;
+  const scale = (k, l) => `<div><div class="small muted" style="margin-bottom:6px">${l}</div><div class="scale s10">${[1,2,3,4,5,6,7,8,9,10].map(v => `<button class="${m[k] === v ? 'on' : ''}" data-act="mscale" data-k="${k}" data-v="${v}">${v}</button>`).join('')}</div></div>`;
   const f = (k, l, u, ph = '') => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-path="${k}" value="${esc(m[k])}" placeholder="${esc(ph)}"></label>`;
   const step = (n, t) => `<div class="ck-step"><span>${n}</span>${t}</div>`;
   return shell('Check-in semanal', `
@@ -5254,10 +5258,10 @@ VIEWS.checkin = async () => {
     ${step(2, 'Cómo ha ido la semana')}
     <div class="card stack">
       ${trainingOn() ? `<p class="small" style="margin:0">Entrenos en los últimos 7 días: <b>${m._n7}</b></p>` : ''}
-      ${scale('diet', 'Dieta: 1 casi nada, 5 la he clavado')}
-      ${scale('sleep', 'Sueño: 1 fatal, 5 genial')}
-      ${scale('stress', 'Estrés: 1 nada, 5 mucho')}
-      ${scale('energy', 'Energía: 1 sin fuerzas, 5 a tope')}
+      ${scale('diet', 'Dieta: 1 casi nada, 10 la he clavado')}
+      ${scale('sleep', 'Sueño: 1 fatal, 10 genial')}
+      ${scale('stress', 'Estrés: 1 nada, 10 mucho')}
+      ${scale('energy', 'Energía: 1 sin fuerzas, 10 a tope')}
     </div>
     ${step(3, `Fotos ${photosDue ? '<em class="badge gold" style="font-style:normal">Te tocan</em>' : '<small class="muted">(opcional esta semana)</small>'}`)}
     <div class="card"><p class="small muted" style="margin:0 0 10px">${photosDue ? 'Frente, espalda y perfil. Misma luz, misma ropa y a la misma hora que las anteriores.' : `Tus últimas fotos son de ${esc(relDate(lastPhoto))}. Las siguientes, cuando pasen ${pw} semanas.`}</p>
@@ -5704,7 +5708,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
     ${mets.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="tbl"><thead><tr><th>Fecha</th><th>Peso</th><th>Cint.</th><th>Cad.</th><th>Grasa</th><th>Visc.</th><th>Músc.</th><th>S/E/E</th><th></th></tr></thead><tbody>
       ${mets.slice().reverse().slice(0, 12).map(m => `<tr><td>${fmtDate(m.date)}${m._pending ? ' <span class="badge warn">pendiente</span>' : ''}</td><td>${fmtNum(m.weight_kg)}</td><td>${fmtNum(m.waist_cm)}</td><td>${fmtNum(m.hip_cm)}</td><td>${fmtNum(m.body_fat)}</td><td>${fmtNum(m.visceral_fat)}</td><td>${fmtNum(m.muscle_kg)}</td><td>${[m.sleep, m.stress, m.energy].map(v => v ?? '-').join('/')}</td>
       <td>${m._pending ? '' : `<span class="row" style="gap:4px;flex-wrap:nowrap"><button class="mini" data-act="editMetric" data-id="${esc(m.id)}" aria-label="Editar">${icon('edit')}</button><button class="mini bad" data-act="delMetric" data-id="${esc(m.id)}" aria-label="Borrar">${icon('trash')}</button></span>`}</td></tr>`).join('')}</tbody></table></div>
-      <p class="tiny muted">S/E/E: sueño, estrés y energía del 1 al 5.</p>` : ''}
+      <p class="tiny muted">S/E/E: sueño, estrés y energía. Los registros antiguos van del 1 al 5 y los nuevos del 1 al 10.</p>` : ''}
     ${mets.length ? `<div class="sec-title">${asCoach ? 'Su cuerpo' : 'Tu cuerpo'}: inicio y ahora</div>${bodyTableHTML(mets, c)}` : ''}
     ${trainingFor(c.id) ? weeklyHTML(logs, mets) : ''}
     ${photosHTML(photos, urls)}
@@ -5848,7 +5852,7 @@ VIEWS.metricNew = async () => {
     S.draft = {id: uid(), client_id: S.me.id, date: today(), weight_kg:'', height_cm: lastH == null ? '' : String(lastH), waist_cm:'', hip_cm:'', chest_cm:'', arm_cm:'', thigh_cm:'', body_fat:'', visceral_fat:'', muscle_kg:'', sleep:null, stress:null, energy:null, notes:''};
   }
   const m = S.draft;
-  const scale = (k, l) => `<div><div class="small muted" style="margin-bottom:6px">${l}</div><div class="scale">${[1,2,3,4,5].map(v => `<button class="${m[k] === v ? 'on' : ''}" data-act="mscale" data-k="${k}" data-v="${v}">${v}</button>`).join('')}</div></div>`;
+  const scale = (k, l) => `<div><div class="small muted" style="margin-bottom:6px">${l}</div><div class="scale s10">${[1,2,3,4,5,6,7,8,9,10].map(v => `<button class="${m[k] === v ? 'on' : ''}" data-act="mscale" data-k="${k}" data-v="${v}">${v}</button>`).join('')}</div></div>`;
   const f = (k, l, u) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-path="${k}" value="${esc(m[k])}"></label>`;
   return shell('Medidas', `
     <div class="stack">
@@ -5861,7 +5865,7 @@ VIEWS.metricNew = async () => {
       <p class="tiny muted" style="margin:-4px 0 0">Si tu báscula no da alguno de estos datos, déjalo en blanco.</p>
       <div class="form-h">Otros perímetros</div>
       <div class="grid3">${f('chest_cm','Pecho','cm')}${f('arm_cm','Brazo','cm')}${f('thigh_cm','Muslo','cm')}</div>
-      <div class="card stack">${scale('sleep','Sueño: 1 fatal, 5 genial')}${scale('stress','Estrés: 1 nada, 5 mucho')}${scale('energy','Energía: 1 sin fuerzas, 5 a tope')}</div>
+      <div class="card stack">${scale('sleep','Sueño: 1 fatal, 10 genial')}${scale('stress','Estrés: 1 nada, 10 mucho')}${scale('energy','Energía: 1 sin fuerzas, 10 a tope')}</div>
       <label class="f">Notas<textarea class="in" data-path="notes" placeholder="Cómo te has visto esta semana">${esc(m.notes)}</textarea></label>
       <p class="small muted">Pésate en ayunas, después de ir al baño. Mide la cintura a la altura del ombligo.</p>
       <button class="btn gold block" data-act="metricSave">${icon('check')} Guardar medidas</button>
@@ -7828,8 +7832,8 @@ const ACT = {
     const m = {id: d.id, client_id: d.client_id, date: d.date, sleep: d.sleep, stress: d.stress, energy: d.energy};
     K.forEach(k => m[k] = num(d[k]));
     if (m.weight_kg == null && m.waist_cm == null) return toast('Apunta al menos tu peso o tu cintura');
-    if ([d.diet, d.sleep, d.stress, d.energy].some(v => v == null)) return toast('Puntúa dieta, sueño, estrés y energía del 1 al 5');
-    m.notes = [`Dieta ${d.diet}/5`, d.comment.trim()].filter(Boolean).join('\n');
+    if ([d.diet, d.sleep, d.stress, d.energy].some(v => v == null)) return toast('Puntúa dieta, sueño, estrés y energía del 1 al 10');
+    m.notes = [`Dieta ${d.diet}/10`, d.comment.trim()].filter(Boolean).join('\n');
     el.disabled = true; el.textContent = 'Enviando...';
     try {
       const r = await saveOrQueue('metric', m);
@@ -7847,7 +7851,7 @@ const ACT = {
       const body = [checkinTitle(d.client_id, d.date),
         line('Peso', m.weight_kg, 'kg', p?.weight_kg), line('Cintura', m.waist_cm, 'cm', p?.waist_cm), line('Cadera', m.hip_cm, 'cm', p?.hip_cm),
         (bia => bia.length ? `Báscula: ${bia.join(' · ')}` : null)([['body_fat','Grasa','%'],['visceral_fat','Visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X].filter(([k]) => m[k] != null).map(([k, l, u]) => `${l} ${fmtNum(m[k])}${u ? ' ' + u : ''}`)),
-        trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/5 · Sueño ${d.sleep}/5 · Estrés ${d.stress}/5 · Energía ${d.energy}/5`,
+        trainingOn() ? `Entrenos 7 días: ${d._n7}` : null, `Dieta ${d.diet}/10 · Sueño ${d.sleep}/10 · Estrés ${d.stress}/10 · Energía ${d.energy}/10`,
         up ? `Fotos: ${up}` : null, biaUp || null, photoErr ? `Fotos: no se han podido subir (${photoErr})` : null, d.comment.trim() ? `\n${d.comment.trim()}` : null].filter(Boolean).join('\n');
       const msgRow = {id: uid(), client_id: d.client_id, sender_id: S.me.id, body};
       el.textContent = 'Enviando el mensaje a tu coach';
@@ -7979,7 +7983,7 @@ function metricModal(m0, start = false, mets = []){
     const F = [['weight_kg','Peso','kg'],['height_cm','Altura','cm'],['waist_cm','Cintura','cm'],['hip_cm','Cadera','cm'],['chest_cm','Pecho','cm'],['arm_cm','Brazo','cm'],['thigh_cm','Muslo','cm'],
       ['body_fat','Grasa','%'],['visceral_fat','Grasa visceral',''],['muscle_kg','Masa muscular','kg'], ...BIA_X.map(([k, l, u]) => [k, l, u])];
     const val = v => v == null || v === '' ? '' : String(v).replace('.', ',');
-    const sc = (k, l) => `<label class="f">${l} (1-5)<input class="in" inputmode="numeric" data-mk="${k}" value="${val(m0[k])}"></label>`;
+    const sc = (k, l) => `<label class="f">${l} (1-10)<input class="in" inputmode="numeric" data-mk="${k}" value="${val(m0[k])}"></label>`;
     const first = mets.filter(m => m.id !== m0.id).map(m => m.date).sort()[0];
     const fresh = !start && m0._new;
     // Panel lateral izquierdo (clase side): en pantallas anchas el chat queda visible a la derecha;
@@ -8015,7 +8019,7 @@ function metricModal(m0, start = false, mets = []){
         let row = {...m0}; delete row._pending; delete row._new;
         md.querySelectorAll('[data-mk]').forEach(i => { const k = i.dataset.mk;
           if (k === 'date') row.date = i.value || m0.date; else if (k === 'notes') row.notes = i.value.trim();
-          else if (['sleep','stress','energy'].includes(k)){ const v = parseInt(i.value); row[k] = v >= 1 && v <= 5 ? v : null; }
+          else if (['sleep','stress','energy'].includes(k)){ const v = parseInt(i.value); row[k] = v >= 1 && v <= 10 ? v : null; }
           else row[k] = num(i.value); });
         if (start){ if (!/inicio|partida/i.test(row.notes || '')) row.notes = ('Medidas de inicio. ' + (row.notes || '')).trim(); }
         if ((start || fresh) && F.every(([k]) => row[k] == null)) return toast('Apunta al menos una medida');
