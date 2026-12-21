@@ -588,10 +588,64 @@ const inviteMsg = () => { const v = (S.settings || {}).invite_message; return v 
 /* Mensaje de formulario de inicio completado: botón en el chat (solo coach, junto
    a enviar) que lo deja como borrador editable, sin enviarlo. Editable en el
    Perfil del coach; se guarda en app_settings.intake_done_message y {nombre}
-   se sustituye por el primer nombre del cliente. Vacío = este texto. */
+   se sustituye por el primer nombre del cliente. Vacío = este texto.
+   Además (v137, pedido por Julián el 2026-12-21: «preparalo pero dejalo de
+   forma editable para revisarlo primero antes de enviarlo»): cuando un cliente
+   envía su formulario por primera vez, al abrir Julián su chat el mensaje ya
+   viene PREPARADO como borrador editable en la caja de texto, con un aviso.
+   Nunca se envía solo: lo revisa, lo ajusta si quiere y lo manda él con la
+   flechita, o lo descarta con el botón del aviso. No hace falta SQL nuevo:
+   el pendiente se deduce de datos que ya existen (el mensaje del cliente
+   «Formulario de inicio completado» que manda iqSend al primer envío; las
+   correcciones mandan otro texto y el formulario rellenado por el coach no
+   manda ninguno) y solo se apunta la marca de enviado/descartado en
+   app_settings.intake_done_draft {clientId: id de ese mensaje}, como ya se
+   hace con ck_reviewed o renewal_snooze. Si Julián ya le escribió cualquier
+   mensaje suyo después del formulario (los automáticos no cuentan), tampoco
+   sale: ya le contestó. Solo cuentan envíos desde el 2026-12-20 (cuando lo
+   pidió): a clientes antiguos no se les reabre un borrador caducado; para
+   ellos sigue el botón manual de siempre. */
+/* intake-draft-logic:start */
+const INTAKE_DRAFT_SINCE = '2026-12-20';
+const intakeFormMsg = m => !!m && m.sender_id === m.client_id &&
+  /^Formulario de inicio completado\b/.test(String(m.body || ''));
+/* Devuelve el id del mensaje de formulario cuyo borrador sigue pendiente, o
+   null. marks = app_settings.intake_done_draft ya parseado; autoIds = ids de
+   mensajes automáticos (plan, recordatorios) que no cuentan como respuesta. */
+function intakeDraftMark(msgs, cid, marks, autoIds){
+  const form = [...(msgs || [])]
+    .filter(m => m && m.client_id === cid && intakeFormMsg(m) && String(m.created_at || '') >= INTAKE_DRAFT_SINCE)
+    .sort((a, b) => String(a.created_at) < String(b.created_at) ? -1 : 1)
+    .at(-1);
+  if (!form) return null;
+  if (marks && marks[cid] === form.id) return null;   // ya enviado o descartado
+  const replied = (msgs || []).some(m => m && m.client_id === cid && m.sender_id !== cid &&
+    String(m.created_at || '') > String(form.created_at || '') && !(m.id && autoIds && autoIds.has(m.id)));
+  return replied ? null : form.id;
+}
+/* Poner el borrador sin pisar texto ya escrito: vacío → el borrador; si ya
+   está → igual; si hay otro texto → se añade debajo, separado. */
+const mergeIntakeDraft = (cur, txt) => !String(cur || '').trim() ? txt
+  : String(cur).includes(txt) ? cur
+  : String(cur).replace(/\s+$/, '') + '\n\n' + txt;
+/* Al descartar se quita solo el borrador de la caja; el texto propio se queda. */
+const removeIntakeDraft = (cur, txt) => String(cur || '') === txt ? ''
+  : String(cur || '').replace('\n\n' + txt, '').replace(txt + '\n\n', '').replace(txt, '');
+/* intake-draft-logic:end */
 const INTAKE_DONE_DEFAULT = 'Hola {nombre}, gracias por rellenar el formulario. Ya lo tengo todo y estoy preparando tu plan. Aun así, si me hiciera falta cualquier otra cosa te lo pido antes de terminarlo. En cuanto lo tenga listo te llegará un aviso por aquí y empezamos.';
 const intakeDoneMsg = () => { const v = (S.settings || {}).intake_done_message; return v && v.trim() ? v : INTAKE_DONE_DEFAULT; };
 const intakeDoneText = name => intakeDoneMsg().replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
+const intakeDraftAll = () => { try { return JSON.parse((S.settings || {}).intake_done_draft || '{}') || {}; } catch(e){ return {}; } };
+/* Apunta enviado/descartado para que el borrador no vuelva a salir (ni en otro
+   dispositivo). Se releen los ajustes antes de escribir para no pisar marcas
+   de otros clientes. Si falla, no pasa nada grave: al enviar, el propio
+   mensaje de Julián ya hace que no vuelva a salir. */
+async function markIntakeDraft(cid, mark){
+  await refreshSettings();
+  const all = intakeDraftAll(); all[cid] = mark;
+  await api.saveSetting('intake_done_draft', JSON.stringify(all));
+  S.settings = {...(S.settings || {}), intake_done_draft: JSON.stringify(all)};
+}
 /* Mensaje personalizado tras la revisión (solo coach, botón junto a enviar, al
    lado del de formulario): se genera con datos reales ya cargados de ese
    cliente (semana del bloque, medidas/check-ins de body_metrics y entrenos de
@@ -6070,8 +6124,18 @@ function chatHTML(msgs, cid){
   const reviewBtn = S.me.role === 'coach' && cid && cid !== S.me.id
     ? `<button type="button" class="btn light att" id="chatReviewMsg" aria-label="Poner el mensaje personalizado de la revisión" title="Mensaje personalizado tras la revisión, con sus datos (se pone como borrador editable, no se envía)">${icon('heart')}</button>` : '';
   const volcar = S.me.role === 'coach' && cid && cid !== S.me.id ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn light sm" data-act="dumpProgress" data-id="${esc(cid)}">${icon('chart')} Volcar datos en progreso</button></div>` : '';
+  /* Borrador de formulario completado pendiente (solo coach): aviso sobre la
+     caja de texto; mountChat deja el mensaje puesto editable (o el botón
+     «Poner mensaje» si ya había texto escrito, para no pisarlo). */
+  const draftMark = S.me.role === 'coach' && cid && cid !== S.me.id && !(S.intakeDraftHidden || []).includes(cid)
+    ? intakeDraftMark(msgs, cid, intakeDraftAll(), autoMsgIds()) : null;
+  const draftBar = draftMark ? `<div class="intake-draft" id="intakeDraft" data-mark="${esc(draftMark)}" data-name="${esc(S.cache.client && S.cache.client.id === cid ? (S.cache.client.full_name || '') : '')}">
+      <div class="grow"><b>${icon('form')} Formulario de inicio recibido</b>
+      <div class="small muted" data-draft-note>Te dejo el mensaje preparado en la caja de texto, editable. Revísalo y envíalo tú con la flechita: no se ha enviado nada.</div></div>
+      <button type="button" class="btn gold sm hidden" data-draft-put>Poner mensaje</button>
+      <button type="button" class="btn light sm" data-draft-drop>Descartar</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat"><div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar una foto o un archivo" title="Adjuntar foto o archivo (también puedes arrastrarlo al chat o pegarlo)">${icon('camera')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
+    <form class="composer" id="fChat">${draftBar}<div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar una foto o un archivo" title="Adjuntar foto o archivo (también puedes arrastrarlo al chat o pegarlo)">${icon('camera')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${reviewBtn}${intakeBtn}
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
@@ -6090,6 +6154,7 @@ const chatScroll = () => { const box = $('#ckBody'); if (box) box.scrollTop = bo
 function mountChat(cid){
   const f = $('#fChat'); if (!f) return;
   const ta = f.querySelector('textarea');
+  let draftDone = null;   // borrador de formulario pendiente: se arma más abajo
   if (S.chatPrefill){ ta.value = S.chatPrefill; S.chatPrefill = null; setTimeout(() => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; ta.focus(); ta.setSelectionRange(ta.value.indexOf('Lo que veo: ') + 12, ta.value.indexOf('Lo que veo: ') + 12); }, 50); }
   chatImgs(document); chatScroll();
   const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; };
@@ -6165,8 +6230,7 @@ function mountChat(cid){
     let name = intakeBtnEl.dataset.name || (S.cache.client && S.cache.client.id === cid ? S.cache.client.full_name : '');
     if (!name){ try { name = (await api.profile(cid))?.full_name || ''; } catch(e){} }
     const txt = intakeDoneText(name);
-    const cur = ta.value;
-    ta.value = cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + txt : txt;
+    ta.value = mergeIntakeDraft(ta.value, txt);   // sin pisar ni duplicar si ya está puesto
     grow(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
     ta.scrollTop = ta.scrollHeight;
   };
@@ -6214,7 +6278,7 @@ function mountChat(cid){
       const blob = new Blob(chunks, {type: mime}), id = uid(), path = `${cid}/audio/chat-${id}.${ext}`, local = URL.createObjectURL(blob);
       appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, _localAud: local, created_at: new Date().toISOString(), _pending: true});
       try { await api.uploadChatAudio(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs}); CHATIMG[path] = local;
-        appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, ...r}); }
+        appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, ...r}); if (draftDone) draftDone(); }
       catch(err){ toast(isNetErr(err) ? 'Sin conexión. Vuelve a grabar el audio.' : `No se ha podido enviar el audio: ${err.message || 'error'}`, 6000); $(`[data-mid="${id}"]`)?.remove(); }
     };
     f.querySelector('[data-rec=x]').onclick = () => finish(false);
@@ -6224,6 +6288,35 @@ function mountChat(cid){
   if (S.p.prefill){ const txt = S.p.prefill, append = S.p.prefillAppend; S.p.prefill = null; S.p.prefillAppend = null;
     ta.value = append && ta.value.trim() ? ta.value.replace(/\s+$/, '') + '\n\n' + txt : txt;
     grow(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); ta.scrollTop = ta.scrollHeight; }
+  /* Borrador de formulario completado (ver intakeDraftMark): se deja puesto
+     editable si la caja está libre; si ya había texto escrito no se pisa y el
+     aviso ofrece ponerlo debajo con un toque. Al enviar Julián cualquier
+     mensaje (texto, adjunto o audio) o al descartarlo, se apunta la marca
+     para que no vuelva a salir. Nunca se envía solo. */
+  const draftBar = f.querySelector('#intakeDraft');
+  if (draftBar){
+    const mark = draftBar.dataset.mark;
+    const txt = intakeDoneText(draftBar.dataset.name || '');
+    const putBtn = draftBar.querySelector('[data-draft-put]');
+    const note = draftBar.querySelector('[data-draft-note]');
+    if (!ta.value.trim()){ ta.value = txt; grow(); ta.scrollTop = ta.scrollHeight; }
+    else if (!ta.value.includes(txt)){
+      putBtn.classList.remove('hidden');
+      note.textContent = 'Ya tienes texto escrito y no te lo piso. Toca «Poner mensaje» para añadirlo debajo, editable, y envíalo tú con la flechita.';
+    }
+    putBtn.onclick = () => { ta.value = mergeIntakeDraft(ta.value, txt); grow(); putBtn.classList.add('hidden');
+      note.textContent = 'Mensaje puesto debajo de tu texto, editable. Revísalo y envíalo tú con la flechita.';
+      ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); ta.scrollTop = ta.scrollHeight; };
+    draftDone = async () => { draftBar.remove();
+      try { await markIntakeDraft(cid, mark); return true; }
+      catch(e){ S.intakeDraftHidden = [...(S.intakeDraftHidden || []), cid]; console.warn('borrador formulario', e); return false; } };
+    draftBar.querySelector('[data-draft-drop]').onclick = async () => {
+      ta.value = removeIntakeDraft(ta.value, txt); grow();
+      const saved = await draftDone();
+      toast(saved ? 'Mensaje descartado. No volverá a salir para este formulario.'
+        : 'Mensaje descartado aquí, pero sin conexión no se ha podido apuntar: puede volver a salir al reabrir la app.', 4500);
+    };
+  }
   f.onsubmit = async e => {
     e.preventDefault();
     const body = ta.value.trim();
@@ -6237,7 +6330,7 @@ function mountChat(cid){
           await sendAtt(atts[0], text); text = '';
           const [gone] = atts.splice(0, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts();
         }
-        ta.value = ''; grow();
+        ta.value = ''; grow(); if (draftDone) draftDone();
       } catch(err){
         toast(isNetErr(err) ? 'Sin conexión. El adjunto se queda en el cuadro para reintentarlo.' : `No se ha podido enviar: ${err.message || 'error'}`, 6000);
       } finally { btn.disabled = false; }
@@ -6246,7 +6339,7 @@ function mountChat(cid){
     const row = {id: uid(), client_id: cid, sender_id: S.me.id, body};
     ta.value = ''; grow();
     appendMsg({...row, created_at: new Date().toISOString(), _pending: true});
-    try { const r = await saveOrQueue('msg', row); if (!r._pending) appendMsg({...row, ...r}); else toast('Sin conexión. Se enviará al volver la conexión.'); }
+    try { const r = await saveOrQueue('msg', row); if (!r._pending) appendMsg({...row, ...r}); else toast('Sin conexión. Se enviará al volver la conexión.'); if (draftDone) draftDone(); }
     catch(err){ toast(err.message); }
   };
 }
@@ -6261,7 +6354,7 @@ async function openCkChat(cid){
   const dr = $('#ckDrawer'); if (!dr) return;
   dr.classList.remove('hidden'); document.body.classList.add('ck-open');
   try {
-    const msgs = await api.messages(cid);
+    const [msgs] = await Promise.all([api.messages(cid), refreshSettings().catch(() => {})]);
     if (!S.p.chat || S.p.id !== cid) return;
     $('#ckBody').innerHTML = chatHTML(msgs, cid); mountChat(cid);
     api.markRead(cid, S.me.id).then(() => { S.unread[cid] = 0; updateBadges(); }).catch(() => {});

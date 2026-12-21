@@ -378,6 +378,13 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 body.no-tabs .composer{bottom:calc(var(--safe-b) + 6px)}
 .composer textarea{resize:none;min-height:48px;max-height:140px;line-height:1.35}
 .composer .btn{width:52px;padding:0;flex:0 0 auto}
+/* Aviso de borrador de formulario completado (solo coach, sobre la caja de texto) */
+.intake-draft{flex:1 1 100%;display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;
+  background:linear-gradient(180deg,rgba(201,163,92,.22),rgba(201,163,92,.10)),var(--cream);
+  border:1.5px solid rgba(156,122,60,.55)}
+.intake-draft b{display:flex;align-items:center;gap:6px}
+.intake-draft b svg{width:18px;height:18px;flex:0 0 auto}
+.intake-draft .btn{width:auto;padding:0 12px;flex:0 0 auto}
 /* Chat del check-in dentro de Progreso (coach): panel a la derecha, los datos quedan a la izquierda */
 .ckfab{position:fixed;right:16px;bottom:calc(var(--safe-b) + 20px);z-index:30;display:inline-flex;align-items:center;gap:8px;border:0;border-radius:24px;padding:12px 18px;background:var(--gold);color:#fff;font-weight:700;font-size:16px;box-shadow:0 6px 18px rgba(27,35,44,.25);cursor:pointer}
 body.ck-open .ckfab{display:none}
