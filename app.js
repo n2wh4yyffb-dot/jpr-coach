@@ -2777,7 +2777,7 @@ VIEWS.client = async () => {
 /* Lo que el cliente ha marcado que come cada día (últimos 7 días con datos) */
 function mealPicksCoachHTML(c, rows){
   const n = firstName(c.full_name) || 'El cliente';
-  const mealKeys = r => Object.keys(r.picks || {}).filter(k => k !== '_habits');
+  const mealKeys = r => Object.keys(r.picks || {}).filter(k => !k.startsWith('_') || k === '_skipped' || k === '_extras');
   const days = rows.filter(r => mealKeys(r).length);
   const last7 = days.filter(r => r.day >= isoDaysAgo(6)).length;
   // Hábitos de los últimos 7 días (meta flexible: 5 de 7 por hábito)
@@ -2791,7 +2791,9 @@ function mealPicksCoachHTML(c, rows){
   return habHTML + `<div class="sec-title">Lo que ha comido<span class="r muted">${last7} de 7 días marcados</span></div>
     <div class="card stack" style="margin-bottom:14px">${days.slice(0, 7).map(r => `<div>
       <b class="small">${esc(cap(fmtDate(r.day, {weekday:'long', day:'numeric', month:'short'})))}</b>
-      ${Object.entries(r.picks).filter(([mi]) => mi !== '_habits').sort((a, b) => +a[0] - +b[0]).map(([mi, v]) => `<div class="small"><span class="muted">${esc(v.meal || 'Comida ' + (+mi + 1))}:</span> ${esc(v.opt || 'Opción ' + ((v.o ?? v) + 1))}${v.sw ? ' <span class="badge gold">cambió un alimento</span>' : ''}</div>`).join('')}
+      ${Object.entries(r.picks).filter(([mi]) => !mi.startsWith('_')).sort((a, b) => +a[0] - +b[0]).map(([mi, v]) => `<div class="small"><span class="muted">${esc(v.meal || 'Comida ' + (+mi + 1))}:</span> ${esc(v.opt || 'Opción ' + ((v.o ?? v) + 1))}${v.sw ? ' <span class="badge gold">cambió un alimento</span>' : ''}</div>`).join('')}
+      ${Object.values(r.picks._skipped || {}).map(v => `<div class="small"><span class="badge warn">se saltó ${esc(v.meal || 'una comida')}</span> <span class="muted">repartió ${esc(v.k)} kcal · P ${esc(v.p)} g entre las demás</span></div>`).join('')}
+      ${Object.entries(r.picks._extras || {}).flatMap(([mi, items]) => (items || []).map(x => `<div class="small"><span class="badge gold">extra</span> ${esc(x.g)} g de ${esc(x.name)} · ${esc(x.k)} kcal</div>`)).join('')}
     </div>`).join('')}</div>`;
 }
 function programHTML(c, bill){
@@ -4402,6 +4404,127 @@ function swapModal(optText, opts = {}){
 const swapKey = () => `jpr-swaps-${S.me?.id}-${today()}`;
 const swapsGet = () => { try { return JSON.parse(localStorage.getItem(swapKey()) || '{}'); } catch(e){ return {}; } };
 const swapsSet = s => { try { localStorage.setItem(swapKey(), JSON.stringify(s)); } catch(e){} };
+/* Comida saltada hoy y alimentos extra por código de barras: solo del día, en el móvil y en
+   meal_picks (_skipped/_extras) para que lo vea el coach. Nunca tocan el plan guardado. */
+const skipKey = () => `jpr-skip-${S.me?.id}-${today()}`;
+const skipGet = () => { try { return JSON.parse(localStorage.getItem(skipKey()) || '{}'); } catch(e){ return {}; } };
+const skipSet = v => { try { localStorage.setItem(skipKey(), JSON.stringify(v)); } catch(e){} };
+const extraKey = () => `jpr-extras-${S.me?.id}-${today()}`;
+const extraGet = () => { try { return JSON.parse(localStorage.getItem(extraKey()) || '{}'); } catch(e){ return {}; } };
+const extraSet = v => { try { localStorage.setItem(extraKey(), JSON.stringify(v)); } catch(e){} };
+// Reparto proporcional a las kcal de cada comida restante (editable en % antes de aplicar)
+function skipShares(src, rest){
+  const tot = rest.reduce((a, r) => a + (r.avg.k || 0), 0);
+  return rest.map(r => { const pc = tot > 0 ? (r.avg.k || 0) / tot * 100 : 100 / rest.length;
+    return {mi: r.mi, pc, k: src.k * pc / 100, p: src.p * pc / 100}; });
+}
+function skipModal(mi){
+  const nut = S.cache.nut, meal = nut?.meals?.[mi]; if (!meal) return;
+  const calcs = nut.meals.map(m => calcMeal(m.options || []));
+  const pick = picksGet()[mi];
+  const src = pick != null && calcs[mi].ops[pick]?.k > 0 ? calcs[mi].ops[pick] : calcs[mi].avg;
+  if (!src.k) return toast('Esta comida no tiene kcal calculadas, no puedo repartirla.', 4000);
+  const sk = skipGet();
+  const rest = nut.meals.map((m, i) => ({m, i, avg: calcs[i].avg}))
+    .filter(r => r.i > mi && !mealSkips(r.m) && !sk[r.i] && (r.m.options || []).length)
+    .map(r => ({mi: r.i, name: r.m.name, avg: r.avg}));
+  if (!rest.length) return toast('No quedan comidas hoy para repartir. Si la saltas, no pasa nada: sigue mañana con tu plan.', 5000);
+  const def = skipShares(src, rest);
+  modal(`<h2>Me he saltado esta comida</h2>
+    <p class="small muted">${esc(meal.name)}: <b>${Math.round(src.k)} kcal · P ${Math.round(src.p)} g</b>${pick != null ? ' (la opción que tenías marcada)' : ' (media de las opciones)'}. Te lo reparto entre las comidas que quedan hoy. Tu plan no cambia y puedes deshacerlo cuando quieras.</p>
+    <div class="stack" style="margin:12px 0">${rest.map((r, i) => `<label class="f">${esc(r.name)} <span class="muted">(media ${Math.round(r.avg.k)} kcal)</span>
+      <span class="row" style="gap:8px"><input class="in" style="max-width:90px" inputmode="numeric" data-pc="${i}" value="${Math.round(def[i].pc)}"><span class="small muted">% · <b data-out="${i}"></b></span></span></label>`).join('')}</div>
+    <p class="small" data-msg></p>
+    <div class="grid2" style="margin-top:10px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok">Repartir así</button></div>`,
+  (m, close) => {
+    const upd = () => { let sum = 0; rest.forEach((r, i) => { const pc = num(m.querySelector(`[data-pc="${i}"]`).value) || 0; sum += pc;
+      m.querySelector(`[data-out="${i}"]`).textContent = `+${Math.round(src.k * pc / 100)} kcal · +${Math.round(src.p * pc / 100)} g proteína`; });
+      m.querySelector('[data-msg]').innerHTML = Math.abs(sum - 100) < 1 ? '<span class="muted">Suma 100 %. Perfecto.</span>' : `<span class="swd">Los porcentajes suman ${Math.round(sum)} %: tienen que sumar 100 %.</span>`;
+      return sum; };
+    m.querySelectorAll('[data-pc]').forEach(x => x.oninput = upd); upd();
+    m.querySelector('[data-x=no]').onclick = close;
+    m.querySelector('[data-x=ok]').onclick = () => { if (Math.abs(upd() - 100) >= 1) return;
+      const shares = {}; rest.forEach((r, i) => { const pc = num(m.querySelector(`[data-pc="${i}"]`).value) || 0;
+        if (pc > 0) shares[r.mi] = {pc: Math.round(pc), k: Math.round(src.k * pc / 100), p: Math.round(src.p * pc / 100)}; });
+      const all = skipGet(); all[mi] = {meal: meal.name, k: Math.round(src.k), p: Math.round(src.p), shares}; skipSet(all);
+      const p = picksGet(); delete p[mi]; try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){}
+      picksSend(0); close(); render(); toast('Repartido entre las comidas que quedan hoy'); };
+  }, {esc: true});
+}
+/* Código de barras gratis con Open Food Facts (sin clave ni pago). Cámara con BarcodeDetector
+   donde el navegador lo trae; en iPhone Safari puede no estar, por eso siempre hay código manual. */
+async function offProduct(code){
+  const r = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=product_name,product_name_es,brands,nutriments,serving_quantity`);
+  if (!r.ok) throw new Error('No he podido consultar el producto. Revisa la conexión.');
+  const j = await r.json();
+  if (j.status !== 1 || !j.product) throw new Error('Ese código no está en Open Food Facts. Puedes escribir los datos a mano abajo.');
+  const n = j.product.nutriments || {};
+  return {name: [j.product.product_name_es || j.product.product_name, j.product.brands].filter(Boolean).join(' · ') || 'Producto',
+    k: num(n['energy-kcal_100g']), p: num(n.proteins_100g), c: num(n.carbohydrates_100g), f: num(n.fat_100g),
+    serving: num(j.product.serving_quantity)};
+}
+function barcodeModal(){
+  const nut = S.cache.nut; if (!nut?.meals?.length) return toast('Todavía no tienes plan de alimentación.');
+  let stream = null, stop = false;
+  modal(`<h2>Escanear código de barras</h2>
+    <p class="small muted">Apunta al código del producto o escríbelo a mano. Los datos salen de Open Food Facts y los revisas antes de añadirlos a tu comida de hoy. Tu plan no cambia.</p>
+    <video data-vid playsinline muted style="width:100%;border-radius:14px;display:none;background:#000;aspect-ratio:4/3;object-fit:cover"></video>
+    <p class="small muted" data-cam></p>
+    <div class="row" style="gap:8px;margin:10px 0"><input class="in grow" data-code inputmode="numeric" placeholder="Código de barras (ej. 8410…)">
+    <button class="btn" data-x="look">Buscar</button></div>
+    <div data-form></div>`, (m, close) => {
+    const vid = m.querySelector('[data-vid]'), camMsg = m.querySelector('[data-cam]'), form = m.querySelector('[data-form]');
+    const endCam = () => { stop = true; stream?.getTracks().forEach(t => t.stop()); };
+    const origClose = close; // cerrar también para la cámara
+    m.addEventListener('click', e => { if (e.target === m) endCam(); });
+    const showForm = (prod, code) => {
+      endCam(); vid.style.display = 'none';
+      const grams = prod.serving > 0 ? Math.round(prod.serving) : 100;
+      form.innerHTML = `<div class="stack">
+        <label class="f">Producto<input class="in" data-f="name" value="${esc(prod.name)}"></label>
+        <div class="grid2"><label class="f">Cantidad que comes (g)<input class="in" data-f="g" inputmode="decimal" value="${grams}"></label>
+        <label class="f">Añadir a<select class="in" data-f="mi">${nut.meals.map((x, i) => `<option value="${i}">${esc(x.name)}</option>`).join('')}</select></label></div>
+        <p class="small muted" style="margin:0">Por 100 g (revisa la etiqueta, a veces falta algún dato):</p>
+        <div class="grid4">${[['k','Kcal'],['p','Proteína'],['c','Hidratos'],['f','Grasa']].map(([k, l]) =>
+          `<label class="f">${l}<input class="in" data-f="${k}" inputmode="decimal" value="${prod[k] ?? ''}" placeholder="—"></label>`).join('')}</div>
+        <p class="small" data-total></p>
+        <div class="grid2"><button class="btn light" data-x="cancel">Cancelar</button><button class="btn gold" data-x="add">Añadir a mi comida</button></div></div>`;
+      const val = k => num(form.querySelector(`[data-f="${k}"]`).value);
+      const upd = () => { const g = val('g') || 0, t = x => val(x) == null ? '—' : Math.round(val(x) * g / 100);
+        form.querySelector('[data-total]').innerHTML = `<b>Te suma hoy: ${t('k')} kcal · P ${t('p')} · H ${t('c')} · G ${t('f')}</b>`; };
+      form.querySelectorAll('[data-f]').forEach(x => x.oninput = upd); upd();
+      form.querySelector('[data-x=cancel]').onclick = () => { endCam(); origClose(); };
+      form.querySelector('[data-x=add]').onclick = () => {
+        const g = val('g'); if (!g || g <= 0) return toast('Pon la cantidad en gramos.');
+        if (val('k') == null) return toast('Faltan las kcal por 100 g: cópialas de la etiqueta.');
+        const mi = form.querySelector('[data-f="mi"]').value;
+        const item = {name: form.querySelector('[data-f="name"]').value.trim() || 'Producto', code: code || '', g: Math.round(g),
+          k: Math.round(val('k') * g / 100), p: val('p') == null ? null : Math.round(val('p') * g / 100),
+          c: val('c') == null ? null : Math.round(val('c') * g / 100), f: val('f') == null ? null : Math.round(val('f') * g / 100)};
+        const all = extraGet(); (all[mi] = all[mi] || []).push(item); extraSet(all);
+        picksSend(0); endCam(); origClose(); render(); toast('Añadido a tu comida de hoy'); };
+    };
+    const look = async code => { code = String(code || '').replace(/\D/g, '');
+      if (code.length < 8) return toast('Escribe el código completo del producto.');
+      form.innerHTML = '<p class="small muted">Buscando el producto…</p>';
+      try { showForm(await offProduct(code), code); }
+      catch(e){ form.innerHTML = `<p class="small swd">${esc(e.message)}</p>`; showForm({name: '', k: null, p: null, c: null, f: null, serving: null}, code); } };
+    m.querySelector('[data-x=look]').onclick = () => look(m.querySelector('[data-code]').value);
+    (async () => {
+      if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia){
+        camMsg.textContent = 'En este móvil la cámara no puede leer códigos desde la web (pasa en iPhone). Escribe el código a mano, tarda segundos.'; return; }
+      try {
+        const det = new BarcodeDetector({formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128']});
+        stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}});
+        vid.srcObject = stream; vid.style.display = 'block'; await vid.play();
+        camMsg.textContent = 'Apunta al código de barras…';
+        while (!stop){ const codes = await det.detect(vid).catch(() => []);
+          if (codes.length){ m.querySelector('[data-code]').value = codes[0].rawValue; endCam(); look(codes[0].rawValue); break; }
+          await new Promise(r => setTimeout(r, 350)); }
+      } catch(e){ camMsg.textContent = 'No he podido abrir la cámara. Escribe el código a mano.'; }
+    })();
+  }, {esc: true, onClose: () => { stop = true; stream?.getTracks().forEach(t => t.stop()); }});
+}
 
 /* ---------- Revisión del plan (coach): botón en Entreno y en Alimentación ----------
    Alimentación: cada opción reconocida entera por la calculadora, kcal/macros por comida y día,
@@ -5299,7 +5422,8 @@ VIEWS.food = async () => {
   const docBlock = docsHTML(docs, durls, 'alimentacion', false), tapBlock = docsHTML(docs, durls, 'tapering', false);
   S.cache.nut = nut;
   if (nut){ const r = (await api.mealPicks(S.me.id, 0).catch(() => [])).find(x => x.day === today());
-    if (r?.picks){ const p = {}, sw = swapsGet(); Object.entries(r.picks).forEach(([m, v]) => { if (m === '_habits') return; p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw);
+    if (r?.picks){ const p = {}, sw = swapsGet(); if (r.picks._skipped) skipSet(r.picks._skipped); if (r.picks._extras) extraSet(r.picks._extras);
+      Object.entries(r.picks).forEach(([m, v]) => { if (m.startsWith('_')) return; p[m] = typeof v === 'object' ? v.o : v; if (v && v.sw && v.opt) sw[m] = {o: v.o, t: v.opt, ch: v.ch || {}}; }); try { localStorage.setItem(pickKey(), JSON.stringify(p)); } catch(e){} swapsSet(sw);
       if (r.picks._habits){ const loc = habLocal(); loc[today()] = {...r.picks._habits, ...(loc[today()] || {})}; habLocalSet(loc); } } }
   const tph = taperPhase(S.me.id), tkg = tph ? (fmets || []).filter(m => m.weight_kg != null).map(m => num(m.weight_kg)).at(-1) || null : null;
   return shell('Alimentación', missHTML(miss) + taperCardHTML(tph, tkg, {train: false}) + tapBlock + (nut || !docBlock ? nutritionViewHTML(nut, true) : '') + docBlock, {tabs: clientTabs('food'), sub: CFG.BRAND});
@@ -5315,6 +5439,8 @@ function picksSend(delay = 600){
     Object.entries(p).forEach(([mi, oi]) => { const meal = nut?.meals?.[mi], s = sw[mi] && sw[mi].o === oi && sw[mi].t ? sw[mi].t : '';
       out[mi] = {o: oi, meal: meal?.name || '', opt: s || meal?.options?.[oi] || ''}; if (s){ out[mi].sw = 1; out[mi].ch = sw[mi].ch || {}; } });
     const hab = habLocal()[today()]; if (hab && Object.keys(hab).length) out._habits = hab; // no pisar los hábitos de hoy
+    const sk = skipGet(); if (Object.keys(sk).length) out._skipped = sk;
+    const ex = extraGet(); if (Object.keys(ex).length) out._extras = ex;
     api.mealPickSave(S.me.id, today(), out, nut?.id).catch(e => { console.warn(e); toast('Marcado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); });
   }, delay);
 }
@@ -5344,6 +5470,9 @@ function nutritionViewHTML(nut, canPick = false){
   const optK = o => o && o.k > 0 && !o.miss.length ? `<span class="okcal">${Math.round(o.k)} kcal · P ${Math.round(o.p)} · H ${Math.round(o.c)} · G ${Math.round(o.f)}</span>` : '';
   // Cambios de alimento de hoy (solo el cliente): la opción cambiada se ve con su texto nuevo
   const swaps = canPick ? swapsGet() : {}, rs = canPick ? restrOf(S.me.id) : [];
+  const skipped = canPick ? skipGet() : {}, extras = canPick ? extraGet() : {};
+  const addMap = {}; Object.values(skipped).forEach(v => Object.entries(v.shares || {}).forEach(([rj, sh]) => {
+    addMap[rj] = addMap[rj] || {k: 0, p: 0}; addMap[rj].k += sh.k || 0; addMap[rj].p += sh.p || 0; }));
   const optTxt = (mi, i, o) => swaps[mi] && swaps[mi].o === i && swaps[mi].t ? swaps[mi].t : o;
   nut.meals.forEach((m, mi) => { const s = swaps[mi]; if (s && s.t && calcs[mi].ops[s.o]){ const c = calcOption(s.t); c.off = false; calcs[mi].ops[s.o] = c; } });
   const swapBtns = (mi, i, o) => { if (!canPick) return ''; const on = swaps[mi] && swaps[mi].o === i && swaps[mi].t;
@@ -5356,10 +5485,15 @@ function nutritionViewHTML(nut, canPick = false){
       <div class="macro"><b>${mac.carbs_g ? esc(mac.carbs_g) + '<i>g</i>' : '-'}</b><small>hidratos</small></div>
       <div class="macro"><b>${mac.fat_g ? esc(mac.fat_g) + '<i>g</i>' : '-'}</b><small>grasa</small></div></div>` : ''}
     ${nut.water_l ? `<p class="small muted" style="margin:8px 2px 0">Agua: ${fmtNum(num(nut.water_l))} L al día.</p>` : ''}
+    ${canPick ? `<button class="btn light block" style="margin-top:12px" data-act="barcodeOpen">${icon('camera')} Escanear código de barras</button>` : ''}
     <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco. Con "Cambiar alimento" puedes poner otro alimento del mismo grupo (por ejemplo, pescado en vez de pollo) y te calculo la cantidad para que tenga las mismas kcal.' : ''}</p>
-    ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
-      <div class="meal">${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(optTxt(mi, i, o))}${optK(calcs[mi].ops[i])}${risksHTML(optRisks(optTxt(mi, i, o), rs), true)}${swapBtns(mi, i, o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
-      ${String(m.notes || '').split('\n').filter(s => s.trim()).map(n => { const lm = n.match(/^([^:]{1,14}):\s*(.+)$/); return `<div class="opt special"><div class="k">!</div><div class="v">${lm ? `<b>${esc(lm[1])}:</b> ${esc(lm[2])}` : `<b>${esc(n)}</b>`}</div></div>`; }).join('')}</div>`).join('')}
+    ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${skipped[mi] ? ' <span class="badge warn">saltada hoy</span>' : ''}${addMap[mi] ? ` <span class="badge gold">+${Math.round(addMap[mi].k)} kcal · +${Math.round(addMap[mi].p)} g proteína</span>` : ''}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
+      <div class="meal" ${skipped[mi] ? 'style="opacity:.55"' : ''}>${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(optTxt(mi, i, o))}${optK(calcs[mi].ops[i])}${risksHTML(optRisks(optTxt(mi, i, o), rs), true)}${swapBtns(mi, i, o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
+      ${String(m.notes || '').split('\n').filter(s => s.trim()).map(n => { const lm = n.match(/^([^:]{1,14}):\s*(.+)$/); return `<div class="opt special"><div class="k">!</div><div class="v">${lm ? `<b>${esc(lm[1])}:</b> ${esc(lm[2])}` : `<b>${esc(n)}</b>`}</div></div>`; }).join('')}
+      ${(extras[mi] || []).map((x, xi) => `<div class="opt special"><div class="k">+</div><div class="v"><b>Extra hoy:</b> ${esc(x.g)} g de ${esc(x.name)}<span class="okcal">${esc(x.k)} kcal${x.p != null ? ` · P ${esc(x.p)}` : ''}${x.c != null ? ` · H ${esc(x.c)}` : ''}${x.f != null ? ` · G ${esc(x.f)}` : ''}</span><span class="swbar"><button class="lnk swbtn" data-act="extraDel" data-m="${mi}" data-i="${xi}">Quitar</button></span></div></div>`).join('')}</div>
+      ${canPick && !mealSkips(m) ? (skipped[mi]
+        ? `<p class="small muted" style="margin:8px 2px 0">Te has saltado esta comida y he repartido ${esc(skipped[mi].k)} kcal · P ${esc(skipped[mi].p)} g entre las que quedan. <button class="lnk" data-act="skipUndo" data-m="${mi}">Deshacer</button></p>`
+        : `<button class="btn light block" style="margin-top:8px" data-act="skipOpen" data-m="${mi}">Me he saltado esta comida</button>`) : ''}`).join('')}
     ${guideHTML(nut.guidelines)}`;
 }
 
@@ -7267,6 +7401,12 @@ const ACT = {
       picksSend(0); render(); toast(Object.keys(ch2 || {}).length ? 'Cambio guardado para hoy' : 'La opción vuelve a ser la del plan');
     }});
   },
+  skipOpen(el){ skipModal(+el.dataset.m); },
+  async skipUndo(el){ if (!(await confirmBox('Deshacer el reparto', 'Esta comida vuelve a contar como siempre y las demás dejan de llevar el extra.', 'Deshacer'))) return;
+    const all = skipGet(); delete all[el.dataset.m]; skipSet(all); picksSend(0); render(); },
+  barcodeOpen(){ barcodeModal(); },
+  extraDel(el){ const all = extraGet(), arr = all[el.dataset.m] || []; arr.splice(+el.dataset.i, 1);
+    if (arr.length) all[el.dataset.m] = arr; else delete all[el.dataset.m]; extraSet(all); picksSend(0); render(); },
   async swapUndo(el){
     const mi = el.dataset.m; if (!(await confirmBox('Deshacer el cambio', 'La opción vuelve a quedar como la puso tu coach.', 'Deshacer'))) return;
     const s = swapsGet(); delete s[mi]; swapsSet(s); picksSend(0); render();
