@@ -592,6 +592,80 @@ const inviteMsg = () => { const v = (S.settings || {}).invite_message; return v 
 const INTAKE_DONE_DEFAULT = 'Hola {nombre}, gracias por rellenar el formulario. Ya lo tengo todo y estoy preparando tu plan. Aun así, si me hiciera falta cualquier otra cosa te lo pido antes de terminarlo. En cuanto lo tenga listo te llegará un aviso por aquí y empezamos.';
 const intakeDoneMsg = () => { const v = (S.settings || {}).intake_done_message; return v && v.trim() ? v : INTAKE_DONE_DEFAULT; };
 const intakeDoneText = name => intakeDoneMsg().replace(/\{nombre\}/gi, firstName(name) || '').replace(/Hola\s+,/, 'Hola,');
+/* Mensaje personalizado tras la revisión (solo coach, botón junto a enviar, al
+   lado del de formulario): se genera con datos reales ya cargados de ese
+   cliente (semana del bloque, medidas/check-ins de body_metrics y entrenos de
+   workout_logs) y queda como borrador EDITABLE en la caja de texto. Nunca se
+   envía solo: Julián lo lee, lo ajusta y lo manda él. Si faltan datos no se
+   inventa ninguna cifra, se dice solo lo que hay. La redacción cambia según la
+   situación (primera revisión, bajando bien, semana parada, subida, mucho
+   tiempo) y con una variante estable por cliente y semana, para que no sea el
+   mismo texto cambiando solo el nombre. */
+function reviewMsgText({name, block, mets, logs, svc}){
+  const fn = firstName(name);
+  const ms = [...(mets || [])].filter(m => m && m.date).sort((a, b) => a.date.localeCompare(b.date));
+  const cks = ms.filter(isCheckin);
+  const serie = k => ms.filter(m => num(m[k]) != null).map(m => ({date: m.date, v: num(m[k])}));
+  const w = serie('weight_kg'), wa = serie('waist_cm');
+  const dW = w.length > 1 ? w.at(-1).v - w[0].v : null;                 // desde el inicio
+  const dWlast = w.length > 1 ? w.at(-1).v - w.at(-2).v : null;          // última revisión
+  const dWa = wa.length > 1 ? wa.at(-1).v - wa[0].v : null;
+  const dWaLast = wa.length > 1 ? wa.at(-1).v - wa.at(-2).v : null;
+  const week = block && block.state !== 'future' ? block.week : null;
+  const seed = [...`${fn}|${week ?? ''}|${cks.length}`].reduce((a, c) => a + c.charCodeAt(0), 0);
+  const pick = arr => arr[seed % arr.length];
+  const kg = v => `${fmtNum(Math.abs(v))} kg`, cm = v => `${fmtNum(Math.abs(v))} cm`;
+  const entrenos7 = svc === 'nutri' ? null
+    : new Set((logs || []).filter(l => l && l.date && !isPullLog(l) && l.date >= addIso(today(), -6)).map(l => l.date)).size;
+  const primera = cks.length <= 1 && (week == null || week <= 1);
+  const bajando = (dW != null && dW <= -1) || (dWa != null && dWa <= -2);
+  const parada = dWlast != null && Math.abs(dWlast) < 0.2 && cks.length >= 3;
+  const subida = dWlast != null && dWlast >= 0.4 && !(dWaLast != null && dWaLast <= -0.5);
+  const mucho = week != null && week >= 12;
+
+  const saludo = fn ? `Hola ${fn},` : 'Hola,';
+  const apertura = pick([
+    'acabo de revisar tu check-in de esta semana y quería que vieras el trabajo que llevas hecho.',
+    'he estado mirando tu revisión de esta semana y me apetecía dejártelo por escrito.',
+    'revisión vista. Te dejo un resumen rápido de cómo vas, que a veces uno no se da cuenta de lo que lleva avanzado.',
+  ]);
+  const tiempo = week == null ? ''
+    : week === 0 ? 'Estamos en tu primera semana, así que esto acaba de empezar.'
+    : mucho ? `Llevamos ya ${week} semanas trabajando juntos${block.weeks && block.state !== 'done' ? `, de un bloque de ${block.weeks}` : ''}, y eso ya dice mucho de ti.`
+    : `Llevas ${week} ${week === 1 ? 'semana' : 'semanas'} conmigo${block.weeks && block.state !== 'done' ? ` de un bloque de ${block.weeks}` : ''}.`;
+  const progreso = [];
+  if (dW != null && Math.abs(dW) >= 0.2) progreso.push(dW < 0
+    ? `desde que empezaste has bajado ${kg(dW)} (de ${fmtNum(w[0].v)} a ${fmtNum(w.at(-1).v)} kg)`
+    : `desde que empezaste estás ${kg(dW)} por encima (de ${fmtNum(w[0].v)} a ${fmtNum(w.at(-1).v)} kg)`);
+  if (dWa != null && Math.abs(dWa) >= 0.5) progreso.push(dWa < 0
+    ? `la cintura te ha bajado ${cm(dWa)}`
+    : `la cintura está ${cm(dWa)} por encima de cuando empezaste`);
+  const progresoTxt = progreso.length
+    ? `En números: ${progreso.join(' y ')}. Eso no sale solo, sale de las semanas que llevas cumpliendo.`
+    : primera ? 'Todavía es pronto para hablar de números, lo importante ahora es coger el ritmo y que el plan te encaje en tu día a día.'
+    : 'Esta semana no me centro en un número suelto, me centro en que sigues aquí haciendo el trabajo.';
+  const semanaTxt = dWlast == null || primera ? ''
+    : dWlast <= -0.3 ? pick([`Y esta semana en concreto has bajado ${kg(dWlast)} más.`, `Esta semana has recortado otros ${kg(dWlast)}.`])
+    : parada ? 'Esta semana el peso se ha quedado prácticamente igual. Pasa, y no significa que no estés avanzando: el cuerpo no baja en línea recta.'
+    : subida ? `Esta semana el peso ha subido ${kg(dWlast)}. Sin agobios: una semana no borra el trabajo de las anteriores, lo miramos y ajustamos lo que haga falta.`
+    : '';
+  const constancia = [
+    cks.length >= 3 ? `Llevas ${cks.length} check-ins enviados, y eso me permite ajustarte bien el plan.` : '',
+    entrenos7 ? `Esta última semana tienes ${entrenos7} ${entrenos7 === 1 ? 'entreno registrado' : 'entrenos registrados'}.` : '',
+  ].filter(Boolean).join(' ');
+  const cierre = primera
+    ? pick(['Quédate con eso: ya has dado el paso más difícil, que es empezar. Seguimos esta semana igual, sin prisa y sin pausa.',
+            'Lo único que te pido ahora es constancia. Del resto me encargo yo.'])
+    : parada ? pick(['Seguimos igual esta semana y lo volvemos a mirar en la próxima revisión. Confía en el proceso, que vas bien.',
+                     'No cambies nada por tu cuenta, que para eso estoy yo. Seguimos y en la próxima revisión lo valoramos.'])
+    : subida ? 'Esta semana volvemos a lo básico, sin castigos ni recortes raros. Me cuentas cualquier cosa que te haya costado y lo adaptamos.'
+    : bajando ? pick(['Sigue así, que este ritmo es el que se mantiene. Cualquier semana que se te complique me lo dices y lo adaptamos, pero no pares.',
+                      'Este es el camino. No hace falta hacerlo perfecto, hace falta seguir haciéndolo como hasta ahora.'])
+    : mucho ? 'Después de todo este tiempo sigues aquí, y eso es lo que marca la diferencia. A por otra semana.'
+    : 'Seguimos esta semana igual. Cualquier duda o semana complicada, me lo dices por aquí y lo vemos.';
+  return [`${saludo} ${apertura}`, [tiempo, progresoTxt, semanaTxt, constancia].filter(Boolean).join(' '), cierre]
+    .filter(Boolean).join('\n\n');
+}
 /* Mensaje universal al actualizar un plan o subir un archivo: el mismo texto
    para entreno, alimentación y archivo, enviado AUTOMÁTICAMENTE al chat del
    cliente (ver planNotice). Editable en el Perfil del coach
@@ -5993,10 +6067,12 @@ function chatHTML(msgs, cid){
   const older = cid && msgs.length >= 500 && msgs[0]?.created_at ? `<div class="center" style="margin:4px 0 10px"><button class="btn sm light" data-act="chatOlder" data-id="${esc(cid)}" data-before="${esc(msgs[0].created_at)}">Ver mensajes anteriores</button></div>` : '';
   const intakeBtn = S.me.role === 'coach' && cid && cid !== S.me.id
     ? `<button type="button" class="btn light att" id="chatIntakeDone" data-name="${esc(S.cache.client && S.cache.client.id === cid ? (S.cache.client.full_name || '') : '')}" aria-label="Poner el mensaje de formulario completado" title="Mensaje de formulario completado (se pone como borrador, no se envía)">${icon('form')}</button>` : '';
+  const reviewBtn = S.me.role === 'coach' && cid && cid !== S.me.id
+    ? `<button type="button" class="btn light att" id="chatReviewMsg" aria-label="Poner el mensaje personalizado de la revisión" title="Mensaje personalizado tras la revisión, con sus datos (se pone como borrador editable, no se envía)">${icon('heart')}</button>` : '';
   const volcar = S.me.role === 'coach' && cid && cid !== S.me.id ? `<div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn light sm" data-act="dumpProgress" data-id="${esc(cid)}">${icon('chart')} Volcar datos en progreso</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
     <form class="composer" id="fChat"><div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar una foto o un archivo" title="Adjuntar foto o archivo (también puedes arrastrarlo al chat o pegarlo)">${icon('camera')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
-    <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${intakeBtn}
+    <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${reviewBtn}${intakeBtn}
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
 function appendMsg(m){
@@ -6093,6 +6169,26 @@ function mountChat(cid){
     ta.value = cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + txt : txt;
     grow(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
     ta.scrollTop = ta.scrollHeight;
+  };
+  // Mensaje personalizado tras la revisión (solo coach): se genera con los datos
+  // reales de ese cliente y queda como borrador editable, sin enviarlo nunca.
+  const reviewBtnEl = f.querySelector('#chatReviewMsg');
+  if (reviewBtnEl) reviewBtnEl.onclick = async () => {
+    reviewBtnEl.disabled = true;
+    try {
+      const [profile, mets, logs] = await Promise.all([
+        S.cache.client && S.cache.client.id === cid ? Promise.resolve(S.cache.client) : api.profile(cid).catch(() => null),
+        api.metrics(cid).catch(() => []),
+        api.logs(cid).catch(() => []),
+      ]);
+      const txt = reviewMsgText({name: profile?.full_name || '', block: blockState(cid), mets, logs, svc: svcOf(cid)});
+      const cur = ta.value;
+      ta.value = cur.trim() ? cur.replace(/\s+$/, '') + '\n\n' + txt : txt;
+      grow(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+      ta.scrollTop = ta.scrollHeight;
+      toast('Mensaje personalizado puesto como borrador. Léelo, ajústalo y envíalo tú.', 4000);
+    } catch(e){ toast('No he podido preparar el mensaje. Inténtalo otra vez.', 4000); }
+    finally { reviewBtnEl.disabled = false; }
   };
   // Audios: se graban con el micrófono del móvil (máx. 5 min) y se mandan como un mensaje
   const mic = f.querySelector('#chatMic');
