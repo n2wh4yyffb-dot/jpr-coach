@@ -754,7 +754,31 @@ const autoCkMsgIds = () => { const ids = new Set();
    revisiones, el semáforo ni la revisión de onboarding. */
 const autoMsgIds = () => { const ids = autoCkMsgIds();
   try { (JSON.parse((S.settings || {}).plan_notice_log || '[]') || []).forEach(id => ids.add(id)); } catch(e){}
+  try { Object.values(JSON.parse((S.settings || {}).ck_notice_log || '{}') || {}).forEach(wins => Object.values(wins || {}).forEach(id => ids.add(id))); } catch(e){}
   return ids; };
+/* Aviso de revisiones a TODOS los clientes activos (botón del coach en
+   Clientes): lista previa con casillas y confirmación; nunca sale solo.
+   Destinatarios (Julián, 2026-12-21): todos los activos, dé igual el día
+   de revisión que tengan y hayan enviado o no la de esta semana, porque
+   jueves 24, viernes 25 Navidad y sábado/domingo no trabaja revisiones.
+   Fuera solo pausados/pendientes y bloque aún sin empezar. El envío va al
+   chat de cada uno con su aviso al móvil, y cada mensaje se apunta en
+   app_settings.ck_notice_log {clientId: {lunesDeLaSemana: idMensaje}}
+   para no repetir el aviso la misma semana y para que no cuente como
+   respuesta del coach. */
+const CK_NOTICE_DEFAULT = 'El miércoles por la mañana es el último momento para las revisiones de esta semana. Quien no la mande antes, pasará al siguiente lunes.';
+const ckNoticeLogAll = () => { try { return JSON.parse((S.settings || {}).ck_notice_log || '{}') || {}; } catch(e){ return {}; } };
+const ckNoticeWeek = () => ckLastDow(1); // lunes de esta semana: clave anti-duplicados común
+function ckNoticeTargets(clients){
+  const log = ckNoticeLogAll(), week = ckNoticeWeek();
+  return (clients || []).filter(c => c.status === 'active')
+    .map(c => ({client: c, win: checkinWindow(c.id), block: blockState(c.id)}))
+    .filter(x => x.block?.state !== 'future')
+    .map(x => ({id: x.client.id, name: x.client.full_name || x.client.email || 'Cliente',
+      start: week, day: x.win.day, every: x.win.every,
+      notified: !!(log[x.client.id] && log[x.client.id][week])}))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 async function doCopyInvite(){
   // En el Perfil copia lo que se ve en el cuadro (aunque aún no lo haya guardado);
   // en la lista de clientes, el texto guardado o el de por defecto.
@@ -2290,6 +2314,9 @@ VIEWS.clients = async () => {
     const hb = r.picks?._habits; if (!hb) return; habEver[r.client_id] = true;
     if (r.day >= isoDaysAgo(6)) hab7[r.client_id] = (hab7[r.client_id] || 0) + Object.values(hb).filter(v => v === 1).length; });
   const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll(), autoIds, ckPendingAll());
+  const ckNotice = ckNoticeTargets(clients);
+  S.cache.ckNotice = ckNotice;
+  const ckNoticeNew = ckNotice.filter(x => !x.notified).length;
   const bdays = birthdaysToday(clients);
   const inQueue = {}; queue.forEach(q => { inQueue[q.client.id] = true; });
   const risks = {};
@@ -2346,6 +2373,8 @@ VIEWS.clients = async () => {
         <button class="btn light sm" data-act="ckReviewed" data-id="${esc(q.client.id)}" data-mark="${esc(q.mark)}">Marcar revisada</button></span>
       </div>`).join('')}</div>`
     : active ? `<div class="card small" style="margin-top:12px"><b>Sin revisiones pendientes ✓</b> <span class="muted">Cuando un cliente mande su check-in, saldrá aquí por orden de envío.</span></div>` : ''}
+    ${active ? `<button class="btn light block" style="margin-top:10px" data-act="ckNoticeOpen" ${ckNoticeNew ? '' : 'disabled'}>${icon('send')} Avisar a todos los clientes activos${ckNoticeNew ? ` (${ckNoticeNew})` : ' ✓'}</button>
+    <p class="tiny muted" style="margin:6px 2px 0">${ckNoticeNew ? 'Verás la lista y el mensaje antes de enviar nada. A quien ya avisaste esta semana no se le repite.' : 'Todos los clientes activos ya han recibido el aviso de esta semana.'}</p>` : ''}
     <div style="position:relative;margin-top:12px"><input class="in" id="q" placeholder="Buscar cliente" value="${esc(S.p.q || '')}" style="padding-left:38px"><span style="position:absolute;left:12px;top:12px;width:18px;color:#a39a8c">${icon('search')}</span></div>
     <div class="sec-title">Tus clientes <span class="r muted">${msgPendingN ? `${msgPendingN} sin responder · por orden de envío` : rest.length}</span></div>
     <div class="list">${rest.map(c => row(c, msgOrder[c.id])).join('') || empty('Aún no hay clientes', DEMO ? '' : 'Pásales el enlace de la app para que se registren. Aparecerán aquí para que los actives.')}</div>
@@ -7318,6 +7347,47 @@ const ACT = {
       await api.saveSetting('ck_pending', JSON.stringify(all)); await refreshSettings();
       toast(on ? 'Pendiente quitado' : '📌 Dejada pendiente: seguirá en Revisiones pendientes aunque le contestes', 3500); render();
     } catch(err){ el.disabled = false; toast(err.message || 'No se ha podido guardar'); }
+  },
+  ckNoticeOpen(){
+    const list = S.cache.ckNotice || [];
+    if (!list.some(x => !x.notified)) return toast('Todos los clientes activos ya han recibido el aviso de esta semana');
+    modal(`<h2>Avisar a todos los clientes activos</h2>
+      <p class="muted small">Todos los clientes activos, dé igual el día de revisión que tengan. Fuera pausados y bloque sin empezar. Desmarca a quien no quieras avisar. El mensaje va a su chat con aviso al móvil, como si se lo escribieras tú.</p>
+      <div class="list" style="margin-top:10px;max-height:38dvh;overflow:auto">${list.map(x => `<label class="card item" style="gap:10px;${x.notified ? 'opacity:.55' : ''}">
+        <input type="checkbox" data-ckn="${esc(x.id)}" ${x.notified ? 'disabled' : 'checked'} style="width:20px;height:20px;flex:0 0 auto">
+        <span class="grow"><b>${esc(x.name)}</b><br><span class="small muted">${x.notified ? 'Ya avisado esta semana ✓' : `Su revisión es el ${esc(x.day)}`}${x.every > 1 ? ` · cada ${x.every} semanas` : ''}</span></span></label>`).join('')}</div>
+      <label class="f" style="margin-top:12px">Mensaje<textarea class="in" id="cknText" rows="4" maxlength="1000">${esc(CK_NOTICE_DEFAULT)}</textarea></label>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button>
+      <button class="btn gold" data-x="ok">Enviar aviso</button></div>`, (m, close) => {
+      m.querySelector('[data-x=no]').onclick = close;
+      m.querySelector('[data-x=ok]').onclick = async ev => {
+        const btn = ev.currentTarget, text = m.querySelector('#cknText').value.trim();
+        const sel = [...m.querySelectorAll('[data-ckn]:checked')].map(i => i.dataset.ckn);
+        if (!text) return toast('El mensaje está vacío');
+        if (!sel.length) return toast('No has marcado a nadie');
+        btn.disabled = true; btn.textContent = 'Enviando…';
+        try {
+          // Recomprobación fresca: quien ya no esté activo (o ya avisado), fuera.
+          const [clients] = await Promise.all([api.clients(), refreshSettings()]);
+          const fresh = ckNoticeTargets(clients).filter(x => sel.includes(x.id) && !x.notified);
+          let sent = 0, failed = 0;
+          for (const x of fresh){
+            const id = uid();
+            try {
+              await api.sendMessage({id, client_id: x.id, sender_id: S.me.id, body: text});
+              const log = ckNoticeLogAll();
+              log[x.id] = {...(log[x.id] || {}), [x.start]: id};
+              await api.saveSetting('ck_notice_log', JSON.stringify(log));
+              S.settings = {...(S.settings || {}), ck_notice_log: JSON.stringify(log)};
+              sent++;
+            } catch(e){ failed++; console.warn('aviso revisión', x.name, e); }
+          }
+          close();
+          toast(sent ? `Aviso enviado a ${sent} ${sent === 1 ? 'cliente' : 'clientes'}${failed ? ` · ${failed} sin enviar, inténtalo otra vez` : ''}` : 'No se ha enviado a nadie: ya constaba el aviso de esta semana', 4500);
+          render();
+        } catch(err){ btn.disabled = false; btn.textContent = 'Enviar aviso'; toast(err.message || 'No se ha podido enviar'); }
+      };
+    }, {esc: true});
   },
   async activate(el, ev){ ev.stopPropagation(); await api.updateProfile(el.dataset.id, {status: 'active'}, true); toast('Cliente activado'); render(); },
   ctab: el => { S.p.tab = el.dataset.v; S.p.chat = 0; render(); },
