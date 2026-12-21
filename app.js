@@ -455,11 +455,17 @@ function pullForm(cid, row, kind0){
    si ese mensaje no existe (falló o es antiguo), la fecha de la métrica.
    Revisada cuando Julián pulsa «Marcar revisada» (ck_reviewed {clientId: marca del
    check-in revisado} en app_settings) o cuando ya le envió un mensaje después del
-   check-in. Un check-in nuevo posterior a la marca vuelve a entrar en la cola. */
+   check-in. Un check-in nuevo posterior a la marca vuelve a entrar en la cola.
+   «Dejar pendiente» (ck_pending {clientId: marca} en app_settings) la mantiene en
+   la cola aunque ya le haya contestado un mensaje, hasta que pulse «Marcar
+   revisada» o quite el pendiente; un check-in más nuevo deja la marca atrás. */
 const ckReviewedAll = () => { try { return JSON.parse((S.settings || {}).ck_reviewed || '{}') || {}; } catch(e){ return {}; } };
+const ckPendingAll = () => { try { return JSON.parse((S.settings || {}).ck_pending || '{}') || {}; } catch(e){ return {}; } };
+// La marca puede ser la fecha de la métrica o la hora del mensaje: vale por día.
+const ckPinned = (pin, baseDay) => !!pin && String(pin).slice(0, 10) >= baseDay;
 const ckMsgTitle = body => { const first = String(body || '').split('\n')[0].trim();
   return /^Check-in( inicial| de semana \d+( de \d+)?)?$/.test(first) ? first : null; };
-function reviewQueue(clients, mets, msgs, ckMsgs, reviewed, autoIds){
+function reviewQueue(clients, mets, msgs, ckMsgs, reviewed, autoIds, pending){
   const lastMet = {}, lastCkMsg = {}, lastCoachMsg = {};
   (mets || []).forEach(m => { if (isCheckin(m) && (!lastMet[m.client_id] || m.date > lastMet[m.client_id].date)) lastMet[m.client_id] = m; });
   (ckMsgs || []).forEach(m => { if (m.sender_id === m.client_id && ckMsgTitle(m.body) &&
@@ -476,12 +482,13 @@ function reviewQueue(clients, mets, msgs, ckMsgs, reviewed, autoIds){
     const useMsg = msg && (!met || msg.created_at.slice(0, 10) >= met.date);
     const sentAt = useMsg ? msg.created_at : met.date + 'T00:00:00';
     const mark = useMsg ? msg.created_at : met.date;
-    if (reviewed && reviewed[c.id] && reviewed[c.id] >= mark) return;
-    if (lastCoachMsg[c.id] && lastCoachMsg[c.id] > sentAt) return;
-    out.push({client: c, sentAt, mark, exact: !!useMsg, noMsg: !useMsg && !!met, met: useMsg ? null : met,
+    const pinned = ckPinned(pending && pending[c.id], met ? met.date : mark.slice(0, 10));
+    if (!pinned && reviewed && reviewed[c.id] && reviewed[c.id] >= mark) return;
+    if (!pinned && lastCoachMsg[c.id] && lastCoachMsg[c.id] > sentAt) return;
+    out.push({client: c, sentAt, mark, pinned, exact: !!useMsg, noMsg: !useMsg && !!met, met: useMsg ? null : met,
       title: useMsg ? ckMsgTitle(msg.body) : checkinTitle(c.id, met.date)});
   });
-  return out.sort((a, b) => a.sentAt < b.sentAt ? -1 : a.sentAt > b.sentAt ? 1 : 0);
+  return out.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (a.sentAt < b.sentAt ? -1 : a.sentAt > b.sentAt ? 1 : 0));
 }
 /* Mensajes sin responder (solo coach): por cliente, los mensajes suyos desde la
    última respuesta real de Julián. Los automáticos no cuentan como respuesta.
@@ -2282,7 +2289,7 @@ VIEWS.clients = async () => {
   risk.picks.forEach(r => { if (!lastPick[r.client_id] || r.day > lastPick[r.client_id]) lastPick[r.client_id] = r.day;
     const hb = r.picks?._habits; if (!hb) return; habEver[r.client_id] = true;
     if (r.day >= isoDaysAgo(6)) hab7[r.client_id] = (hab7[r.client_id] || 0) + Object.values(hb).filter(v => v === 1).length; });
-  const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll(), autoIds);
+  const queue = reviewQueue(clients, act.mets, risk.msgs, risk.ckMsgs, ckReviewedAll(), autoIds, ckPendingAll());
   const bdays = birthdaysToday(clients);
   const inQueue = {}; queue.forEach(q => { inQueue[q.client.id] = true; });
   const risks = {};
@@ -2331,10 +2338,11 @@ VIEWS.clients = async () => {
       <span class="badge gold" style="flex:0 0 auto">${i + 1}º</span>
       ${avatarHTML(q.client)}
       <div class="grow"><b>${esc(q.client.full_name || q.client.email)}</b>
-        <div class="small muted">${esc(q.title)} · enviado ${esc(q.exact ? ago(q.sentAt) : relDate(q.mark))}</div>
+        <div class="small muted">${esc(q.title)} · enviado ${esc(q.exact ? ago(q.sentAt) : relDate(q.mark))}${q.pinned ? '<span class="ck-tag">📌 Te falta terminarla</span>' : ''}</div>
         ${q.noMsg ? `<div class="small">⚠️ Sin mensaje en el chat${q.met ? `: ${esc([['Peso', q.met.weight_kg, 'kg'], ['Cintura', q.met.waist_cm, 'cm'], ['Cadera', q.met.hip_cm, 'cm'], ['Grasa', q.met.body_fat, '%']].filter(([, v]) => v != null).map(([l, v, u]) => `${l} ${fmtNum(v)} ${u}`).join(' · '))}` : ''}</div>` : ''}</div>
       <span style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
         <button class="btn gold sm" data-act="openReview" data-id="${esc(q.client.id)}">Revisar</button>
+        <button class="btn light sm" data-act="ckPendingToggle" data-id="${esc(q.client.id)}" data-mark="${esc(q.mark)}" data-on="${q.pinned ? 1 : 0}">${q.pinned ? 'Quitar pendiente' : '📌 Dejar pendiente'}</button>
         <button class="btn light sm" data-act="ckReviewed" data-id="${esc(q.client.id)}" data-mark="${esc(q.mark)}">Marcar revisada</button></span>
       </div>`).join('')}</div>`
     : active ? `<div class="card small" style="margin-top:12px"><b>Sin revisiones pendientes ✓</b> <span class="muted">Cuando un cliente mande su check-in, saldrá aquí por orden de envío.</span></div>` : ''}
@@ -2967,13 +2975,15 @@ function lastCheckinHTML(c, mets){
   const prev = [...mets].reverse().find(m => m.date < ck.date && m.weight_kg != null);
   const dw = ck.weight_kg != null && prev ? num(ck.weight_kg) - num(prev.weight_kg) : null;
   const sc = [['Sueño', ck.sleep], ['Estrés', ck.stress], ['Energía', ck.energy]].filter(x => x[1] != null).map(([l, v]) => `${l} ${v}/5`).join(' · ');
-  const w = checkinWindow(c.id), due = ck.date < w.start;
+  const w = checkinWindow(c.id), due = ck.date < w.start, pinned = ckPinned(ckPendingAll()[c.id], ck.date);
   return `<div class="sec-title">Última revisión</div><div class="card stack">
-    <div class="row between"><b>${esc(cap(fmtDate(ck.date, {weekday:'long', day:'numeric', month:'long'})))}</b><span class="ck-tag ${due ? '' : 'ok'}">${due ? 'Toca nueva' : 'Al día'}</span></div>
+    <div class="row between"><b>${esc(cap(fmtDate(ck.date, {weekday:'long', day:'numeric', month:'long'})))}</b><span>${pinned ? '<span class="ck-tag">📌 Te falta terminarla</span>' : ''}<span class="ck-tag ${due ? '' : 'ok'}">${due ? 'Toca nueva' : 'Al día'}</span></span></div>
     <div class="small">${[ck.weight_kg != null && `Peso ${fmtNum(num(ck.weight_kg))} kg${dw != null ? ` (${dw === 0 ? '±0' : sign(dw)})` : ''}`, ck.waist_cm != null && `Cintura ${fmtNum(num(ck.waist_cm))} cm`, ck.hip_cm != null && `Cadera ${fmtNum(num(ck.hip_cm))} cm`].filter(Boolean).join(' · ')}</div>
     ${sc ? `<div class="small muted">${esc(sc)}</div>` : ''}
     ${clientNoteHTML(ck.notes, c.lang, 'exnote')}
-    <button class="btn gold" data-act="replyCheckin">${icon('chat')} Responder con el ajuste</button>
+    <div class="row wrap" style="gap:8px"><button class="btn gold grow" data-act="replyCheckin">${icon('chat')} Responder con el ajuste</button>
+    <button class="btn light" data-act="ckPendingToggle" data-id="${esc(c.id)}" data-mark="${esc(ck.date)}" data-on="${pinned ? 1 : 0}">${pinned ? 'Quitar pendiente' : '📌 Dejar pendiente'}</button></div>
+    <p class="tiny muted" style="margin:0">Si la miras y le contestas pero te falta algo para terminarla, déjala pendiente: seguirá en «Revisiones pendientes» aunque ya le hayas escrito.</p>
   </div>`;
 }
 function summaryHTML(c, plans, nuts, logs, mets){
@@ -7292,8 +7302,21 @@ const ACT = {
     try {
       await refreshSettings(); const all = ckReviewedAll();
       all[el.dataset.id] = el.dataset.mark;
-      await api.saveSetting('ck_reviewed', JSON.stringify(all)); await refreshSettings();
+      await api.saveSetting('ck_reviewed', JSON.stringify(all));
+      const pend = ckPendingAll();
+      if (pend[el.dataset.id]){ delete pend[el.dataset.id]; await api.saveSetting('ck_pending', JSON.stringify(pend)); }
+      await refreshSettings();
       toast('Revisión marcada como hecha'); render();
+    } catch(err){ el.disabled = false; toast(err.message || 'No se ha podido guardar'); }
+  },
+  async ckPendingToggle(el, ev){
+    ev.stopPropagation();
+    el.disabled = true;
+    try {
+      await refreshSettings(); const all = ckPendingAll(), on = el.dataset.on === '1';
+      if (on) delete all[el.dataset.id]; else all[el.dataset.id] = el.dataset.mark;
+      await api.saveSetting('ck_pending', JSON.stringify(all)); await refreshSettings();
+      toast(on ? 'Pendiente quitado' : '📌 Dejada pendiente: seguirá en Revisiones pendientes aunque le contestes', 3500); render();
     } catch(err){ el.disabled = false; toast(err.message || 'No se ha podido guardar'); }
   },
   async activate(el, ev){ ev.stopPropagation(); await api.updateProfile(el.dataset.id, {status: 'active'}, true); toast('Cliente activado'); render(); },
