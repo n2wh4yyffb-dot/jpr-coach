@@ -465,7 +465,9 @@ body.ck-open{padding-right:50vw}
 .cmp figure{margin:0}
 .cmp img,.cmp .noimg{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:var(--r);background:var(--rule-2);display:block}
 .cmp figcaption{font-size:13px;text-align:center;color:var(--steel);margin-top:4px}
-.upl{display:block;cursor:pointer}
+.upl{display:block;cursor:pointer;position:relative}
+label.btn,label.avpick,.composer .att{position:relative}
+input[type=file][hidden]{display:block!important;position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;overflow:hidden;pointer-events:none}
 .upl-box{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;aspect-ratio:3/4;border:1.5px dashed #b9c2ca;border-radius:var(--r);background:#f6f8f9 center/cover no-repeat;color:var(--navy);text-align:center}
 .upl-box svg{width:24px;height:24px}
 .upl-box b{font-size:15px}

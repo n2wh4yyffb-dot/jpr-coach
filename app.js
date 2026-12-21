@@ -5203,7 +5203,7 @@ VIEWS.checkin = async () => {
       <div class="grid2">${f('weight_kg', 'Peso', 'kg', prev ? fmtNum(num(prev.weight_kg)) : '')}${f('waist_cm', 'Cintura', 'cm', prev?.waist_cm != null ? fmtNum(num(prev.waist_cm)) : '')}</div>
       ${f('hip_cm', 'Cadera', 'cm', prev?.hip_cm != null ? fmtNum(num(prev.hip_cm)) : '')}
       ${prev ? `<p class="tiny muted" style="margin:-4px 0 0">En gris, lo que apuntaste la última vez (${esc(relDate(prev.date))}).</p>` : ''}
-      <label class="upl bia-up"><input type="file" accept="image/*" data-bia hidden><span class="upl-box ${S.ckBia ? 'has' : ''}" data-prev="bia" ${S.ckBia ? `style="background-image:url('${URL.createObjectURL(S.ckBia)}')"` : ''}>${icon('camera')}<b>📷 Captura de tu báscula</b><small>${S.ckBia ? 'Captura lista ✓ Toca para cambiarla' : 'Bioimpedancia: sube la captura de la app y relleno tus datos'}</small></span></label>
+      <label class="upl bia-up"><input type="file" accept="image/*,.heic,.heif" data-bia hidden><span class="upl-box ${S.ckBia ? 'has' : ''}" data-prev="bia" ${S.ckBia ? `style="background-image:url('${URL.createObjectURL(S.ckBia)}')"` : ''}>${icon('camera')}<b>📷 Captura de tu báscula</b><small>${S.ckBia ? 'Captura lista ✓ Toca para cambiarla' : 'Bioimpedancia: sube la captura de la app y relleno tus datos'}</small></span></label>
       <p class="tiny muted" style="margin:0">La captura se adjunta aquí y ${esc(firstName(CFG.COACH_NAME) || 'tu coach')} la ve en Progreso › Fotos. Si no se leen los datos, escríbelos a mano en «Más medidas».</p>
       <details${BIA_K.some(k => m[k] !== '' && m[k] != null) ? ' open' : ''}><summary class="small">Más medidas (báscula de bioimpedancia, perímetros)</summary>
         <div class="stack" style="margin-top:10px">
@@ -5222,7 +5222,7 @@ VIEWS.checkin = async () => {
     </div>
     ${step(3, `Fotos ${photosDue ? '<em class="badge gold" style="font-style:normal">Te tocan</em>' : '<small class="muted">(opcional esta semana)</small>'}`)}
     <div class="card"><p class="small muted" style="margin:0 0 10px">${photosDue ? 'Frente, espalda y perfil. Misma luz, misma ropa y a la misma hora que las anteriores.' : `Tus últimas fotos son de ${esc(relDate(lastPhoto))}. Las siguientes, cuando pasen ${pw} semanas.`}</p>
-      <div class="grid3">${['frente','espalda','perfil'].map(p => `<label class="upl"><input type="file" accept="image/*" data-pose="${p}" hidden><span class="upl-box ${S.ckPhotos[p] ? 'has' : ''}" data-prev="${p}" ${S.ckPhotos[p] ? `style="background-image:url('${URL.createObjectURL(S.ckPhotos[p])}')"` : ''}>${icon('camera')}<b>${cap(p)}</b><small>Toca aquí</small></span></label>`).join('')}</div></div>
+      <div class="grid3">${['frente','espalda','perfil'].map(p => `<label class="upl"><input type="file" accept="image/*,.heic,.heif" data-pose="${p}" hidden><span class="upl-box ${S.ckPhotos[p] ? 'has' : ''}" data-prev="${p}" ${S.ckPhotos[p] ? `style="background-image:url('${URL.createObjectURL(S.ckPhotos[p])}')"` : ''}>${icon('camera')}<b>${cap(p)}</b><small>Toca aquí</small></span></label>`).join('')}</div></div>
     ${step(4, 'Para tu coach')}
     <label class="f"><textarea class="in" rows="4" data-path="comment" placeholder="Qué tal la semana, dudas, molestias, comidas fuera...">${esc(m.comment)}</textarea></label>
     <button class="btn gold block" style="margin-top:14px" data-act="checkinSave">${icon('send')} Enviar check-in</button>
@@ -5836,7 +5836,7 @@ VIEWS.profile = async () => {
   const miss = [];
   const [bill, pays, hlink, pst, , itk] = await Promise.all([softLoad(api.billing(c.id), 'tu estado de pago', null, miss), softLoad(api.payments(c.id), 'tu historial de pagos', [], miss), api.healthLink(c.id).catch(() => null), pushState(), avLoad([c]), api.intake(c.id).catch(() => undefined)]);
   return shell('Perfil', missHTML(miss) + `
-    <div class="card item"><label class="avpick" title="Cambiar foto de perfil">${avatarHTML(c, 'lg')}<span class="avcam">${icon('camera')}</span><input type="file" accept="image/*" hidden data-avatar></label>
+    <div class="card item"><label class="avpick" title="Cambiar foto de perfil">${avatarHTML(c, 'lg')}<span class="avcam">${icon('camera')}</span><input type="file" accept="image/*,.heic,.heif" hidden data-avatar></label>
       <div class="grow"><div class="row between" style="gap:10px;align-items:flex-start"><h2>${esc(c.full_name)}</h2>${payDuePill(bill, payCfg().mode === 'transfer' ? 'payTransfer' : 'payNow')}</div><div class="muted small">${esc(c.email || '')}</div>
         <div class="row" style="gap:12px;margin-top:4px"><button class="lnk" data-act="avatarPick">${c.avatar_path ? 'Cambiar foto' : 'Poner foto de perfil'}</button>${c.avatar_path ? '<button class="lnk" data-act="avatarDel">Quitar</button>' : ''}</div></div></div>
     ${progOf(c.id, bill?.plan_name) ? `<div class="card cream" style="margin-top:10px"><div class="small muted">Tu programa</div><b>${esc(progOf(c.id, bill?.plan_name))}</b></div>` : ''}
@@ -6141,7 +6141,7 @@ function chatHTML(msgs, cid){
       <button type="button" class="btn gold sm hidden" data-draft-put>Poner mensaje</button>
       <button type="button" class="btn light sm" data-draft-drop>Descartar</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat">${draftBar}<div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar un archivo o vídeo" title="Adjuntar un archivo o vídeo (también puedes arrastrarlo al chat o pegarlo)">${icon('clip')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
+    <form class="composer" id="fChat">${draftBar}<div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar un archivo o vídeo" title="Adjuntar un archivo o vídeo (también puedes arrastrarlo al chat o pegarlo)">${icon('clip')}<input type="file" multiple accept="image/*,.heic,.heif,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${reviewBtn}${intakeBtn}
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
@@ -6171,7 +6171,7 @@ function mountChat(cid){
   let atts = [];
   const ATT_MAX = 15 * 1024 * 1024;   // archivos y documentos: mismo límite que los PDF
   const VID_MAX = 50 * 1024 * 1024;   // vídeo de técnica corto; sin compresión inventada
-  const attKind = file => /^image\//.test(file.type) ? 'img' : /^audio\//.test(file.type) ? 'aud' : (/^video\//.test(file.type) || isVideoName(file.name)) ? 'vid' : 'file';
+  const attKind = file => (/^image\//.test(file.type || '') || /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name || '')) ? 'img' : (/^audio\//.test(file.type || '') || /\.(mp3|m4a|aac|ogg|opus|wav)$/i.test(file.name || '')) ? 'aud' : (/^video\//.test(file.type || '') || isVideoName(file.name)) ? 'vid' : 'file';
   const paintAtts = () => {
     attBar.classList.toggle('hidden', !atts.length);
     attBar.innerHTML = atts.map((a, i) => a.kind === 'vid'
@@ -6179,7 +6179,7 @@ function mountChat(cid){
       : `<span class="attchip">${a.kind === 'img' ? `<img src="${a.url}" alt="">` : icon(a.kind === 'aud' ? 'mic' : 'file')}<span class="attname">${esc(a.file.name || 'archivo')}</span><small>${fmtSize(a.file.size)}</small><button type="button" class="attx" data-attx="${i}" aria-label="Quitar adjunto">${icon('x')}</button></span>`).join('');
     attBar.querySelectorAll('[data-attx]').forEach(b => b.onclick = () => { const [gone] = atts.splice(+b.dataset.attx, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts(); ta.focus(); });
   };
-  const addFiles = list => {
+  const addFiles = async list => {
     const files = [...(list || [])].filter(x => x && x.size >= 0);
     if (!files.length) return false;
     let added = 0;
@@ -6187,17 +6187,33 @@ function mountChat(cid){
       if (/\.(html?|js|exe|bat|sh|com|msi)$/i.test(file.name || '')){ toast(`«${file.name}» no se puede adjuntar por seguridad.`, 5000); continue; }
       const kind0 = attKind(file);
       if (kind0 === 'vid' && file.size > VID_MAX){ toast(`«${file.name || 'El vídeo'}» pesa más de 50 MB. Recórtalo a la serie que quieres que revise y vuelve a intentarlo.`, 7000); continue; }
-      if (kind0 !== 'vid' && file.size > ATT_MAX){ toast(`«${file.name || 'El archivo'}» pesa más de 15 MB y no se puede enviar.`, 5000); continue; }
+      if (kind0 !== 'vid' && kind0 !== 'img' && file.size > ATT_MAX){ toast(`«${file.name || 'El archivo'}» pesa más de 15 MB y no se puede enviar.`, 5000); continue; }
       if (!file.size){ toast(`«${file.name || 'El archivo'}» está vacío.`, 4000); continue; }
       const kind = kind0;
-      atts.push({file, kind, url: kind === 'img' || kind === 'vid' ? URL.createObjectURL(file) : null}); added++;
+      let ready = file;
+      if (kind === 'img'){
+        // Preparar la foto nada más elegirla: en Android/Xiaomi el archivo elegido
+        // puede dejar de poder leerse si se espera a darle a enviar.
+        try {
+          const blob = await compressImage(file, 2000, .85);
+          const nm = (file.name || 'foto').replace(/\.[^.]+$/, '') + '.jpg';
+          ready = typeof File !== 'undefined' ? new File([blob], nm, {type: 'image/jpeg'}) : blob;
+          if (!ready.name) ready.name = nm;
+        } catch(e){
+          toast(/heic|heif/i.test(file.name || '') || /heic|heif/i.test(file.type || '')
+            ? 'Esa foto está en formato HEIC y este navegador no la puede leer. Haz una captura de la foto o cambia la cámara a JPG y vuelve a intentarlo.'
+            : `No se ha podido leer esa foto (${file.name || 'sin nombre'}). Prueba con otra o hazle una captura y sube la captura.`, 7000);
+          continue;
+        }
+      }
+      atts.push({file: ready, kind, url: kind === 'img' || kind === 'vid' ? URL.createObjectURL(ready) : null}); added++;
     }
     if (added){ paintAtts(); ta.focus(); }
     return added > 0;
   };
   const fi = f.querySelector('#chatImg');
   if (fi) fi.onchange = () => { addFiles(fi.files); fi.value = ''; };
-  ta.addEventListener('paste', e => { if (e.clipboardData?.files?.length && addFiles(e.clipboardData.files)) e.preventDefault(); });
+  ta.addEventListener('paste', e => { if (e.clipboardData?.files?.length){ e.preventDefault(); addFiles(e.clipboardData.files); } });
   // Soltar sobre cualquier parte de la ventana mientras el chat está abierto (ordenador)
   window._chatDrop = {f, addFiles};
   if (!window._chatDropBound){
@@ -6426,17 +6442,34 @@ const fmtSize = b => !b ? '' : b >= 1e6 ? `${fmtNum(b / 1e6, 1)} MB` : `${Math.m
 async function compressImage(file, max = 1280, q = .8){
   if (!(file instanceof File) && file && file.type === 'image/jpeg' && file._ready) return file;   // ya preparada al elegirla
   let src;
-  try { src = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
-  catch(e){
-    try { src = await createImageBitmap(file); }
-    catch(e2){ src = await new Promise((res, rej) => { const img = new Image(); img.onload = () => res(img); img.onerror = () => rej(new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.')); img.src = URL.createObjectURL(file); }); }
+  // Fotos de cámara muy grandes (Xiaomi de 50-200 MP): decodificar ya reducidas
+  // para no agotar la memoria del móvil al abrir la foto entera. Las capturas
+  // PNG no entran aquí: se leen tal cual para que el texto siga nítido.
+  const bigCam = file && file.size > 4 * 1024 * 1024 && (/^image\/(jpeg|heic|heif)$/i.test(file.type || '') || /\.(jpe?g|heic|heif)$/i.test(file.name || ''));
+  const tries = bigCam
+    ? [{imageOrientation: 'from-image', resizeWidth: max, resizeQuality: 'high'}, {resizeWidth: max, resizeQuality: 'high'}, {imageOrientation: 'from-image'}, undefined]
+    : [{imageOrientation: 'from-image'}, undefined];
+  for (const opt of tries){
+    try { src = opt ? await createImageBitmap(file, opt) : await createImageBitmap(file); break; } catch(e){ src = null; }
   }
-  let k = Math.min(1, max / Math.max(src.width, src.height));
+  if (!src) src = await new Promise((res, rej) => { const img = new Image(); const u = URL.createObjectURL(file);
+    img.onload = () => res(img);
+    img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.')); };
+    img.src = u; });
+  const W = src.naturalWidth || src.width, H = src.naturalHeight || src.height;
+  if (!W || !H) throw new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.');
+  let k = Math.min(1, max / Math.max(W, H));
   // Capturas largas (apps de báscula): se mantiene el ancho para que el texto siga siendo legible
-  if (src.height > 2 * src.width) k = Math.min(1, Math.max(k, Math.min(1170 / src.width, 9000 / src.height)));
-  const c = document.createElement('canvas'); c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
-  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
-  const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', q));
+  if (H > 2 * W) k = Math.min(1, Math.max(k, Math.min(1170 / W, 9000 / H)));
+  let blob = null;
+  for (const kk of [k, k * .7, k * .45]){
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(W * kk)); c.height = Math.max(1, Math.round(H * kk));
+    try { c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); } catch(e){ continue; }
+    blob = await new Promise(res => c.toBlob(res, 'image/jpeg', q));
+    if (blob) break;
+  }
+  if (src.close) try { src.close(); } catch(e){}
   if (!blob) throw new Error('No se ha podido preparar la foto');
   blob._ready = true;
   return blob;
@@ -6451,7 +6484,9 @@ async function pickPhoto(inp, box, max){
     return blob;
   } catch(e){
     box.classList.remove('has'); box.style.backgroundImage = '';
-    toast(e && /^No se ha podido/.test(e.message) ? e.message : `No se ha podido leer esa foto${e && e.message ? ` (${e.message})` : ''}. Prueba a hacerla con la cámara o elige otra.`, 6000);
+    toast(/heic|heif/i.test(f.name || '') || /heic|heif/i.test(f.type || '')
+      ? 'Esa foto está en formato HEIC y este navegador no la puede leer. Haz una captura de la foto y sube la captura.'
+      : e && /^No se ha podido/.test(e.message) ? e.message : `No se ha podido leer esa foto${e && e.message ? ` (${e.message})` : ''}. Prueba a hacerla con la cámara o elige otra.`, 7000);
     return null;
   } finally { box.classList.remove('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Toca aquí'); inp.value = ''; }
 }
@@ -6563,7 +6598,7 @@ function biaModal(cid, preBlob = null, preDate = null){
   // Panel lateral izquierdo en ordenador: el chat (a la derecha) y la captura del cliente quedan visibles mientras se escribe
   modal(`<div class="row between" style="align-items:flex-start"><h2 style="margin:0">Captura de bioimpedancia</h2><button class="mini" data-x="x" aria-label="Cerrar">${icon('x')}</button></div><p class="small muted">Sube la captura de la app de la báscula. Leo los datos y los añado a las medidas de ese día.</p>
     <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="biaDate" value="${preDate || today()}"></label>
-    <label class="upl" style="display:block${preBlob ? ';pointer-events:none' : ''}"><input type="file" accept="image/*" id="biaFile" hidden><span class="upl-box" data-prev="bia" style="aspect-ratio:auto;min-height:120px">${icon('camera')}<b>Elegir captura</b><small>Toca aquí</small></span></label>
+    <label class="upl" style="display:block${preBlob ? ';pointer-events:none' : ''}"><input type="file" accept="image/*,.heic,.heif" id="biaFile" hidden><span class="upl-box" data-prev="bia" style="aspect-ratio:auto;min-height:120px">${icon('camera')}<b>Elegir captura</b><small>Toca aquí</small></span></label>
     <div id="biaVals" class="stack" style="margin-top:12px"></div>
     <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok" disabled>Guardar</button></div>`, (m, close) => {
     const box = m.querySelector('#biaVals'), ok = m.querySelector('[data-x=ok]');
@@ -6626,7 +6661,7 @@ function photoModal(cid){
   const POS = ['frente','espalda','perfil'], chosen = {};
   modal(`<h2>Fotos de progreso</h2><p class="small muted">Misma luz, misma ropa y a la misma hora. Mejor por la mañana y en ayunas.</p>
     <label class="f" style="margin:10px 0">Fecha<input class="in" type="date" id="phDate" value="${today()}"></label>
-    <div class="grid3">${POS.map(p => `<label class="upl"><input type="file" accept="image/*" data-pose="${p}" hidden><span class="upl-box" data-prev="${p}">${icon('camera')}<b>${cap(p)}</b><small>Toca aquí</small></span></label>`).join('')}</div>
+    <div class="grid3">${POS.map(p => `<label class="upl"><input type="file" accept="image/*,.heic,.heif" data-pose="${p}" hidden><span class="upl-box" data-prev="${p}">${icon('camera')}<b>${cap(p)}</b><small>Toca aquí</small></span></label>`).join('')}</div>
     <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok">Guardar</button></div>`, (m, close) => {
     m.querySelectorAll('input[type=file]').forEach(inp => inp.onchange = async () => {
       const blob = await pickPhoto(inp, m.querySelector(`[data-prev="${inp.dataset.pose}"]`));
@@ -7860,7 +7895,7 @@ function metricModal(m0, start = false, mets = []){
       ${fresh ? `<p class="small muted" style="margin:4px 0 0">Elige la fecha de la revisión: puede ser de días o meses atrás. Se coloca en su sitio en la tabla y en las gráficas.</p>` : ''}
       ${start ? `<p class="small muted" style="margin:4px 0 0">La gráfica empezará en esta fecha con estos datos.${first ? ` Pon una fecha igual o anterior a su primer registro (${fmtDate(first, {day: 'numeric', month: 'short', year: 'numeric'})}).` : ''}</p>` : ''}
       <label class="f" style="margin:8px 0">${start ? 'Fecha de inicio' : 'Fecha'}<input class="in" type="date" data-mk="date" value="${esc(m0.date)}"></label>
-      <label class="upl" style="display:block;margin:10px 0"><input type="file" accept="image/*" id="metricBiaFile" hidden><span class="upl-box" data-prev="metric-bia" style="aspect-ratio:auto;min-height:96px">${icon('camera')}<b>Añadir captura de la báscula</b><small>Bioimpedancia: leo peso y datos y te relleno la revisión</small></span></label>
+      <label class="upl" style="display:block;margin:10px 0"><input type="file" accept="image/*,.heic,.heif" id="metricBiaFile" hidden><span class="upl-box" data-prev="metric-bia" style="aspect-ratio:auto;min-height:96px">${icon('camera')}<b>Añadir captura de la báscula</b><small>Bioimpedancia: leo peso y datos y te relleno la revisión</small></span></label>
       <div id="metricBiaStatus" class="small muted" style="margin:-2px 0 8px"></div>
       <div class="grid2">${F.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-mk="${k}" value="${esc(val(m0[k]))}"></label>`).join('')}</div>
       <div class="grid3" style="margin-top:8px">${sc('sleep','Sueño')}${sc('stress','Estrés')}${sc('energy','Energía')}</div>
@@ -8126,7 +8161,7 @@ function ifFieldHTML(f, a){
     case 'scale': return `<div class="iq" data-q="${f.k}">${head}<div class="scale s10">${[1,2,3,4,5,6,7,8,9,10].map(n => `<button type="button" class="${+v === n ? 'on' : ''}" data-act="iqPick" data-k="${f.k}" data-v="${n}">${n}</button>`).join('')}</div></div>`;
     case 'yn': return `<div class="iq yn" data-q="${f.k}"><div class="small">${esc(f.l)}${req}</div><div class="iq-chips">${['Sí', 'No'].map(o => chip(o, v === o, 'iqPick')).join('')}</div></div>`;
     case 'consent': return `<label class="check iq" data-q="${f.k}"><input type="checkbox" data-iq="${f.k}" ${v ? 'checked' : ''}><span>${esc(f.l)}${req}</span></label>`;
-    case 'photos': return `<div class="iq" data-q="${f.k}">${head}<div class="grid3">${['frente', 'perfil', 'espalda'].map(p => `<label class="upl"><input type="file" accept="image/*" data-pose="${p}" hidden><span class="upl-box ${(v || {})[p] ? 'has' : ''}" data-prev="${p}" ${S.ifPrev?.[p] ? `style="background-image:url('${S.ifPrev[p]}')"` : ''}>${icon('plus')}<b>${cap(p)}</b><small>${(v || {})[p] ? 'Subida ✓' : 'Toca para subir'}</small></span></label>`).join('')}</div>
+    case 'photos': return `<div class="iq" data-q="${f.k}">${head}<div class="grid3">${['frente', 'perfil', 'espalda'].map(p => `<label class="upl"><input type="file" accept="image/*,.heic,.heif" data-pose="${p}" hidden><span class="upl-box ${(v || {})[p] ? 'has' : ''}" data-prev="${p}" ${S.ifPrev?.[p] ? `style="background-image:url('${S.ifPrev[p]}')"` : ''}>${icon('plus')}<b>${cap(p)}</b><small>${(v || {})[p] ? 'Subida ✓' : 'Toca para subir'}</small></span></label>`).join('')}</div>
       <p class="small" style="margin:8px 0 0"><b>Importante:</b> las fotos iniciales se suben aquí, junto con tus primeras medidas de inicio y el mismo día, para que cuadren con tu peso y tus medidas. Hazlas de frente, de perfil y de espalda; en la de perfil, brazos levantados hacia adelante, extendidos al frente y no hacia arriba, para que no te tapen la barriga. Que se te vea la barriga entera, desde la pelvis hasta el abdomen, con ropa ajustada que no la tape. Se guardan en tu Progreso y solo las vemos tú y yo. Si en este momento no puedes, súbelas hoy mismo: no las dejes para otro día.</p></div>`;
   }
   return '';
