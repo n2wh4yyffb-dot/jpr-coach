@@ -1230,7 +1230,9 @@ async function sendCheckinMsg(row){
    comidas marcadas/cambiadas y marcas de aviso. Solo se conserva el idioma (y la demo). */
 function clearLocalData(){
   try { const keep = new Set(['jpr-lang', 'jpr-demo-v1']);
-    Object.keys(localStorage).filter(k => k.startsWith('jpr-') && !keep.has(k)).forEach(k => localStorage.removeItem(k)); } catch(e){}
+    // Las marcas de intro/bienvenida se conservan (solo «visto» + fecha, por usuario):
+    // borrarlas al cerrar sesión era una causa de que la intro se repitiera.
+    Object.keys(localStorage).filter(k => k.startsWith('jpr-') && !keep.has(k) && !k.startsWith('jpr-welcomed-') && !k.startsWith('jpr-intro-vista-')).forEach(k => localStorage.removeItem(k)); } catch(e){}
   try { Object.keys(CHATIMG).forEach(k => delete CHATIMG[k]); Object.keys(AV).forEach(k => delete AV[k]); TR.mem = {}; } catch(e){}
 }
 const pendingFor = (kind, cid) => outbox.get().filter(x => x.kind === kind && x.row.client_id === cid).map(x => ({...x.row, _pending: true}));
@@ -2223,7 +2225,7 @@ const WELCOME_NUTRI_DEFAULT = {
 };
 async function welcomeText(nutri = false){
   const st = await api.settings().catch(() => ({}));
-  const mode = st.welcome_mode === 'first' ? 'first' : 'always';
+  const mode = 'first';   // legado: aunque welcome_mode diga 'always', ya solo sale la primera vez
   if (nutri) return {title: st.welcome_n_title ?? WELCOME_NUTRI_DEFAULT.title, body: st.welcome_n_body ?? WELCOME_NUTRI_DEFAULT.body, mode};
   return {title: st.welcome_title ?? WELCOME_DEFAULT.title, body: st.welcome_body ?? WELCOME_DEFAULT.body, mode};
 }
@@ -2398,74 +2400,58 @@ async function playIntro(){
   });
 }
 const WKEY = id => 'jpr-welcomed-' + id;
-/* Marca del vídeo del logo, por cliente y dispositivo: clave nueva (v4, apertura B
-   y música seguida sin corte) para que lo vean una vez todos, también quien ya vio
-   la versión anterior. Si en el mismo móvil entra otro cliente, su clave es distinta. */
 const INTRO_KEY = id => 'jpr-intro-vista-v4-' + id;
-/* Repetición puntual solo para el coach (2026-12-16): Julián quiere comprobar
-   otra vez el logo con la bienvenida tras el arreglo. Clave aparte para no
-   repetirla a los clientes que ya vieron la versión corregida. */
-const INTRO_COACH_REPEAT_KEY = id => 'jpr-intro-coach-repetir-20261216-' + id;
-const introShownSession = new Set();   // por si el móvil no deja guardar en localStorage
-const introSeen = id => {
-  if (introShownSession.has(id)) return true;
-  try { return !!localStorage.getItem(INTRO_KEY(id)); } catch(e){ return false; }
+/* Intro + bienvenida: SOLO cliente nuevo en su primera entrada activa.
+   La marca que manda es welcomed_at en el servidor (sobrevive a cerrar sesión,
+   cambiar de móvil y borrar datos locales); las claves locales son solo respaldo
+   en este dispositivo. El coach nunca la ve automática: solo con «Ver cómo queda».
+   Los clientes que ya existían cuando Julián pidió esto (2026-12-21 10:16 CET)
+   quedan marcados como vistos en el dispositivo sin tocar welcomed_at, porque esa
+   fecha también marca su inicio/semana 0 y no hay que moverla ni borrar datos.
+   Excepción: una cuenta antigua aún en onboarding (formulario de inicio pendiente)
+   sí la ve al entrar activa por primera vez, porque todavía es cliente nuevo. */
+const WELCOME_EXISTING_BEFORE = '2026-12-21T09:16:34.000Z';
+const welcomeShownSession = new Set();   // reclamo en memoria: dos llamadas a la vez no la duplican
+const welcomeSeenLocal = id => {
+  if (welcomeShownSession.has(id)) return true;
+  try { return !!(localStorage.getItem(WKEY(id)) || localStorage.getItem(INTRO_KEY(id))); } catch(e){ return false; }
 };
-const introMarkSeen = id => {
-  introShownSession.add(id);
-  try { localStorage.setItem(INTRO_KEY(id), '1'); } catch(e){}
+const welcomeMarkSeenLocal = (id, at = '1') => {
+  welcomeShownSession.add(id);
+  try { localStorage.setItem(WKEY(id), at); localStorage.setItem(INTRO_KEY(id), at); } catch(e){}
 };
-const introCoachRepeatSeen = id => {
-  if (introShownSession.has('coach-repeat-' + id)) return true;
-  try { return !!localStorage.getItem(INTRO_COACH_REPEAT_KEY(id)); } catch(e){ return false; }
-};
-const introCoachRepeatMarkSeen = id => {
-  introShownSession.add('coach-repeat-' + id);
-  try { localStorage.setItem(INTRO_COACH_REPEAT_KEY(id), '1'); } catch(e){}
+const welcomeLocalAt = id => {
+  try { const v = localStorage.getItem(WKEY(id)); return /^\d{4}-\d{2}-\d{2}T/.test(v || '') ? v : null; } catch(e){ return null; }
 };
 async function maybeWelcome(){
   const me = S.me;
-  if (document.querySelector('.welcome, .intro')) return;
-  if (!me) return;
-  const introPending = !introSeen(me.id);
-  if (me.role === 'coach'){
-    // El coach lo ve una vez y, con la clave puntual de arriba, otra vez para
-    // comprobar el arreglo. Los clientes siguen solo con su clave v4.
-    if (introCoachRepeatSeen(me.id)) return;
-    const intro = await playIntro();
-    if (!intro) return;   // si el vídeo falla no se marca: lo intentará en la próxima apertura
-    introMarkSeen(me.id);
-    introCoachRepeatMarkSeen(me.id);
-    showIntroFinal(me.full_name, false, () =>
-      showWelcome({title: '¡Hola, {nombre}!', body: 'Así ven tus clientes el vídeo del logo al entrar en la app.'}, me.full_name, null, {intro}), intro);
+  if (!me || document.querySelector('.welcome, .intro')) return;
+  if (me.role === 'coach'){ welcomeMarkSeenLocal(me.id); return; }
+  if (me.role !== 'client' || me.status !== 'active') return;
+  const existing = !S.intakeReq && me.created_at && me.created_at <= WELCOME_EXISTING_BEFORE;
+  if (me.welcomed_at || welcomeSeenLocal(me.id) || existing){
+    // Si la marca local lleva fecha pero el servidor aún no la tiene (falló sin
+    // conexión la primera vez), se reintenta guardar sin volver a mostrar nada.
+    const at = !existing && !me.welcomed_at ? welcomeLocalAt(me.id) : null;
+    welcomeMarkSeenLocal(me.id, at || '1');
+    if (at) api.updateProfile(me.id, {welcomed_at: at}, false).catch(() => {});
     return;
   }
-  if (me.role !== 'client' || me.status !== 'active') return;
+  // Reclamar y marcar ANTES de reproducir: si cierra la app a mitad, no se repite.
+  const welcomedAt = new Date().toISOString();
+  welcomeMarkSeenLocal(me.id, welcomedAt);
+  me.welcomed_at = welcomedAt;
+  api.updateProfile(me.id, {welcomed_at: welcomedAt}, false)
+    .then(p => { if (p && S.me?.id === me.id) S.me = {...S.me, ...p, welcomed_at: p.welcomed_at || welcomedAt}; })
+    .catch(() => {});   // sin conexión queda la marca local con fecha y se reintenta en la próxima entrada, sin mostrarla
   const txt = await welcomeText(!trainingOn());
-  let seen = !!me.welcomed_at; try { if (localStorage.getItem(WKEY(me.id))) seen = true; } catch(e){}
-  const welcomeDue = !(txt.mode === 'first' && seen);
-  if (!welcomeDue && !introPending) return;
-  if (document.querySelector('.welcome, .intro')) return;
-  // Sexo del formulario de inicio, para «Bienvenida» a las clientas; si no consta, genérico.
-  if (introPending && !S.intake?.answers?.sex){ try { S.intake = await api.intake(me.id) || S.intake; } catch(e){} }
+  if (!S.intake?.answers?.sex){ try { S.intake = await api.intake(me.id) || S.intake; } catch(e){} }
+  if (S.me?.id !== me.id || document.querySelector('.welcome, .intro')) return;
   const female = S.intake?.answers?.sex === 'Mujer';
-  const intro = introPending ? await playIntro() : null;
-  if (intro) introMarkSeen(me.id);
-  // Veterano sin bienvenida pendiente: si el vídeo falló, no se le enseña nada y se reintenta al abrir otra vez.
-  if (!welcomeDue && !intro) return;
-  const card = () => showWelcome(txt, me.full_name, async () => {
-    if (me.welcomed_at) return;   // veterano: no tocar su fecha de bienvenida original
-    try { localStorage.setItem(WKEY(me.id), '1'); } catch(e){}
-    try { S.me = await api.updateProfile(me.id, {welcomed_at: new Date().toISOString()}, false) || S.me; localStorage.removeItem(WKEY(me.id)); } catch(e){}
-  }, {intro, form: !!S.intakeReq});
-  if (!intro) return card();   // sin vídeo (ya visto o falló): tarjeta de siempre, sin bloquear
-  // Con vídeo: primero el mensaje corto sobre su fondo y después la tarjeta larga
-  // con la explicación de Entreno/Dieta/Hoy; el veterano sin tarjeta cierra ahí.
-  showIntroFinal(me.full_name, female, () => {
-    if (welcomeDue) return card();   // la música sigue entera durante la tarjeta
-    intro.classList.add('out');
-    setTimeout(() => intro.remove(), intro._stopMusic ? intro._stopMusic() : 250);
-  }, intro);
+  const intro = await playIntro();
+  const card = () => showWelcome(txt, me.full_name, null, {intro, form: !!S.intakeReq});
+  if (!intro) return card();   // si el vídeo falla, la tarjeta sale una vez y queda marcada igual
+  showIntroFinal(me.full_name, female, card, intro);
 }
 
 /* ---------- Aviso automático para conectar Salud ----------
@@ -2587,9 +2573,8 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
   <div class="sec-title">Mensaje de bienvenida</div>
   <form class="card stack" id="fWelcome">
     <label class="f">Cuándo sale<select class="in" name="mode">
-      <option value="always" ${wt.mode === 'always' ? 'selected' : ''}>Cada vez que abren la app</option>
-      <option value="first" ${wt.mode === 'first' ? 'selected' : ''}>Solo la primera vez que entran</option></select></label>
-    <p class="small muted" style="margin:0">Lo ven tus clientes con la cuenta activada. Escribe {nombre} y saldrá el nombre de cada uno.</p>
+      <option value="first" selected>Solo clientes nuevos, la primera vez que entran</option></select></label>
+    <p class="small muted" style="margin:0">Sale una sola vez, con el vídeo del logo, cuando un cliente nuevo entra con la cuenta activada. Después no vuelve a salir. Escribe {nombre} y saldrá el nombre de cada uno.</p>
     <label class="f">Título<input class="in" name="title" maxlength="80" value="${esc(wt.title)}"></label>
     <label class="f">Texto (nutrición y entrenamiento)<textarea class="in" name="body" rows="12" maxlength="3000">${esc(wt.body)}</textarea></label>
     <label class="f">Texto para clientes solo de nutrición<textarea class="in" name="nbody" rows="9" maxlength="3000">${esc(wn.body)}</textarea></label>
@@ -2908,8 +2893,7 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Notas privadas (el cliente no las ve)<textarea class="in" name="notes">${esc(c.notes)}</textarea></label>
     <div class="small muted">Email: ${esc(c.email || '-')}. ${c.consent_at ? `Consentimiento aceptado el ${fmtDate(c.consent_at.slice(0,10), {day:'numeric', month:'long', year:'numeric'})}.` : 'Sin consentimiento registrado.'}</div>
     <button class="btn block" type="submit">Guardar ficha</button></form>
-    <div class="card row between" style="margin-top:14px;gap:12px"><div class="grow"><b>Mensaje de bienvenida</b><div class="small muted">${wmode === 'always' ? 'Lo ve cada vez que abre la app. Puedes cambiarlo en tu Perfil.' : c.welcomed_at ? `Lo vio el ${esc(fmtDate(c.welcomed_at.slice(0,10), {day:'numeric', month:'long', year:'numeric'}))}.` : 'Lo verá la próxima vez que entre a la app.'}</div></div>
-    ${wmode === 'first' && c.welcomed_at ? `<button class="btn sm light" data-act="welcomeReset" data-id="${esc(c.id)}">Mostrar otra vez</button>` : ''}</div>`;
+    <div class="card row between" style="margin-top:14px;gap:12px"><div class="grow"><b>Mensaje de bienvenida</b><div class="small muted">${c.welcomed_at ? `Lo vio el ${esc(fmtDate(c.welcomed_at.slice(0,10), {day:'numeric', month:'long', year:'numeric'}))}. No vuelve a salir.` : c.created_at && c.created_at <= WELCOME_EXISTING_BEFORE ? 'Cliente existente: no se le mostrará la intro ni la bienvenida.' : 'Lo verá una sola vez, la primera vez que entre con la cuenta activada.'}</div></div></div>`;
 }
 VIEWS.client.mount = () => {
   const f = $('#fInfo');
@@ -7393,10 +7377,6 @@ const ACT = {
     el.disabled = false;
   },
   welcomePreview: async () => { const f = $('#fWelcome'); showWelcome({title: f.title.value || WELCOME_DEFAULT.title, body: f.body.value || WELCOME_DEFAULT.body}, 'Ana García', () => setTimeout(() => showWelcome({title: f.title.value || WELCOME_NUTRI_DEFAULT.title, body: f.nbody.value || WELCOME_NUTRI_DEFAULT.body}, 'Ana García (solo nutrición)'), 300)); },
-  async welcomeReset(el){
-    if (!(await confirmBox('Mostrar la bienvenida', 'Tu cliente volverá a ver el mensaje de bienvenida la próxima vez que entre.', 'Sí, mostrar'))) return;
-    try { await api.updateProfile(el.dataset.id, {welcomed_at: null}, true); toast('La verá la próxima vez que entre'); render(); } catch(e){ toast(e.message); }
-  },
   logSummary: el => go('logSummary', {id: el.dataset.id, cid: el.dataset.cid}),
   mscale: el => { S.draft[el.dataset.k] = +el.dataset.v; el.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el)); },
   async metricSave(el){
