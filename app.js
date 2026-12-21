@@ -824,6 +824,7 @@ const I = {
   chat:'<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
   camera:'<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   file:'<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>',
+  clip:'<path d="m20 12.5-8.2 8.2a5 5 0 0 1-7-7L13 5.5a3.3 3.3 0 0 1 4.7 4.7l-8.2 8.2a1.7 1.7 0 0 1-2.4-2.4l7.4-7.4"/>',
   form:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4a3 3 0 0 1 6 0"/><path d="m9 14 2 2 4-4"/>',
   send:'<path d="M4 12 20 4l-6 16-3-7z"/>',
   mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
@@ -900,9 +901,10 @@ const pick = (o, keys) => Object.fromEntries(keys.filter(k => k in o).map(k => [
 /* Archivo adjunto en el chat (PDF, documento, vídeo…): va al bucket privado y el mensaje
    lleva al final una referencia oculta con la ruta y el nombre; la burbuja la pinta como
    tarjeta descargable. Así no hace falta ninguna columna nueva en Supabase. */
-const FILE_MARK = /\n?📎\[jpr-file:([^\]|]+)\|([^\]]*)\]\s*$/;
-const fileMark = (path, name) => `📎[jpr-file:${path}|${String(name || 'archivo').replace(/[\]|]/g, '')}]`;
-const parseFileMark = body => { const m = String(body || '').match(FILE_MARK); return m ? {path: m[1], name: m[2] || 'archivo', text: String(body).replace(FILE_MARK, '').trim()} : null; };
+const FILE_MARK = /\n?📎\[jpr-file:([^\]|]+)\|([^\]|]*)(?:\|(\d+))?\]\s*$/;
+const fileMark = (path, name, size) => `📎[jpr-file:${path}|${String(name || 'archivo').replace(/[\]|]/g, '')}${size ? '|' + Math.round(size) : ''}]`;
+const parseFileMark = body => { const m = String(body || '').match(FILE_MARK); return m ? {path: m[1], name: m[2] || 'archivo', size: m[3] ? +m[3] : 0, text: String(body).replace(FILE_MARK, '').trim()} : null; };
+const isVideoName = name => /\.(mp4|mov|webm|m4v)$/i.test(String(name || ''));
 
 function SupabaseAPI(){
   const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
@@ -969,7 +971,7 @@ function SupabaseAPI(){
       const rows = await q.order('created_at', {ascending:false}).limit(500).then(ok); return rows.reverse(); },
     sendMessage: async row => { const r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single());
       if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at && !row._noPush){
-        const ck = /he revisado tu check-in/i.test(row.body || ''), fm = parseFileMark(row.body), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : fm ? (fm.text || `📎 ${fm.name}`) : String(row.body || '');
+        const ck = /he revisado tu check-in/i.test(row.body || ''), fm = parseFileMark(row.body), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : fm ? (fm.text || (isVideoName(fm.name) ? '🎬 Vídeo' : `📎 ${fm.name}`)) : String(row.body || '');
         notifyClient(row.client_id, 'msg-' + row.id, ck ? `${firstName(CFG.COACH_NAME) || 'Tu coach'} ha revisado tu check-in` : `Mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`, txt.length > 150 ? txt.slice(0, 147) + '…' : txt, 'chat', true); }
       return r; },
     async markRead(cid, meId){ await sb.from('messages').update({read_at: new Date().toISOString()}).eq('client_id', cid).neq('sender_id', meId).is('read_at', null).then(ok); },
@@ -5900,7 +5902,9 @@ function bubble(m){
   const img = m.image_path || m._localImg ? `<img class="bimg" alt="Foto" data-act="imgView" data-img="${esc(m.image_path || '')}" ${m._localImg || CHATIMG[m.image_path] ? `src="${esc(m._localImg || CHATIMG[m.image_path])}"` : ''}>` : '';
   const aud = m.audio_path || m._localAud ? `<div class="baud">${icon('mic')}<audio controls preload="metadata" data-aud="${esc(m.audio_path || '')}" ${m._localAud || CHATIMG[m.audio_path] ? `src="${esc(m._localAud || CHATIMG[m.audio_path])}"` : ''}></audio>${m.audio_secs ? `<span>${Math.floor(m.audio_secs / 60)}:${String(m.audio_secs % 60).padStart(2, '0')}</span>` : ''}</div>` : '';
   const fm = parseFileMark(m.body);
-  const fileCard = fm || m._localFile ? `<button type="button" class="bfile" data-act="chatFile" data-path="${esc(fm?.path || '')}" data-name="${esc(fm?.name || m._localFile || 'archivo')}">${icon('file')}<span><b>${esc(fm?.name || m._localFile || 'archivo')}</b><small>${m._pending ? 'Enviando…' : 'Toca para abrirlo'}</small></span></button>` : '';
+  const isVid = isVideoName(fm?.name) || !!m._localVid;
+  const vid = isVid ? `<div class="bvidwrap"><video class="bvid" controls playsinline preload="metadata" data-vid="${esc(fm?.path || '')}" ${m._localVid || CHATIMG[fm?.path] ? `src="${esc(m._localVid || CHATIMG[fm.path])}"` : ''}></video><div class="bvidmeta"><span>${esc(fm?.name || m._localFile || 'Vídeo')}${fm?.size ? ` · ${fmtSize(fm.size)}` : ''}</span>${m._pending ? '<span>Enviando…</span>' : `<button type="button" class="lnk" data-act="chatFile" data-path="${esc(fm?.path || '')}" data-name="${esc(fm?.name || 'video')}">Abrir / descargar</button>`}</div></div>` : '';
+  const fileCard = !isVid && (fm || m._localFile) ? `<button type="button" class="bfile" data-act="chatFile" data-path="${esc(fm?.path || '')}" data-name="${esc(fm?.name || m._localFile || 'archivo')}">${icon('file')}<span><b>${esc(fm?.name || m._localFile || 'archivo')}</b><small>${m._pending ? 'Enviando…' : `${fm?.size ? fmtSize(fm.size) + ' · ' : ''}Toca para abrirlo o descargarlo`}</small></span></button>` : '';
   const bodyTxt = fm ? fm.text : m.body;
   const trc = !mine && S.me.role === 'coach' && LANGS[S.cache.client?.lang] && S.cache.client.lang !== 'es';
   const txt = !bodyTxt || (m.image_path && bodyTxt === 'Foto') || (aud && bodyTxt === 'Audio') ? '' : `<div class="bt ${mine ? 'notranslate' : ''}" ${trc ? `data-tr="${esc(bodyTxt)}"` : ''}>${esc(bodyTxt)}</div>`;
@@ -5909,7 +5913,7 @@ function bubble(m){
   const reactBtn = !m._pending ? `<button type="button" class="msgreact" data-act="msgReact" data-id="${esc(m.id)}" aria-label="Reaccionar al mensaje">☺</button>` : '';
   const del = S.me.role === 'coach' && !m._pending ? `<button type="button" class="msgdel" data-act="msgDel" data-id="${esc(m.id)}" aria-label="Eliminar mensaje">${icon('trash')}</button>` : '';
   const bia = img && S.me.role === 'coach' && m.image_path && (!mine || m.body === 'Captura de la báscula') ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
-  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${fileCard}${txt}${bia}${reactPill}
+  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !vid && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !vid && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${vid}${fileCard}${txt}${bia}${reactPill}
     <div class="bm">${reactBtn}${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
@@ -5918,9 +5922,11 @@ async function chatImgs(root = document){
   chatTrCoach(root);
   const els = [...root.querySelectorAll('img.bimg[data-img]')].filter(e => e.dataset.img && !e.getAttribute('src'));
   const auds = [...root.querySelectorAll('audio[data-aud]')].filter(e => e.dataset.aud && !e.getAttribute('src'));
-  const need = [...new Set([...els.map(e => e.dataset.img), ...auds.map(e => e.dataset.aud)])]; if (!need.length) return;
+  const vids = [...root.querySelectorAll('video.bvid[data-vid]')].filter(e => e.dataset.vid && !e.getAttribute('src'));
+  const need = [...new Set([...els.map(e => e.dataset.img), ...auds.map(e => e.dataset.aud), ...vids.map(e => e.dataset.vid)])]; if (!need.length) return;
   const m = await api.fileUrls(need).catch(() => ({})); Object.assign(CHATIMG, m);
   auds.forEach(e => { if (m[e.dataset.aud]) e.src = m[e.dataset.aud]; });
+  vids.forEach(e => { if (m[e.dataset.vid]) e.src = m[e.dataset.vid]; });
   const last = els.at(-1); if (last) last.addEventListener('load', chatScroll, {once: true});
   els.forEach(e => { if (m[e.dataset.img]) e.src = m[e.dataset.img]; });
 }
@@ -6135,7 +6141,7 @@ function chatHTML(msgs, cid){
       <button type="button" class="btn gold sm hidden" data-draft-put>Poner mensaje</button>
       <button type="button" class="btn light sm" data-draft-drop>Descartar</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat">${draftBar}<div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar una foto o un archivo" title="Adjuntar foto o archivo (también puedes arrastrarlo al chat o pegarlo)">${icon('camera')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
+    <form class="composer" id="fChat">${draftBar}<div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar un archivo o vídeo" title="Adjuntar un archivo o vídeo (también puedes arrastrarlo al chat o pegarlo)">${icon('clip')}<input type="file" multiple accept="image/*,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${reviewBtn}${intakeBtn}
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
@@ -6163,11 +6169,14 @@ function mountChat(cid){
      el texto escrito acompaña al primer adjunto. */
   const attBar = f.querySelector('#chatAtt');
   let atts = [];
-  const ATT_MAX = 15 * 1024 * 1024;   // mismo límite que los PDF de documentos
-  const attKind = file => /^image\//.test(file.type) ? 'img' : /^audio\//.test(file.type) ? 'aud' : 'file';
+  const ATT_MAX = 15 * 1024 * 1024;   // archivos y documentos: mismo límite que los PDF
+  const VID_MAX = 50 * 1024 * 1024;   // vídeo de técnica corto; sin compresión inventada
+  const attKind = file => /^image\//.test(file.type) ? 'img' : /^audio\//.test(file.type) ? 'aud' : (/^video\//.test(file.type) || isVideoName(file.name)) ? 'vid' : 'file';
   const paintAtts = () => {
     attBar.classList.toggle('hidden', !atts.length);
-    attBar.innerHTML = atts.map((a, i) => `<span class="attchip">${a.kind === 'img' ? `<img src="${a.url}" alt="">` : icon(a.kind === 'aud' ? 'mic' : 'file')}<span class="attname">${esc(a.file.name || 'archivo')}</span><small>${fmtSize(a.file.size)}</small><button type="button" class="attx" data-attx="${i}" aria-label="Quitar adjunto">${icon('x')}</button></span>`).join('');
+    attBar.innerHTML = atts.map((a, i) => a.kind === 'vid'
+      ? `<span class="attchip attvid"><video src="${a.url}" controls playsinline preload="metadata"></video><span class="attvidmeta"><b>Vídeo listo</b><small>${fmtSize(a.file.size)} · revísalo y toca enviar</small></span><button type="button" class="attx" data-attx="${i}" aria-label="Descartar vídeo">${icon('x')}</button></span>`
+      : `<span class="attchip">${a.kind === 'img' ? `<img src="${a.url}" alt="">` : icon(a.kind === 'aud' ? 'mic' : 'file')}<span class="attname">${esc(a.file.name || 'archivo')}</span><small>${fmtSize(a.file.size)}</small><button type="button" class="attx" data-attx="${i}" aria-label="Quitar adjunto">${icon('x')}</button></span>`).join('');
     attBar.querySelectorAll('[data-attx]').forEach(b => b.onclick = () => { const [gone] = atts.splice(+b.dataset.attx, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts(); ta.focus(); });
   };
   const addFiles = list => {
@@ -6176,10 +6185,12 @@ function mountChat(cid){
     let added = 0;
     for (const file of files){
       if (/\.(html?|js|exe|bat|sh|com|msi)$/i.test(file.name || '')){ toast(`«${file.name}» no se puede adjuntar por seguridad.`, 5000); continue; }
-      if (file.size > ATT_MAX){ toast(`«${file.name || 'El archivo'}» pesa más de 15 MB y no se puede enviar.`, 5000); continue; }
+      const kind0 = attKind(file);
+      if (kind0 === 'vid' && file.size > VID_MAX){ toast(`«${file.name || 'El vídeo'}» pesa más de 50 MB. Recórtalo a la serie que quieres que revise y vuelve a intentarlo.`, 7000); continue; }
+      if (kind0 !== 'vid' && file.size > ATT_MAX){ toast(`«${file.name || 'El archivo'}» pesa más de 15 MB y no se puede enviar.`, 5000); continue; }
       if (!file.size){ toast(`«${file.name || 'El archivo'}» está vacío.`, 4000); continue; }
-      const kind = attKind(file);
-      atts.push({file, kind, url: kind === 'img' ? URL.createObjectURL(file) : null}); added++;
+      const kind = kind0;
+      atts.push({file, kind, url: kind === 'img' || kind === 'vid' ? URL.createObjectURL(file) : null}); added++;
     }
     if (added){ paintAtts(); ta.focus(); }
     return added > 0;
@@ -6214,11 +6225,11 @@ function mountChat(cid){
       try { await api.uploadChatAudio(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, audio_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, audio_path: path, ...r}); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
     } else {
-      const name = a.file.name || 'archivo';
+      const name = a.file.name || (a.kind === 'vid' ? 'video.mp4' : 'archivo');
       const safe = name.normalize('NFD').replace(/[^\w.-]+/g, '_');
-      const path = `${cid}/docs/chat-${id}-${safe}`;
-      const body = (text ? text + '\n' : '') + fileMark(path, name);
-      appendMsg({id, client_id: cid, sender_id: S.me.id, body, _localFile: name, created_at: new Date().toISOString(), _pending: true});
+      const path = `${cid}/${a.kind === 'vid' ? 'videos' : 'docs'}/chat-${id}-${safe}`;
+      const body = (text ? text + '\n' : '') + fileMark(path, name, a.file.size);
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, _localFile: name, ...(a.kind === 'vid' ? {_localVid: URL.createObjectURL(a.file)} : {}), created_at: new Date().toISOString(), _pending: true});
       try { await api.uploadChatFile(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body}); appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...r}); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
     }
@@ -7542,7 +7553,7 @@ const ACT = {
   async msgDel(el, ev){
     ev?.stopPropagation?.();
     const m = S.msgById[el.dataset.id]; if (!m || S.me.role !== 'coach') return;
-    const que = m.image_path ? 'la imagen' : m.audio_path ? 'el audio' : parseFileMark(m.body) ? 'el archivo' : 'el mensaje';
+    const que = m.image_path ? 'la imagen' : m.audio_path ? 'el audio' : isVideoName(parseFileMark(m.body)?.name) ? 'el vídeo' : parseFileMark(m.body) ? 'el archivo' : 'el mensaje';
     if (!await confirmBox(`¿Eliminar ${que}?`, 'Desaparece también del chat de la otra persona. No se puede deshacer.', 'Sí, eliminar', true)) return;
     try { await api.deleteMessage(m); onMsgDelete(m); toast('Mensaje eliminado'); } catch(err){ toast(err.message, 6000); }
   },
