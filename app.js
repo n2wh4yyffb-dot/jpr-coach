@@ -4467,7 +4467,8 @@ function barcodeModal(){
   const nut = S.cache.nut; if (!nut?.meals?.length) return toast('Todavía no tienes plan de alimentación.');
   let stream = null, stop = false;
   modal(`<h2>Escanear código de barras</h2>
-    <p class="small muted">Apunta al código del producto o escríbelo a mano. Los datos salen de Open Food Facts y los revisas antes de añadirlos a tu comida de hoy. Tu plan no cambia.</p>
+    <p class="small"><b>En iPhone:</b> escribe el código a mano.<br><b>En Android:</b> puedes escanearlo con la cámara.</p>
+    <p class="small muted">Los datos salen de Open Food Facts y los revisas antes de añadirlos a tu comida de hoy. Tu plan no cambia.</p>
     <video data-vid playsinline muted style="width:100%;border-radius:14px;display:none;background:#000;aspect-ratio:4/3;object-fit:cover"></video>
     <p class="small muted" data-cam></p>
     <div class="row" style="gap:8px;margin:10px 0"><input class="in grow" data-code inputmode="numeric" placeholder="Código de barras (ej. 8410…)">
@@ -4512,7 +4513,7 @@ function barcodeModal(){
     m.querySelector('[data-x=look]').onclick = () => look(m.querySelector('[data-code]').value);
     (async () => {
       if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia){
-        camMsg.textContent = 'En este móvil la cámara no puede leer códigos desde la web (pasa en iPhone). Escribe el código a mano, tarda segundos.'; return; }
+        camMsg.textContent = 'En iPhone escribe el código a mano. En Android puedes escanearlo con la cámara.'; return; }
       try {
         const det = new BarcodeDetector({formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128']});
         stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}});
@@ -5485,7 +5486,7 @@ function nutritionViewHTML(nut, canPick = false){
       <div class="macro"><b>${mac.carbs_g ? esc(mac.carbs_g) + '<i>g</i>' : '-'}</b><small>hidratos</small></div>
       <div class="macro"><b>${mac.fat_g ? esc(mac.fat_g) + '<i>g</i>' : '-'}</b><small>grasa</small></div></div>` : ''}
     ${nut.water_l ? `<p class="small muted" style="margin:8px 2px 0">Agua: ${fmtNum(num(nut.water_l))} L al día.</p>` : ''}
-    ${canPick ? `<button class="btn light block" style="margin-top:12px" data-act="barcodeOpen">${icon('camera')} Escanear código de barras</button>` : ''}
+    ${canPick ? `<button class="btn light block" style="margin-top:12px" data-act="barcodeOpen">${icon('camera')} Escanear código de barras</button><p class="small muted" style="margin:6px 2px 0">En iPhone escribe el código a mano. En Android puedes escanearlo con la cámara.</p>` : ''}
     <p class="small" style="margin:12px 2px 0">Elige <b>una opción</b> en cada comida. Puedes cambiarlas entre sí cuando quieras.${canPick ? ' Toca la que vas a comer hoy y te la marco. Con "Cambiar alimento" puedes poner otro alimento del mismo grupo (por ejemplo, pescado en vez de pollo) y te calculo la cantidad para que tenga las mismas kcal.' : ''}</p>
     ${nut.meals.map((m, mi) => `<div class="sec-title">${esc(m.name)}${skipped[mi] ? ' <span class="badge warn">saltada hoy</span>' : ''}${addMap[mi] ? ` <span class="badge gold">+${Math.round(addMap[mi].k)} kcal · +${Math.round(addMap[mi].p)} g proteína</span>` : ''}${m.time ? `<span class="r muted">${esc(m.time)}</span>` : ''}</div>
       <div class="meal" ${skipped[mi] ? 'style="opacity:.55"' : ''}>${(m.options || []).map((o, i) => `<div class="opt ${canPick ? 'pick' : ''} ${picks[mi] === i ? 'on' : ''}" ${canPick ? `data-act="mealPick" data-m="${mi}" data-o="${i}"` : ''}><div class="k">${picks[mi] === i ? icon('check') : i + 1}</div><div class="v">${optHTML(optTxt(mi, i, o))}${optK(calcs[mi].ops[i])}${risksHTML(optRisks(optTxt(mi, i, o), rs), true)}${swapBtns(mi, i, o)}</div></div>`).join('') || '<div class="opt"><div class="k"></div><div class="v muted">Sin opciones todavía</div></div>'}
