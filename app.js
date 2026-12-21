@@ -7476,30 +7476,51 @@ function metricModal(m0, start = false, mets = []){
     const sc = (k, l) => `<label class="f">${l} (1-5)<input class="in" inputmode="numeric" data-mk="${k}" value="${val(m0[k])}"></label>`;
     const first = mets.filter(m => m.id !== m0.id).map(m => m.date).sort()[0];
     const fresh = !start && m0._new;
-    modal(`<h2>${start ? 'Medidas de inicio' : fresh ? 'Añadir revisión' : 'Editar medidas'}</h2>
+    // Panel lateral izquierdo (clase side): en pantallas anchas el chat queda visible a la derecha;
+    // en móvil ocupa la pantalla y se desplaza con scroll, sin ventana en medio.
+    modal(`<div class="row between" style="align-items:flex-start"><h2 style="margin:0">${start ? 'Medidas de inicio' : fresh ? 'Añadir revisión' : 'Editar medidas'}</h2><button class="mini" data-x="x" aria-label="Cerrar">${icon('x')}</button></div>
       ${fresh ? `<p class="small muted" style="margin:4px 0 0">Elige la fecha de la revisión: puede ser de días o meses atrás. Se coloca en su sitio en la tabla y en las gráficas.</p>` : ''}
       ${start ? `<p class="small muted" style="margin:4px 0 0">La gráfica empezará en esta fecha con estos datos.${first ? ` Pon una fecha igual o anterior a su primer registro (${fmtDate(first, {day: 'numeric', month: 'short', year: 'numeric'})}).` : ''}</p>` : ''}
       <label class="f" style="margin:8px 0">${start ? 'Fecha de inicio' : 'Fecha'}<input class="in" type="date" data-mk="date" value="${esc(m0.date)}"></label>
+      <label class="upl" style="display:block;margin:10px 0"><input type="file" accept="image/*" id="metricBiaFile" hidden><span class="upl-box" data-prev="metric-bia" style="aspect-ratio:auto;min-height:96px">${icon('camera')}<b>Añadir captura de la báscula</b><small>Bioimpedancia: leo peso y datos y te relleno la revisión</small></span></label>
+      <div id="metricBiaStatus" class="small muted" style="margin:-2px 0 8px"></div>
       <div class="grid2">${F.map(([k, l, u]) => `<label class="f">${l}${u ? ` (${u})` : ''}<input class="in" inputmode="decimal" data-mk="${k}" value="${esc(val(m0[k]))}"></label>`).join('')}</div>
       <div class="grid3" style="margin-top:8px">${sc('sleep','Sueño')}${sc('stress','Estrés')}${sc('energy','Energía')}</div>
       <label class="f" style="margin-top:8px">Notas<textarea class="in" data-mk="notes" rows="2">${esc(m0.notes || '')}</textarea></label>
       <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button><button class="btn gold" data-x="ok">Guardar cambios</button></div>`, (md, close) => {
       md.querySelector('[data-x=no]').onclick = close;
-      const ok = md.querySelector('[data-x=ok]');
+      md.querySelector('[data-x=x]').onclick = close;
+      const ok = md.querySelector('[data-x=ok]'), status = md.querySelector('#metricBiaStatus');
+      // Captura de báscula/bioimpedancia: mismo OCR que «Pasar a medidas»; rellena los campos y quedan editables antes de guardar.
+      md.querySelector('#metricBiaFile').onchange = async e => {
+        const inp = e.target, orig = inp.files && inp.files[0];
+        const blob = await pickPhoto(inp, md.querySelector('[data-prev=metric-bia]'), 2000);
+        if (!blob) return;
+        ok.disabled = true; status.textContent = 'Leyendo la captura… (la primera vez tarda unos segundos)';
+        let vals = {};
+        try { vals = await biaFromImage(orig || blob).catch(() => biaFromImage(blob)); }
+        catch(err){ toast(err.message || 'No he podido leer la captura', 5000); }
+        let n = 0;
+        Object.entries(vals).forEach(([k, v]) => { const i = md.querySelector(`[data-mk="${k}"]`); if (i && v != null){ i.value = val(v); n++; } });
+        status.textContent = n ? `He leído ${n} dato${n === 1 ? '' : 's'}: ${biaSummary(vals)}. Revísalos y corrige lo que haga falta antes de guardar.` : 'No he encontrado datos en la captura. Escríbelos a mano o prueba con otra captura.';
+        ok.disabled = false;
+      };
       ok.onclick = async () => {
-        const row = {...m0}; delete row._pending; delete row._new;
+        let row = {...m0}; delete row._pending; delete row._new;
         md.querySelectorAll('[data-mk]').forEach(i => { const k = i.dataset.mk;
           if (k === 'date') row.date = i.value || m0.date; else if (k === 'notes') row.notes = i.value.trim();
           else if (['sleep','stress','energy'].includes(k)){ const v = parseInt(i.value); row[k] = v >= 1 && v <= 5 ? v : null; }
           else row[k] = num(i.value); });
-        if (start){ if (!/inicio|partida/i.test(row.notes || '')) row.notes = ('Medidas de inicio. ' + (row.notes || '')).trim();
-}
+        if (start){ if (!/inicio|partida/i.test(row.notes || '')) row.notes = ('Medidas de inicio. ' + (row.notes || '')).trim(); }
         if ((start || fresh) && F.every(([k]) => row[k] == null)) return toast('Apunta al menos una medida');
+        // Si ya hay una revisión ese día, se completa esa en vez de duplicar la fecha
+        const same = (start || fresh) ? mets.find(x => x.id !== row.id && x.date === row.date) : null;
+        if (same){ const merged = {...same}; Object.entries(row).forEach(([k, v]) => { if (k !== 'id' && v != null && v !== '') merged[k] = v; }); row = merged; }
         ok.disabled = true; ok.textContent = 'Guardando…';
         try { await api.saveMetric(row); close(); toast(start ? 'Medidas de inicio guardadas' : fresh ? 'Revisión añadida' : 'Medidas actualizadas'); render(); }
         catch(e){ ok.disabled = false; ok.textContent = 'Guardar cambios'; toast(isNetErr(e) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido guardar: ${e.message || 'error'}`, 6000); }
       };
-    });
+    }, {cls: 'side metric-side', esc: true});
 }
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]'); if (!el) return;

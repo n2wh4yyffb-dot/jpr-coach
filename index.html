@@ -342,6 +342,13 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
   .modal.side{background:transparent;justify-content:flex-start;align-items:stretch;pointer-events:none}
   .modal.side .sheet{pointer-events:auto;width:min(440px,48vw);max-width:none;max-height:none;height:100dvh;border-radius:0;border-top:0;border-right:3px solid var(--gold);box-shadow:8px 0 24px rgba(27,35,44,.18);overflow-y:auto;padding-top:calc(var(--safe-t) + 22px)}
 }
+/* Añadir revisión en móvil: panel completo desde la izquierda, deslizable, nunca ventana en medio */
+@media (max-width:699px){
+  .modal.metric-side{align-items:stretch;justify-content:flex-start}
+  .modal.metric-side .sheet{width:min(440px,100vw);max-width:none;height:100dvh;max-height:none;border-radius:0;border-top:0;border-right:3px solid var(--gold);overflow-y:auto;padding-top:calc(var(--safe-t) + 18px);animation:metricSideIn .22s ease-out}
+}
+@keyframes metricSideIn{from{transform:translateX(-100%)}to{transform:none}}
+@media (prefers-reduced-motion:reduce){ .modal.metric-side .sheet{animation:none} }
 .spinner{width:28px;height:28px;border:3px solid var(--rule);border-top-color:var(--gold);border-radius:50%;animation:spin .8s linear infinite;margin:40px auto}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){ .spinner{animation-duration:2s} .toast{transition:none} }
