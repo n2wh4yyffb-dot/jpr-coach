@@ -483,6 +483,23 @@ function reviewQueue(clients, mets, msgs, ckMsgs, reviewed, autoIds){
   });
   return out.sort((a, b) => a.sentAt < b.sentAt ? -1 : a.sentAt > b.sentAt ? 1 : 0);
 }
+/* Mensajes sin responder (solo coach): por cliente, los mensajes suyos desde la
+   última respuesta real de Julián. Los automáticos no cuentan como respuesta.
+   «since» es el pendiente más antiguo: con eso se ordena «Tus clientes» para
+   responder por orden de envío, igual que la cola de revisiones. Al responder
+   Julián, el cliente deja de estar pendiente y vuelve a su orden normal. */
+function pendingMessages(msgs, autoIds){
+  const out = {};
+  [...(msgs || [])].sort((a, b) => a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0)
+    .forEach(m => {
+      if (!m.client_id) return;
+      if (m.sender_id === m.client_id){
+        const p = out[m.client_id] || (out[m.client_id] = {since: m.created_at, lastAt: m.created_at, count: 0});
+        p.count++; p.lastAt = m.created_at;
+      } else if (!(m.id && autoIds && autoIds.has(m.id))) delete out[m.client_id];
+    });
+  return out;
+}
 /* Aviso de renovación, solo para el coach: en los 7 días previos al fin del bloque
    (fin = start + weeks*7, el día del check-in de semana Y) o bloque ya terminado. Solo clientes
    activos con duración; pausados no avisan y nada se manda al cliente solo.
@@ -2151,19 +2168,28 @@ VIEWS.clients = async () => {
   S.cache.riskList = needMsg.map(c => ({name: c.full_name || c.email, level: risks[c.id].level, reasons: risks[c.id].reasons}));
   const q = (S.p.q || '').toLowerCase();
   const shown = clients.filter(c => !q || (c.full_name + ' ' + (c.email || '')).toLowerCase().includes(q));
-  const pend = shown.filter(c => c.status === 'pending'), rest = shown.filter(c => c.status !== 'pending');
+  const pend = shown.filter(c => c.status === 'pending');
+  // En «Tus clientes»: primero quien tenga mensaje sin responder, por el
+  // pendiente más antiguo; el resto conserva su orden normal.
+  const pendMsg = pendingMessages(risk.msgs, autoIds);
+  const rest = shown.filter(c => c.status !== 'pending')
+    .sort((a, b) => (pendMsg[a.id] ? 0 : 1) - (pendMsg[b.id] ? 0 : 1)
+      || (pendMsg[a.id] && pendMsg[b.id] ? (pendMsg[a.id].since < pendMsg[b.id].since ? -1 : 1) : 0));
+  const msgOrder = {}; rest.filter(c => pendMsg[c.id]).forEach((c, i) => { msgOrder[c.id] = i + 1; });
+  const msgPendingN = Object.keys(msgOrder).length;
   const active = clients.filter(c => c.status === 'active').length;
   const trCl = clients.filter(c => c.status === 'active' && trainingFor(c.id));
   const trained7 = trCl.filter(c => lastLog[c.id] && daysAgo(lastLog[c.id]) <= 7).length;
-  const row = c => {
+  const row = (c, msgN) => {
     const tr = trainingFor(c.id), d = lastLog[c.id], since = d || (c.created_at || '').slice(0,10), late = tr && c.status === 'active' && !!since && daysAgo(since) > 7;
     const bs = c.status === 'active' ? blockState(c.id) : null, rn = renewalOf(c);
-    const ps = payState(billOf[c.id]);
+    const ps = payState(billOf[c.id]), pm = msgN ? pendMsg[c.id] : null;
     return `<div class="card tap item ${c.status === 'pending' ? 'pend' : (late || ps.k === 'late') ? 'late' : ''}" data-act="openClient" data-id="${esc(c.id)}">
+      ${msgN ? `<span class="badge gold" style="flex:0 0 auto" title="Orden para responder">${msgN}º</span>` : ''}
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${['train', 'pullups'].includes(svcOf(c.id)) ? ' · ' + svcLabel(c.id) : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${pm ? `<span class="ck-tag msg" style="margin:0 6px 0 0">💬 Sin responder${pm.count > 1 ? ` (${pm.count})` : ''} · ${esc(ago(pm.since))}</span>` : ''}${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${['train', 'pullups'].includes(svcOf(c.id)) ? ' · ' + svcLabel(c.id) : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -2183,8 +2209,8 @@ VIEWS.clients = async () => {
       </div>`).join('')}</div>`
     : active ? `<div class="card small" style="margin-top:12px"><b>Sin revisiones pendientes ✓</b> <span class="muted">Cuando un cliente mande su check-in, saldrá aquí por orden de envío.</span></div>` : ''}
     <div style="position:relative;margin-top:12px"><input class="in" id="q" placeholder="Buscar cliente" value="${esc(S.p.q || '')}" style="padding-left:38px"><span style="position:absolute;left:12px;top:12px;width:18px;color:#a39a8c">${icon('search')}</span></div>
-    <div class="sec-title">Tus clientes <span class="r muted">${rest.length}</span></div>
-    <div class="list">${rest.map(row).join('') || empty('Aún no hay clientes', DEMO ? '' : 'Pásales el enlace de la app para que se registren. Aparecerán aquí para que los actives.')}</div>
+    <div class="sec-title">Tus clientes <span class="r muted">${msgPendingN ? `${msgPendingN} sin responder · por orden de envío` : rest.length}</span></div>
+    <div class="list">${rest.map(c => row(c, msgOrder[c.id])).join('') || empty('Aún no hay clientes', DEMO ? '' : 'Pásales el enlace de la app para que se registren. Aparecerán aquí para que los actives.')}</div>
     <div class="stats" style="grid-template-columns:repeat(3,1fr);margin-top:14px">
       <div class="stat"><small>Activos</small><b>${active}</b></div>
       <div class="stat"><small>Entrenaron 7 días</small><b>${trained7}</b><i class="muted">de ${trCl.length}</i></div>
