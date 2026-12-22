@@ -16,6 +16,9 @@ const BIA_K = BIA_X.map(x => x[0]);
 const biaFields = f => `<div class="grid2">${BIA_X.map(([k, l, u]) => f(k, l, u)).join('')}</div>`;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random()*16|0; return (c === 'x' ? r : (r&3|8)).toString(16); }));
+// Extensión según el tipo real del archivo: si se sube el original sin comprimir
+// (PNG/WebP), el nombre en el servidor no debe decir .jpg con bytes de otro tipo.
+const imgExtOf = blob => /png/.test((blob && blob.type) || '') ? 'png' : /webp/.test((blob && blob.type) || '') ? 'webp' : 'jpg';
 const clone = o => JSON.parse(JSON.stringify(o));
 const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0,10); };
 const num = v => { if (v === '' || v == null) return null; const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? null : n; };
@@ -1075,7 +1078,7 @@ function SupabaseAPI(){
     // Subida cruda al bucket: vive aquí dentro porque sb y ok solo existen en este ámbito.
     // storageUp (fuera) delega en esto; si usara sb/ok directamente daría «ok is not defined».
     async storageUpload(path, blob){ return ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'application/octet-stream', upsert: true})); },
-    async uploadPhoto(row, blob){ const ext = /png/.test(blob.type||'') ? 'png' : /webp/.test(blob.type||'') ? 'webp' : 'jpg'; const path = `${row.client_id}/photos/${row.id}.${ext}`; await storageUp(path, blob); return upsert('progress_photos', {...row, path}); },
+    async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.${imgExtOf(blob)}`; await storageUp(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
     // Mover una foto de progreso al chat: el archivo se queda donde está (mismo bucket) y pasa a ser la imagen del mensaje; solo se quita la fila de progreso. Sin aviso push al cliente.
     async movePhotoToChat(row, senderId){
@@ -1085,7 +1088,7 @@ function SupabaseAPI(){
     },
     // Captura de báscula directa al chat (nunca a Fotos de progreso): se sube el archivo y se crea el mensaje «Captura de la báscula», con su botón «Pasar a medidas» para el coach. Sin aviso push.
     async sendScaleCapture(cid, senderId, blob){
-      const id = uid(), path = `${cid}/photos/chat-${id}.${/png/.test(blob.type||'') ? 'png' : 'jpg'}`;
+      const id = uid(), path = `${cid}/photos/chat-${id}.${imgExtOf(blob)}`;
       await storageUp(path, blob);
       try { return ok(await sb.from('messages').insert(pick({id, client_id: cid, sender_id: senderId, body: 'Captura de la báscula', image_path: path}, TABLES.messages)).select().single()); }
       catch(e){ await sb.storage.from('jpr').remove([path]).catch(() => {}); throw e; }
@@ -1095,8 +1098,8 @@ function SupabaseAPI(){
     async uploadChatFile(path, file){ await storageUp(path, file); return path; },
     // Foto de perfil: un archivo nuevo cada vez (sin sobrescribir) y se borra el anterior
     async setAvatar(blob){
-      const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.jpg` : null;
-      if (blob) ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg'}));
+      const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.${imgExtOf(blob)}` : null;
+      if (blob) ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'image/jpeg'}));
       const p = ok(await sb.from('profiles').update({avatar_path: path}).eq('id', S.me.id).select().single());
       if (old) sb.storage.from('jpr').remove([old]).catch(() => {});
       return p;
@@ -1256,7 +1259,7 @@ function DemoAPI(){
     subscribe(cb){ listeners.push(cb); return () => { listeners = listeners.filter(f => f !== cb); }; },
     photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
     async storageUpload(path, blob){ await putFile(path, blob); return {path}; },
-    async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
+    async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.${imgExtOf(blob)}`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
     async movePhotoToChat(row, senderId){
       const msg = {id: uid(), client_id: row.client_id, sender_id: senderId, body: row.pose === 'bascula' ? 'Captura de la báscula' : 'Foto', image_path: row.path, read_at: null, created_at: now()};
@@ -1264,14 +1267,14 @@ function DemoAPI(){
       setTimeout(() => listeners.forEach(f => f(clone(msg))), 30); return wait(msg);
     },
     async sendScaleCapture(cid, senderId, blob){
-      const id = uid(), path = `${cid}/photos/chat-${id}.jpg`; await putFile(path, blob);
+      const id = uid(), path = `${cid}/photos/chat-${id}.${imgExtOf(blob)}`; await putFile(path, blob);
       const msg = {id, client_id: cid, sender_id: senderId, body: 'Captura de la báscula', image_path: path, read_at: null, created_at: now()};
       db.messages.push(msg); save(); setTimeout(() => listeners.forEach(f => f(clone(msg))), 30); return wait(msg);
     },
     async uploadChatImg(path, blob){ await putFile(path, blob); return path; },
     async uploadChatAudio(path, blob){ await putFile(path, blob); return path; },
     async uploadChatFile(path, file){ await putFile(path, file); return path; },
-    async setAvatar(blob){ const p = db.profiles.find(x => x.id === sess), old = p.avatar_path, path = blob ? `${sess}/photos/avatar-${Date.now()}.jpg` : null;
+    async setAvatar(blob){ const p = db.profiles.find(x => x.id === sess), old = p.avatar_path, path = blob ? `${sess}/photos/avatar-${Date.now()}.${imgExtOf(blob)}` : null;
       if (blob) await putFile(path, blob); if (old) delFile(old); p.avatar_path = path; save(); return wait({...p}); },
     async fileUrls(paths){ const m = {}; paths.forEach(p => { const u = getFile(p); if (u) m[p] = u; }); return m; },
     docs: cid => wait(byClient('documents', cid).sort((a,b) => b.created_at.localeCompare(a.created_at))),
@@ -6311,7 +6314,7 @@ function mountChat(cid){
         // puede dejar de poder leerse si se espera a darle a enviar.
         try {
           const blob = await preparePhoto(file, 2000, .85);
-          const nm = (file.name || 'foto').replace(/\.[^.]+$/, '') + (/png/.test(blob.type) ? '.png' : '.jpg');
+          const nm = (file.name || 'foto').replace(/\.[^.]+$/, '') + '.' + imgExtOf(blob);
           ready = typeof File !== 'undefined' ? new File([blob], nm, {type: blob.type || 'image/jpeg'}) : blob; ready._ready = true;
           if (!ready.name) ready.name = nm;
         } catch(e){
@@ -6343,7 +6346,7 @@ function mountChat(cid){
     const id = uid();
     if (a.kind === 'img'){
       const blob = await preparePhoto(a.file, 2000, .85);
-      const path = `${cid}/photos/chat-${id}.${/png/.test(blob.type) ? 'png' : 'jpg'}`, body = text || 'Foto', local = URL.createObjectURL(blob);
+      const path = `${cid}/photos/chat-${id}.${imgExtOf(blob)}`, body = text || 'Foto', local = URL.createObjectURL(blob);
       appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
       try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path, ...r}); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
@@ -6592,45 +6595,90 @@ async function preparePhoto(file, max = 1280, q = .8){
   const raw = new Blob([bytes], {type: imgTypeOf(file)}); raw.name = file.name || 'foto.jpg';
   try { return await upTimeout(compressImage(raw, max, q), 25000, 'preparando la foto'); }
   catch(e){
-    // Ruta alternativa: original tal cual, sin comprimir
+    // Ruta alternativa: original tal cual, sin comprimir. También cuando la
+    // compresión salió negra en todas las vías: el original de la galería se ve.
     if (/image\/(jpeg|png|webp)/.test(raw.type) && raw.size <= 10 * 1024 * 1024){ raw._ready = true; raw._direct = true; return raw; }
+    // Sin original aprovechable (HEIC o >10 MB): la versión negra es lo único
+    // que hay; no se pierde el envío por esto.
+    if (e && e._blackBlob) return e._blackBlob;
     e._stage = 'preparando la foto'; throw e;
   }
 }
+/* ¿El lienzo ha quedado negro entero? En algunos Xiaomi/Chrome, decodificar
+   con createImageBitmap (sobre todo con imageOrientation) da un bitmap con
+   tamaño correcto pero píxeles negros al dibujarlo: la foto «sube bien» y el
+   coach la ve negra entera. Se muestrea una miniatura: negro puro en todo
+   (<=2 en cada canal) = dibujo fallido. Una captura oscura con texto o una
+   foto nocturna tienen píxeles por encima y no entran aquí; y si una foto
+   fuese negra de verdad, preparePhoto sube el original, que también es negro. */
+function canvasIsBlack(c){
+  try {
+    const t = document.createElement('canvas'); t.width = 32; t.height = 32;
+    const x = t.getContext('2d'); x.drawImage(c, 0, 0, 32, 32);
+    const d = x.getImageData(0, 0, 32, 32).data;
+    for (let i = 0; i < d.length; i += 4) if (d[i] > 2 || d[i+1] > 2 || d[i+2] > 2) return false;
+    return true;
+  } catch(e){ return false; }   // sin poder muestrear, no se bloquea la foto
+}
 async function compressImage(file, max = 1280, q = .8){
-  if (!(file instanceof File) && file && file.type === 'image/jpeg' && file._ready) return file;   // ya preparada al elegirla
-  let src;
+  if (file && file._ready) return file;   // ya preparada al elegirla (comprimida u original directo)
   // Fotos de cámara muy grandes (Xiaomi de 50-200 MP): decodificar ya reducidas
   // para no agotar la memoria del móvil al abrir la foto entera. Las capturas
   // PNG no entran aquí: se leen tal cual para que el texto siga nítido.
   const bigCam = file && file.size > 4 * 1024 * 1024 && (/^image\/(jpeg|heic|heif)$/i.test(file.type || '') || /\.(jpe?g|heic|heif)$/i.test(file.name || ''));
-  const tries = bigCam
-    ? [{imageOrientation: 'from-image', resizeWidth: max, resizeQuality: 'high'}, {resizeWidth: max, resizeQuality: 'high'}, {imageOrientation: 'from-image'}, undefined]
-    : [{imageOrientation: 'from-image'}, undefined];
+  // Vías de decodificación en orden. Antes se aceptaba la primera que no
+  // lanzara error, aunque dibujara negro; ahora cada vía se comprueba y, si
+  // sale negra, se prueba la siguiente (sin orientación EXIF y, al final,
+  // con <img>, que en Chrome Android no pasa por el bitmap de la GPU).
+  const tries = [
+    ...(bigCam ? [{imageOrientation: 'from-image', resizeWidth: max, resizeQuality: 'high'}, {resizeWidth: max, resizeQuality: 'high'}] : []),
+    {imageOrientation: 'from-image'}, undefined, 'img',
+  ];
+  let lastErr = null, blackBlob = null;
   for (const opt of tries){
-    try { src = await upTimeout(opt ? createImageBitmap(file, opt) : createImageBitmap(file), 8000, 'abriendo la foto'); break; } catch(e){ src = null; }
+    let src = null, url = null;
+    try {
+      if (opt === 'img'){
+        url = URL.createObjectURL(file);
+        src = await upTimeout(new Promise((res, rej) => { const img = new Image();
+          img.onload = () => res(img);
+          img.onerror = () => rej(new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.'));
+          img.src = url; }), 10000, 'abriendo la foto');
+      } else {
+        if (typeof createImageBitmap !== 'function') continue;
+        src = await upTimeout(opt ? createImageBitmap(file, opt) : createImageBitmap(file), 8000, 'abriendo la foto');
+      }
+      const W = src.naturalWidth || src.width, H = src.naturalHeight || src.height;
+      if (!W || !H) throw new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.');
+      let k = Math.min(1, max / Math.max(W, H));
+      // Capturas largas (apps de báscula): se mantiene el ancho para que el texto siga siendo legible
+      if (H > 2 * W) k = Math.min(1, Math.max(k, Math.min(1170 / W, 9000 / H)));
+      let blob = null, black = false;
+      for (const kk of [k, k * .7, k * .45]){
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(W * kk)); c.height = Math.max(1, Math.round(H * kk));
+        const ctx = c.getContext('2d');
+        // Fondo blanco antes de dibujar: una imagen con transparencia (PNG)
+        // pasada a JPEG sin fondo queda negra donde era transparente.
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+        try { ctx.drawImage(src, 0, 0, c.width, c.height); } catch(e){ continue; }
+        if (canvasIsBlack(c)){ black = true;
+          blackBlob = await upTimeout(new Promise(res => c.toBlob(res, 'image/jpeg', q)), 10000, 'comprimiendo la foto').catch(() => null);
+          if (blackBlob) blackBlob._ready = true;
+          break; }
+        blob = await upTimeout(new Promise(res => c.toBlob(res, 'image/jpeg', q)), 10000, 'comprimiendo la foto').catch(() => null);
+        if (blob) break;
+      }
+      if (blob){ blob._ready = true; return blob; }
+      lastErr = new Error(black ? 'La foto se ha preparado en negro' : 'No se ha podido preparar la foto');
+    } catch(e){ lastErr = e; }
+    finally {
+      if (src && src.close) try { src.close(); } catch(e){}
+      if (url) try { URL.revokeObjectURL(url); } catch(e){}
+    }
   }
-  if (!src) src = await new Promise((res, rej) => { const img = new Image(); const u = URL.createObjectURL(file);
-    img.onload = () => res(img);
-    img.onerror = () => { URL.revokeObjectURL(u); rej(new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.')); };
-    img.src = u; });
-  const W = src.naturalWidth || src.width, H = src.naturalHeight || src.height;
-  if (!W || !H) throw new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.');
-  let k = Math.min(1, max / Math.max(W, H));
-  // Capturas largas (apps de báscula): se mantiene el ancho para que el texto siga siendo legible
-  if (H > 2 * W) k = Math.min(1, Math.max(k, Math.min(1170 / W, 9000 / H)));
-  let blob = null;
-  for (const kk of [k, k * .7, k * .45]){
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(W * kk)); c.height = Math.max(1, Math.round(H * kk));
-    try { c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); } catch(e){ continue; }
-    blob = await upTimeout(new Promise(res => c.toBlob(res, 'image/jpeg', q)), 10000, 'comprimiendo la foto').catch(() => null);
-    if (blob) break;
-  }
-  if (src.close) try { src.close(); } catch(e){}
-  if (!blob) throw new Error('No se ha podido preparar la foto');
-  blob._ready = true;
-  return blob;
+  if (blackBlob){ const e = new Error('La foto se ha preparado en negro'); e._black = true; e._blackBlob = blackBlob; throw e; }
+  throw lastErr || new Error('No se ha podido leer la foto. Prueba con otra o hazla con la cámara.');
 }
 // Prepara la foto nada más elegirla: en Android la foto elegida puede dejar de poder leerse al cabo de unos minutos
 async function pickPhoto(inp, box, max){
