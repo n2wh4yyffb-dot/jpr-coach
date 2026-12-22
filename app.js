@@ -4966,6 +4966,7 @@ VIEWS.train = async () => {
   await refreshSettings();
   const hello = missHTML(miss) + `<div style="margin-bottom:6px"><h1>Hola, ${esc(firstName(S.me.full_name))}</h1><p class="muted small" style="margin:2px 0 0">${logs[0] ? `Tu último entreno fue ${relDate(logs[0].date)}.` : '¡A por el primer entreno!'}</p></div>` + payBanner(bill);
   const pullBlock = pullVisible(S.me.id) ? pullNotebookHTML(S.me.id, pull, false) : '';
+  if (payOverdue(bill)) return shell('Entreno', hello + payLockHTML(bill, 'entreno'), {tabs: clientTabs('train'), sub: CFG.BRAND});
   if (!plan) return shell('Entreno', hello + tapBlock + pullBlock + (docBlock || empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`)), {tabs: clientTabs('train'), sub: CFG.BRAND});
   const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
   const nextIdx = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0;
@@ -5193,8 +5194,10 @@ VIEWS.today = async () => {
     : `<div class="card ck due"><div class="row between" style="gap:10px"><div><b>${w.dueToday ? 'Hoy toca tu check-in' : `Check-in pendiente desde el ${esc(w.day)}`}</b>
         <div class="small muted">Peso, medidas, cómo ha ido la semana y fotos si te tocan. 3 minutos.</div></div><span class="mini">${icon('scale')}</span></div>
         <button class="btn gold block" style="margin-top:12px" data-act="checkinNew">Hacer check-in</button></div>`;
+  const locked = payOverdue(bill);
   let trainCard;
-  if (!plan) trainCard = empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`);
+  if (locked) trainCard = payLockHTML(bill, 'plan');
+  else if (!plan) trainCard = empty('Todavía no tienes plan', `${firstName(CFG.COACH_NAME) || 'Tu coach'} te lo preparará pronto.`);
   else {
     const lastDay = logs.find(l => l.plan_id === plan.id)?.day_name;
     const i = lastDay ? (plan.days.findIndex(d => d.name === lastDay) + 1) % plan.days.length : 0, d = plan.days[i];
@@ -5227,10 +5230,10 @@ VIEWS.today = async () => {
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>${payDuePill(bill)}</div>
     ${missHTML(miss)}${payBanner(bill)}
     <div class="sec-title" style="margin-top:10px">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
-    ${tr ? `<div class="sec-title">Entreno de hoy</div>${sessResumeHTML(S.me.id)}${trainCard}` : ''}
-    ${tr && plan ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
+    ${tr ? `<div class="sec-title">Entreno de hoy</div>${locked ? '' : sessResumeHTML(S.me.id)}${trainCard}` : ''}
+    ${tr && plan && !locked ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
     ${obD ? onboardingHTML(S.me, obD, false) : ''}
-    ${taperCardHTML(taperPhase(S.me.id), cur ? num(cur.weight_kg) : null)}
+    ${locked ? '' : taperCardHTML(taperPhase(S.me.id), cur ? num(cur.weight_kg) : null)}
     ${habitsCardHTML(habHist, habA)}
     <div class="sec-title">Tu salud</div>${steps}
     <div class="sec-title">Tu progreso</div>
@@ -5372,6 +5375,10 @@ function tbSessionHTML(s){
     </div>`; }).join('')}</div>`;
 }
 VIEWS.session = async () => {
+  if (S.me.role !== 'coach' && !S.p.edit){ // corregir un entreno ya registrado sí puede
+    const bill = await api.billing(S.me.id).catch(() => null);
+    if (payOverdue(bill)) return shell('Entreno', payLockHTML(bill, 'entreno'), {tabs: clientTabs('train'), sub: CFG.BRAND});
+  }
   if (!S.draft && S.p.edit){
     // Corregir un entreno ya guardado: mismas filas, con lo que se apuntó
     const l = S.cache.logsById?.[S.p.edit]; if (!l){ back(); return ''; }
@@ -5608,7 +5615,8 @@ VIEWS.tplList = async () => {
 /* ---------- Alimentación (cliente) ---------- */
 VIEWS.food = async () => {
   const miss = [];
-  const [{nut, mets: fmets, miss: m0}, docs] = await Promise.all([myData(), softLoad(api.docs(S.me.id), 'tus documentos', [], miss), refreshSettings().catch(() => {})]);
+  const [{nut, mets: fmets, miss: m0}, docs, bill] = await Promise.all([myData(), softLoad(api.docs(S.me.id), 'tus documentos', [], miss), softLoad(api.billing(S.me.id), 'tu estado de pago', null, miss), refreshSettings().catch(() => {})]);
+  if (payOverdue(bill)) return shell('Alimentación', missHTML(miss) + payBanner(bill) + payLockHTML(bill, 'dieta'), {tabs: clientTabs('food'), sub: CFG.BRAND});
   miss.push(...(m0 || []));
   const durls = await softLoad(api.fileUrls(docs.map(d => d.path)), 'los enlaces de tus documentos', {}, miss);
   const docBlock = docsHTML(docs, durls, 'alimentacion', false), tapBlock = docsHTML(docs, durls, 'tapering', false);
@@ -6869,11 +6877,35 @@ function payState(b){
    vencido de verdad: pagado hasta (manual_until) ya pasado o cobro fallido.
    Al día, sin plan o primer pago sin fecha: no sale. El fin de bloque solo
    no basta, porque puede estar pagado. Bombita animada suave, amable. */
+/* Regla estricta de pago: vencido de verdad = pagado hasta (manual_until) ya
+   pasado sin suscripción activa/pagada, o cobro fallido (past_due/unpaid).
+   Sin plan de pago configurado, al día, primer pago sin fecha o fin de bloque
+   solo: NO bloquea (sin falsos positivos). Mismo criterio que la pastilla. */
+function payOverdue(b){
+  if (!b || !b.amount_cents) return false;
+  return !!((b.manual_until && b.manual_until < today() && !['active','trialing','paid_once'].includes(b.status))
+    || ['past_due','unpaid'].includes(b.status));
+}
+/* Plan bloqueado por pago vencido: puede entrar en la app, pero no ver su
+   entreno/dieta ni sus PDFs. Chat y cómo pagar quedan abiertos. */
+function payLockHTML(b, what){
+  const late = ['past_due','unpaid'].includes(b?.status);
+  const payBtn = late && b.stripe_customer_id
+    ? `<button class="btn gold block" data-act="payPortal">${icon('card')} Actualizar tarjeta y pagar</button>`
+    : payCfg().mode === 'transfer'
+      ? `<button class="btn gold block" data-act="payTransfer">${icon('card')} Cómo pagar</button>`
+      : `<button class="btn gold block" data-act="payNow">${icon('card')} Pagar ahora</button>`;
+  return `<div class="card paycard bad paylock" role="alert" style="margin-top:12px;text-align:center;padding:26px 20px">
+    <div style="font-size:40px;line-height:1" aria-hidden="true">🔒</div>
+    <h2 style="margin:12px 0 8px">Tu ${esc(what)} está bloqueado</h2>
+    <p class="small" style="margin:0 0 6px;font-size:15px;line-height:1.5">Hasta que no te pongas al día con el pago no tendrás acceso a tu ${esc(what)}.</p>
+    <p class="small muted" style="margin:0 0 16px">${late ? 'El último cobro ha fallado.' : `Tu pago venció el ${esc(fmtDate(b.manual_until, {day:'numeric', month:'long'}))}.`} En cuanto conste el pago, se desbloquea solo.</p>
+    <div class="stack">${payBtn}
+    <button class="btn light block" data-act="tab" data-v="chat">${icon('chat')} Escribir a ${esc(firstName(CFG.COACH_NAME) || 'tu coach')}</button></div>
+  </div>`;
+}
 function payDuePill(b, act){
-  if (!b || !b.amount_cents) return '';
-  const due = (b.manual_until && b.manual_until < today() && !['active','trialing','paid_once'].includes(b.status))
-    || ['past_due','unpaid'].includes(b.status);
-  if (!due) return '';
+  if (!payOverdue(b)) return '';
   return `<button class="pay-pill" data-act="${act || 'tab'}" ${act ? '' : 'data-v="profile"'} aria-label="Toca pagar, ver cómo pagar"><span class="pay-bomb" aria-hidden="true">💣</span> Toca pagar</button>`;
 }
 function payBanner(b){
