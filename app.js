@@ -224,21 +224,29 @@ const isCheckin = m => m && (m.weight_kg != null || m.waist_cm != null) && (m.sl
 const ckScaleMax = m => !m ? 10 : ([m.sleep, m.stress, m.energy].some(v => num(v) > 5) || /Dieta \d+\/10/.test(m.notes || '') || String(m.date || '') >= '2026-12-22' ? 10 : 5);
 const checkinOf = (mets, w = checkinWindow(S.me?.id)) => [...mets].reverse().find(m => m.date >= w.start && isCheckin(m)) || null;
 /* Bloque del cliente: el coach pone en la Ficha la fecha de inicio y la duración
-   (client_start {clientId: {start: 'AAAA-MM-DD', weeks: 4 | 12 | 24 | 0}}; 0 = sin duración).
-   La fecha de inicio es la semana 0 (medidas iniciales): semana = días desde el inicio ÷ 7
-   hacia abajo, sin +1 (días 0-6 semana 0, 7-13 semana 1, 14-20 semana 2…). El bloque de
-   Y semanas termina al cumplirse la semana Y: fin = inicio + Y*7 días. Sin fecha no se
-   inventa nada. */
+   (client_start {clientId: {start, weeks: 4 | 12 | 24 | 0, monthly?, since?}};
+   0 = sin duración; monthly = cuota mes a mes, sin fin de bloque ni aviso de
+   renovación). La fecha de inicio es la semana 0 (medidas iniciales): semana =
+   días desde el inicio ÷ 7 hacia abajo, sin +1 (días 0-6 semana 0, 7-13 semana 1,
+   14-20 semana 2…). El bloque de Y semanas termina al cumplirse la semana Y:
+   fin = inicio + Y*7 días. «since» guarda cuándo empezó el cliente con Julián y
+   se conserva aunque renueve el bloque (cambie start), para contar el tiempo
+   total que lleva con él. Sin fecha no se inventa nada. */
 const blockAll = () => { try { return JSON.parse((S.settings || {}).client_start || '{}') || {}; } catch(e){ return {}; } };
 const blockOf = cid => { const b = blockAll()[cid];
   if (!b || !/^\d{4}-\d{2}-\d{2}$/.test(b.start || '')) return null;
-  return {start: b.start, weeks: [4, 12, 24].includes(+b.weeks) ? +b.weeks : 0}; };
+  const monthly = !!b.monthly;
+  return {start: b.start, monthly,
+    since: /^\d{4}-\d{2}-\d{2}$/.test(b.since || '') && b.since <= b.start ? b.since : b.start,
+    weeks: monthly ? 0 : [4, 12, 24].includes(+b.weeks) ? +b.weeks : 0}; };
 function blockState(cid, on = today()){
   const b = blockOf(cid); if (!b) return null;
   const days = Math.round((parseDate(on) - parseDate(b.start)) / 864e5);
-  if (days < 0) return {...b, days, week: 0, state: 'future', end: null, pct: 0};
+  const totalDays = Math.round((parseDate(on) - parseDate(b.since)) / 864e5);
+  const totalWeek = totalDays < 0 ? 0 : Math.floor(totalDays / 7);
+  if (days < 0) return {...b, days, week: 0, totalDays, totalWeek, state: 'future', end: null, pct: 0};
   const week = Math.floor(days / 7), done = !!b.weeks && days > b.weeks * 7;
-  return {...b, days, week, state: done ? 'done' : 'active',
+  return {...b, days, week, totalDays, totalWeek, state: done ? 'done' : 'active',
     end: b.weeks ? addIso(b.start, b.weeks * 7) : null,
     pct: b.weeks ? Math.min(100, Math.round(days / (b.weeks * 7) * 100)) : null};
 }
@@ -559,15 +567,20 @@ function blockHTML(c, asCoach){
       <div class="small muted">Pon la fecha de inicio en su Ficha y aquí veréis en qué semana estáis.</div></div>
       <button class="btn light sm" data-act="ctab" data-v="info">Poner fecha</button></div>` : '';
   const title = st.state === 'future' ? `Empieza el ${fD(st.start)}`
+    : st.monthly ? `Mes a mes · Semana ${st.week}`
     : st.state === 'done' ? `Semana ${st.week} · bloque de ${st.weeks} semanas completado`
     : `Semana ${st.week}${st.weeks ? ` de ${st.weeks}` : ''}`;
-  const sub = st.state === 'future' ? (st.weeks ? `Bloque de ${st.weeks} semanas` : 'Sin duración de bloque')
-    : `Inicio: ${fD(st.start)}${st.end ? ` · ${st.state === 'done' ? 'terminó' : 'fin previsto'}: ${fD(st.end)}` : ''}`;
+  const sub = st.state === 'future' ? (st.monthly ? 'Cuota mes a mes, sin fin de bloque' : st.weeks ? `Bloque de ${st.weeks} semanas` : 'Sin duración de bloque')
+    : `${st.monthly ? 'Mes a mes' : 'Inicio del bloque'}: ${fD(st.start)}${st.end ? ` · ${st.state === 'done' ? 'terminó' : 'fin previsto'}: ${fD(st.end)}` : ''}`;
+  const lleva = st.state === 'future' ? ''
+    : st.totalWeek === 0 ? `Primera semana contigo (desde el ${fD(st.since)})`
+    : `Lleva ${st.totalWeek} ${st.totalWeek === 1 ? 'semana' : 'semanas'} contigo (desde el ${fD(st.since)})`;
   const rn = asCoach ? renewalOf(c) : null;
   return `<div class="card" style="margin-bottom:12px"><div class="row between" style="gap:10px">
       <b>${esc(title)}</b>${st.weeks && st.state !== 'future' ? `<span class="small muted">${st.pct} %</span>` : ''}</div>
     ${st.weeks ? `<div class="bar"><i style="width:${st.pct}%"></i></div>` : ''}
     <div class="small muted">${esc(sub)}</div>
+    ${lleva ? `<div class="small" style="margin-top:2px"><b>${esc(lleva)}</b></div>` : ''}
     ${rn ? `<div class="small" style="margin-top:8px"><b>${esc(rn.reason)}</b></div>
     <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
       <button class="btn gold sm" data-act="renewMsg" data-id="${esc(c.id)}">${icon('chat')} Escribirle para renovar</button>
@@ -676,7 +689,7 @@ function reviewMsgText({name, block, mets, logs, svc}){
   const dWlast = w.length > 1 ? w.at(-1).v - w.at(-2).v : null;          // última revisión
   const dWa = wa.length > 1 ? wa.at(-1).v - wa[0].v : null;
   const dWaLast = wa.length > 1 ? wa.at(-1).v - wa.at(-2).v : null;
-  const week = block && block.state !== 'future' ? block.week : null;
+  const week = block && block.state !== 'future' ? (block.totalWeek ?? block.week) : null;
   const seed = [...`${fn}|${week ?? ''}|${cks.length}`].reduce((a, c) => a + c.charCodeAt(0), 0);
   const pick = arr => arr[seed % arr.length];
   const kg = v => `${fmtNum(Math.abs(v))} kg`, cm = v => `${fmtNum(Math.abs(v))} cm`;
@@ -696,8 +709,8 @@ function reviewMsgText({name, block, mets, logs, svc}){
   ]);
   const tiempo = week == null ? ''
     : week === 0 ? 'Estamos en tu primera semana, así que esto acaba de empezar.'
-    : mucho ? `Llevamos ya ${week} semanas trabajando juntos${block.weeks && block.state !== 'done' ? `, de un bloque de ${block.weeks}` : ''}, y eso ya dice mucho de ti.`
-    : `Llevas ${week} ${week === 1 ? 'semana' : 'semanas'} conmigo${block.weeks && block.state !== 'done' ? ` de un bloque de ${block.weeks}` : ''}.`;
+    : mucho ? `Llevamos ya ${week} semanas trabajando juntos${block.weeks && block.state !== 'done' && week === block.week ? `, de un bloque de ${block.weeks}` : ''}, y eso ya dice mucho de ti.`
+    : `Llevas ${week} ${week === 1 ? 'semana' : 'semanas'} conmigo${block.weeks && block.state !== 'done' && week === block.week ? ` de un bloque de ${block.weeks}` : ''}.`;
   const progreso = [];
   if (dW != null && Math.abs(dW) >= 0.2) progreso.push(dW < 0
     ? `desde que empezaste has bajado ${kg(dW)} (de ${fmtNum(w[0].v)} a ${fmtNum(w.at(-1).v)} kg)`
@@ -2357,7 +2370,7 @@ VIEWS.clients = async () => {
       ${avatarHTML(c)}
       <div class="grow"><b>${c.status === 'active' ? `<span class="sema-dot ${risks[c.id].level}" title="Semáforo anti-abandono"></span> ` : ''}${esc(c.full_name || c.email)}</b>${progName(c.id) ? `<span class="ptag">${esc(progName(c.id).replace(/^program\s+/i, ''))}</span>` : ''}
         ${c.status === 'active' && risks[c.id].reasons.length ? `<div class="sema-why">${esc(risks[c.id].reasons.join(' · '))}</div>` : ''}
-        <div class="small muted">${pm ? `<span class="ck-tag msg" style="margin:0 6px 0 0">💬 Sin responder${pm.count > 1 ? ` (${pm.count})` : ''} · ${esc(ago(pm.since))}</span>` : ''}${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${['train', 'pullups'].includes(svcOf(c.id)) ? ' · ' + svcLabel(c.id) : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
+        <div class="small muted">${pm ? `<span class="ck-tag msg" style="margin:0 6px 0 0">💬 Sin responder${pm.count > 1 ? ` (${pm.count})` : ''} · ${esc(ago(pm.since))}</span>` : ''}${tr ? `Último entreno: <span class="${late ? 'up' : ''}">${relDate(d)}</span>${late ? '<span class="late-tag">+7 días</span>' : ''}${['train', 'pullups'].includes(svcOf(c.id)) ? ' · ' + svcLabel(c.id) : ''}` : 'Solo nutrición'}${lastW[c.id] ? `, ${fmtNum(lastW[c.id].weight_kg)} kg` : ''}${c.status === 'active' ? (ckDone[c.id] ? '<span class="ck-tag ok">Check-in ✓</span>' : cwOf(c.id).back >= 1 ? '<span class="ck-tag">Check-in pendiente</span>' : '') : ''}${bs && bs.state !== 'future' ? `<span class="ptag">${bs.monthly ? 'Mes a mes · ' : ''}Semana ${bs.week}${bs.weeks ? ` de ${bs.weeks}` : ''}</span>` : ''}${rn ? `<span class="ck-tag">${esc(rn.tag)}</span>` : ''}${c.status === 'active' && birthdayOf(c)?.today ? '<span class="ck-tag">🎂 Hoy cumple años</span>' : ''}${hToday[c.id]?.steps != null ? `<span class="hmini">${icon('heart')} ${fmtNum(hToday[c.id].steps, 0)} pasos hoy</span>` : ''}</div></div>
       <span class="cnt hidden" data-badge="${esc(c.id)}" title="Mensajes sin leer"></span>
       ${c.status === 'pending' ? `<button class="btn sm gold" data-act="activate" data-id="${esc(c.id)}">Activar</button>` : c.status === 'active' && ps.k !== 'none' ? `<span class="badge ${ps.cls}">${esc(ps.short)}</span>` : statusBadge(c.status)}
       <span class="chev">›</span></div>`;
@@ -3084,10 +3097,10 @@ function clientInfoHTML(c, wmode = 'always'){
     <label class="f">Día de revisión<select class="in" name="ck_day">${(() => { const f = ckFreqAll()[c.id], cur = f?.day != null ? String(f.day) : 'auto';
       return [['auto', `El general (los ${DOW[checkinDow()]})`], ...[1,2,3,4,5,6,0].map(d => [String(d), cap(DOW[d])])].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(l)}</option>`).join(''); })()}</select></label>
     <p class="tiny muted" style="margin:-4px 0 0">Ese día, al abrir la app, verá en Hoy que le toca hacer el check-in. Si lo dejas en «El general», usa el día de tu Perfil.</p>
-    <div class="grid2"><label class="f">Inicio del bloque<input class="in" name="block_start" type="date" value="${esc(blockOf(c.id)?.start || '')}"></label>
-    <label class="f">Duración del bloque<select class="in" name="block_weeks">${(() => { const cur = blockOf(c.id)?.weeks || 0;
-      return [[0, 'Sin bloque'], [4, '4 semanas (1 mes)'], [12, '12 semanas (3 meses)'], [24, '24 semanas (6 meses)']].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join(''); })()}</select></label></div>
-    <p class="tiny muted" style="margin:-4px 0 0">Esa fecha es la semana 0, la de las medidas iniciales: el check-in de semana 1 llega a los 7 días. En Progreso se ve la semana en la que estáis. Borra la fecha para quitarlo.</p>
+    <div class="grid2"><label class="f">Fecha de inicio<input class="in" name="block_start" type="date" value="${esc(blockOf(c.id)?.start || '')}"></label>
+    <label class="f">Duración del bloque<select class="in" name="block_weeks">${(() => { const b0 = blockOf(c.id), cur = b0?.monthly ? 'monthly' : (b0?.weeks || 0);
+      return [[0, 'Sin bloque'], ['monthly', 'Mes a mes (cuota mensual)'], [4, '4 semanas (1 mes)'], [12, '12 semanas (3 meses)'], [24, '24 semanas (6 meses)']].map(([v, l]) => `<option value="${v}" ${String(cur) === String(v) ? 'selected' : ''}>${l}</option>`).join(''); })()}</select></label></div>
+    <p class="tiny muted" style="margin:-4px 0 0">Esa fecha es la semana 0, la de las medidas iniciales: el check-in de semana 1 llega a los 7 días. Con «Mes a mes» no hay fin de bloque ni aviso de renovación: solo cuenta las semanas que lleva contigo. Si renueva y cambias la fecha, el tiempo total desde que empezó contigo se conserva. Borra la fecha para quitarlo.</p>
     <div class="f"><span>Intolerancias</span><div class="row wrap" style="gap:14px;margin-top:4px">${Object.entries(RESTR).map(([k, R]) => `<label class="row" style="gap:6px;font-weight:600"><input type="checkbox" name="rs_${k}" ${(restrAll()[c.id] || {})[k] ? 'checked' : ''}> ${esc(R.l)}</label>`).join('')}</div>
       <p class="tiny muted" style="margin:4px 0 0">Al cambiar alimentos (tú en el editor o el cliente en su dieta) solo salen opciones aptas, y en su plan se avisa de lo que lleva gluten o lactosa.</p></div>
     ${compSectionHTML(c)}
@@ -3103,7 +3116,12 @@ VIEWS.client.mount = () => {
     const fd = Object.fromEntries(new FormData(f)); fd.height_cm = num(fd.height_cm);
     if (!validBirthDate(fd.birth_date)) return toast('Revisa la fecha de nacimiento: no puede ser futura ni de hace más de 110 años.', 4000);
     const ck = fd.ck_every, ckDay = fd.ck_day, svc = fd.svc; delete fd.ck_every; delete fd.ck_day; delete fd.svc;
-    const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '') ? {start: fd.block_start, weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0} : null;
+    const prevBlock = blockOf(S.p.id);
+    const block = /^\d{4}-\d{2}-\d{2}$/.test(fd.block_start || '')
+      ? {start: fd.block_start,
+         ...(fd.block_weeks === 'monthly' ? {monthly: true, weeks: 0} : {weeks: [4, 12, 24].includes(+fd.block_weeks) ? +fd.block_weeks : 0}),
+         since: prevBlock && prevBlock.since < fd.block_start ? prevBlock.since : fd.block_start}
+      : null;
     delete fd.block_start; delete fd.block_weeks;
     const rsNew = {}; Object.keys(RESTR).forEach(k => { if (fd['rs_' + k]) rsNew[k] = true; delete fd['rs_' + k]; });
     const fdAll = new FormData(f), cNames = fdAll.getAll('comp_name'), cDates = fdAll.getAll('comp_date'),
