@@ -368,6 +368,14 @@ textarea.in{min-height:84px;resize:vertical;line-height:1.45}
 .msgdel:active{opacity:1;color:var(--bad)}
 .msgreact{border:0;background:transparent;color:inherit;opacity:.75;width:26px;height:26px;font-size:17px;line-height:1;cursor:pointer;vertical-align:-3px;margin-right:2px;padding:0}
 .msgreact:active{opacity:1}
+/* Responder citando (estilo WhatsApp) */
+.bquote{display:block;width:100%;text-align:left;border:0;border-left:3px solid var(--gold);background:rgba(127,127,127,.14);border-radius:8px;padding:6px 9px;margin-bottom:6px;color:inherit;font:inherit;cursor:pointer}
+.bquote b{display:block;font-size:12px;color:var(--gold)}
+.bquote span{display:block;font-size:13px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.replybar{flex:1 1 100%;display:flex;gap:8px;align-items:center;border-left:3px solid var(--gold);background:rgba(201,163,92,.14);border-radius:10px;padding:8px 10px}
+.replybar b{display:block;font-size:13px;color:var(--gold)}
+.replybar span{display:block;font-size:13px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bub.flash{outline:2.5px solid var(--gold);outline-offset:2px;transition:outline-color .3s}
 .reactpill{display:inline-block;margin-top:5px;background:rgba(127,127,127,.14);border:1px solid rgba(127,127,127,.25);border-radius:999px;padding:1px 8px;font-size:15px;line-height:1.5}
 .reactpick{display:flex;gap:8px;justify-content:space-between;margin-top:14px}
 .reactpick button{flex:1;font-size:28px;padding:10px 0;border:1px solid var(--rule);border-radius:12px;background:#fff;cursor:pointer}

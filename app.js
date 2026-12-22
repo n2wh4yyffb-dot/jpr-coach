@@ -937,7 +937,7 @@ const TABLES = {
   nutrition_plans: ['id','client_id','name','kcal','protein_g','carbs_g','fat_g','water_l','meals','guidelines','active'],
   workout_logs: ['id','client_id','plan_id','day_name','date','entries','rpe','notes','duration_min'],
   body_metrics: ['id','client_id','date','weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg','bmi','subcut_fat','skeletal_pct','bone_kg','lean_kg','metabolic_age','bmr_kcal','water_pct','protein_pct','sleep','stress','energy','notes'],
-  messages: ['id','client_id','sender_id','body','image_path','audio_path','audio_secs'],
+  messages: ['id','client_id','sender_id','body','image_path','audio_path','audio_secs','reply_to','reply_name','reply_text'],
   progress_photos: ['id','client_id','date','pose','path','notes'],
   documents: ['id','client_id','name','kind','path','size_bytes'],
   billing: ['client_id','plan_name','amount_cents','currency','period','manual_until'],
@@ -1017,7 +1017,12 @@ function SupabaseAPI(){
     messages: async (cid, before) => { let q = sb.from('messages').select('*').eq('client_id', cid);
       if (before) q = q.lt('created_at', before);
       const rows = await q.order('created_at', {ascending:false}).limit(500).then(ok); return rows.reverse(); },
-    sendMessage: async row => { const r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single());
+    sendMessage: async row => { let r;
+      try { r = ok(await sb.from('messages').upsert(pick(row, TABLES.messages)).select().single()); }
+      catch(e){ // Sin fase16 en Supabase la cita no cabe: se envía sin ella y se avisa, nunca se pierde el mensaje
+        if (!row.reply_to || !/reply_|schema cache|column/i.test(String(e.message || e))) throw e;
+        const plain = {...row}; delete plain.reply_to; delete plain.reply_name; delete plain.reply_text;
+        r = {...ok(await sb.from('messages').upsert(pick(plain, TABLES.messages)).select().single()), _replyDropped: true}; }
       if (S.me?.role === 'coach' && row.sender_id === S.me.id && !row.edited_at && !row._noPush){
         const ck = /he revisado tu check-in/i.test(row.body || ''), fm = parseFileMark(row.body), txt = row.audio_path ? '🎤 Audio' : row.image_path && (!row.body || row.body === 'Foto') ? '📷 Foto' : fm ? (fm.text || (isVideoName(fm.name) ? '🎬 Vídeo' : `📎 ${fm.name}`)) : String(row.body || '');
         notifyClient(row.client_id, 'msg-' + row.id, ck ? `${firstName(CFG.COACH_NAME) || 'Tu coach'} ha revisado tu check-in` : `Mensaje de ${firstName(CFG.COACH_NAME) || 'tu coach'}`, txt.length > 150 ? txt.slice(0, 147) + '…' : txt, 'chat', true); }
@@ -5964,6 +5969,39 @@ VIEWS.profile.mount = () => {
 const localDay = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('sv-SE'); };
 const hhmm = iso => new Date(iso).toLocaleTimeString('es-ES', {hour:'2-digit', minute:'2-digit'});
 const daySep = d => `<div class="daysep">${d === today() ? 'Hoy' : esc(fmtDate(d, {weekday:'long', day:'numeric', month:'long'}))}</div>`;
+/* Responder a un mensaje concreto (estilo WhatsApp): la cita guarda id del
+   original (salto al tocarla) y copia de nombre+extracto, para que se entienda
+   aunque el original quede lejos o se elimine. Columnas reply_* (fase16). */
+function msgExcerpt(m){
+  const fm = parseFileMark(m.body);
+  let t = fm ? (fm.text || (isVideoName(fm.name) ? '🎬 Vídeo' : `📎 ${fm.name}`))
+    : m.audio_path ? '🎤 Audio'
+    : m.image_path ? (m.body && m.body !== 'Foto' ? `📷 ${m.body}` : '📷 Foto')
+    : String(m.body || '');
+  t = t.replace(/\s+/g, ' ').trim();
+  return t.length > 140 ? t.slice(0, 137) + '…' : t;
+}
+function msgSenderName(m){
+  if (m.sender_id === S.me.id) return firstName(S.me.full_name) || 'Tú';
+  if (S.me.role === 'coach') return firstName(S.cache.client?.id === m.client_id ? S.cache.client.full_name : '') || 'Cliente';
+  return firstName(CFG.COACH_NAME) || 'Tu coach';
+}
+function quoteHTML(m){
+  if (!m.reply_text) return '';
+  const orig = m.reply_to ? S.msgById[m.reply_to] : null;
+  const name = orig && orig.sender_id === S.me.id ? 'Tú' : (m.reply_name || 'Mensaje');
+  return `<button type="button" class="bquote" data-act="msgJump" data-id="${esc(m.reply_to || '')}" aria-label="Ir al mensaje citado"><b>${esc(name)}</b><span>${esc(m.reply_text)}</span></button>`;
+}
+function paintReplyBar(){
+  const bar = document.querySelector('#chatReply'); if (!bar) return;
+  const r = S.replyTo;
+  bar.classList.toggle('hidden', !r);
+  bar.innerHTML = r ? `<div class="grow"><b>Respondiendo a ${esc(r.name)}</b><span>${esc(r.text)}</span></div><button type="button" class="attx" data-replyx aria-label="Cancelar respuesta">${icon('x')}</button>` : '';
+  const x = bar.querySelector('[data-replyx]');
+  if (x) x.onclick = () => { S.replyTo = null; paintReplyBar(); document.querySelector('#fChat textarea')?.focus(); };
+}
+const replyFields = cid => S.replyTo && S.replyTo.client_id === cid
+  ? {reply_to: S.replyTo.id, reply_name: S.replyTo.name, reply_text: S.replyTo.text} : {};
 function bubble(m){
   const mine = m.sender_id === S.me.id;
   S.msgById[m.id] = m;
@@ -5980,10 +6018,11 @@ function bubble(m){
   const reacts = Object.values(m.reactions || {}).filter(Boolean);
   const reactPill = reacts.length ? `<div class="reactpill">${reacts.map(esc).join(' ')}</div>` : '';
   const reactBtn = !m._pending ? `<button type="button" class="msgreact" data-act="msgReact" data-id="${esc(m.id)}" aria-label="Reaccionar al mensaje">☺</button>` : '';
+  const replyBtn = !m._pending ? `<button type="button" class="msgreact" data-act="msgReply" data-id="${esc(m.id)}" aria-label="Responder a este mensaje">↩</button>` : '';
   const del = S.me.role === 'coach' && !m._pending ? `<button type="button" class="msgdel" data-act="msgDel" data-id="${esc(m.id)}" aria-label="Eliminar mensaje">${icon('trash')}</button>` : '';
   const bia = img && S.me.role === 'coach' && m.image_path && (!mine || m.body === 'Captura de la báscula') ? `<button class="btn light sm bia-btn" data-act="biaFromMsg" data-id="${esc(m.id)}">${icon('scale')} Pasar a medidas</button>` : '';
-  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${canEdit && !img && !aud && !vid && !fileCard ? 'tap' : ''}" data-mid="${esc(m.id)}" ${canEdit && !img && !aud && !vid && !fileCard ? `data-act="msgEdit" data-id="${esc(m.id)}"` : ''}>${img}${aud}${vid}${fileCard}${txt}${bia}${reactPill}
-    <div class="bm">${reactBtn}${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
+  return `<div class="bub ${m.body === 'Captura de la báscula' ? 'scalebub ' : ''}${mine ? 'me' : ''} ${m._pending ? 'pend' : ''} ${!m._pending ? 'tap' : ''}" data-mid="${esc(m.id)}" ${!m._pending ? `data-act="msgMenu" data-id="${esc(m.id)}"` : ''}>${quoteHTML(m)}${img}${aud}${vid}${fileCard}${txt}${bia}${reactPill}
+    <div class="bm">${replyBtn}${reactBtn}${del}${m.edited_at ? 'Editado · ' : ''}${m._pending ? 'Pendiente de enviar' : hhmm(m.created_at)}${mine && !m._pending ? (m.read_at ? ' <b class="rd">✓✓</b>' : ' ✓') : ''}</div></div>`;
 }
 /* Fotos del chat: enlaces firmados en caché (duran 1 h) */
 const CHATIMG = {};
@@ -6210,7 +6249,7 @@ function chatHTML(msgs, cid){
       <button type="button" class="btn gold sm hidden" data-draft-put>Poner mensaje</button>
       <button type="button" class="btn light sm" data-draft-drop>Descartar</button></div>` : '';
   return `${volcar}<div class="chat" id="chat" data-last="${last}">${older}${inner || `<div class="empty" id="chatEmpty"><b>Sin mensajes todavía</b>Escribe a ${esc(who)} cuando quieras.</div>`}</div>
-    <form class="composer" id="fChat">${draftBar}<div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar un archivo o vídeo" title="Adjuntar un archivo o vídeo (también puedes arrastrarlo al chat o pegarlo)">${icon('clip')}<input type="file" multiple accept="image/*,.heic,.heif,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
+    <form class="composer" id="fChat">${draftBar}<div class="replybar hidden" id="chatReply"></div><div class="attbar hidden" id="chatAtt"></div><label class="btn light att" aria-label="Adjuntar un archivo o vídeo" title="Adjuntar un archivo o vídeo (también puedes arrastrarlo al chat o pegarlo)">${icon('clip')}<input type="file" multiple accept="image/*,.heic,.heif,audio/*,video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip" hidden id="chatImg"></label><button type="button" class="btn light att" id="chatMic" aria-label="Grabar un audio">${icon('mic')}</button>
     <div class="rec"><span class="rdot"></span><b class="rt">0:00</b><span class="small muted grow">Grabando…</span><button type="button" class="btn light" data-rec="x" aria-label="Cancelar">${icon('x')}</button><button type="button" class="btn gold" data-rec="ok" aria-label="Enviar audio">${icon('send')}</button></div><textarea class="in" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>${reviewBtn}${intakeBtn}
     <button class="btn gold" type="submit" aria-label="Enviar">${icon('send')}</button></form>`;
 }
@@ -6228,6 +6267,8 @@ function appendMsg(m){
 const chatScroll = () => { const box = $('#ckBody'); if (box) box.scrollTop = box.scrollHeight; else window.scrollTo(0, document.body.scrollHeight); };
 function mountChat(cid){
   const f = $('#fChat'); if (!f) return;
+  if (S.replyTo && S.replyTo.client_id !== cid) S.replyTo = null;
+  paintReplyBar();
   const ta = f.querySelector('textarea');
   let draftDone = null;   // borrador de formulario pendiente: se arma más abajo
   if (S.chatPrefill){ ta.value = S.chatPrefill; S.chatPrefill = null; setTimeout(() => { ta.style.height = 'auto'; ta.style.height = Math.min(140, ta.scrollHeight) + 'px'; ta.focus(); ta.setSelectionRange(ta.value.indexOf('Lo que veo: ') + 12, ta.value.indexOf('Lo que veo: ') + 12); }, 50); }
@@ -6295,27 +6336,27 @@ function mountChat(cid){
     window.addEventListener('dragleave', e => { if (!cur() || !hasFiles(e)) return; if (--depth <= 0){ depth = 0; document.body.classList.remove('chat-drag'); } });
     window.addEventListener('drop', e => { const d = cur(); depth = 0; document.body.classList.remove('chat-drag'); if (!d || !hasFiles(e)) return; e.preventDefault(); d.addFiles(e.dataTransfer.files); });
   }
-  const sendAtt = async (a, text) => {
+  const sendAtt = async (a, text, rf = {}) => {
     const id = uid();
     if (a.kind === 'img'){
       const blob = await compressImage(a.file, 2000, .85);
       const path = `${cid}/photos/chat-${id}.jpg`, body = text || 'Foto', local = URL.createObjectURL(blob);
-      appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
-      try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, image_path: path, ...r}); }
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path, ...r}); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
     } else if (a.kind === 'aud'){
       const ext = (a.file.name.split('.').pop() || 'm4a').toLowerCase().replace(/[^a-z0-9]/g, '') || 'm4a';
       const path = `${cid}/audio/chat-${id}.${ext}`, body = text || 'Audio', local = URL.createObjectURL(a.file);
-      appendMsg({id, client_id: cid, sender_id: S.me.id, body, audio_path: path, _localAud: local, created_at: new Date().toISOString(), _pending: true});
-      try { await api.uploadChatAudio(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, audio_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, audio_path: path, ...r}); }
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, audio_path: path, _localAud: local, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatAudio(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, ...rf, audio_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, audio_path: path, ...r}); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
     } else {
       const name = a.file.name || (a.kind === 'vid' ? 'video.mp4' : 'archivo');
       const safe = name.normalize('NFD').replace(/[^\w.-]+/g, '_');
       const path = `${cid}/${a.kind === 'vid' ? 'videos' : 'docs'}/chat-${id}-${safe}`;
       const body = (text ? text + '\n' : '') + fileMark(path, name, a.file.size);
-      appendMsg({id, client_id: cid, sender_id: S.me.id, body, _localFile: name, ...(a.kind === 'vid' ? {_localVid: URL.createObjectURL(a.file)} : {}), created_at: new Date().toISOString(), _pending: true});
-      try { await api.uploadChatFile(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body}); appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...r}); }
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, _localFile: name, ...(a.kind === 'vid' ? {_localVid: URL.createObjectURL(a.file)} : {}), created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatFile(path, a.file); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, ...rf}); appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, ...r}); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
     }
   };
@@ -6372,9 +6413,10 @@ function mountChat(cid){
       if (secs < 1 || !chunks.length) return toast('El audio es demasiado corto');
       const mime = (rec.mimeType || type || 'audio/mp4').split(';')[0], ext = /mp4|aac/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : 'webm';
       const blob = new Blob(chunks, {type: mime}), id = uid(), path = `${cid}/audio/chat-${id}.${ext}`, local = URL.createObjectURL(blob);
-      appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, _localAud: local, created_at: new Date().toISOString(), _pending: true});
-      try { await api.uploadChatAudio(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs}); CHATIMG[path] = local;
-        appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', audio_path: path, audio_secs: secs, ...r}); if (draftDone) draftDone(); }
+      const rf = replyFields(cid);
+      appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', ...rf, audio_path: path, audio_secs: secs, _localAud: local, created_at: new Date().toISOString(), _pending: true});
+      try { await api.uploadChatAudio(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body: 'Audio', ...rf, audio_path: path, audio_secs: secs}); CHATIMG[path] = local;
+        appendMsg({id, client_id: cid, sender_id: S.me.id, body: 'Audio', ...rf, audio_path: path, audio_secs: secs, ...r}); S.replyTo = null; paintReplyBar(); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); if (draftDone) draftDone(); }
       catch(err){ toast(isNetErr(err) ? 'Sin conexión. Vuelve a grabar el audio.' : `No se ha podido enviar el audio: ${err.message || 'error'}`, 6000); $(`[data-mid="${id}"]`)?.remove(); }
     };
     f.querySelector('[data-rec=x]').onclick = () => finish(false);
@@ -6420,22 +6462,22 @@ function mountChat(cid){
     if (atts.length){
       if (!navigator.onLine) return toast('Sin conexión. Los adjuntos necesitan internet.');
       const btn = f.querySelector('button[type=submit]'); btn.disabled = true;
-      let text = body;
+      let text = body, rf = replyFields(cid);
       try {
         while (atts.length){
-          await sendAtt(atts[0], text); text = '';
+          await sendAtt(atts[0], text, rf); text = ''; rf = {};
           const [gone] = atts.splice(0, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts();
         }
-        ta.value = ''; grow(); if (draftDone) draftDone();
+        ta.value = ''; grow(); S.replyTo = null; paintReplyBar(); if (draftDone) draftDone();
       } catch(err){
         toast(isNetErr(err) ? 'Sin conexión. El adjunto se queda en el cuadro para reintentarlo.' : `No se ha podido enviar: ${err.message || 'error'}`, 6000);
       } finally { btn.disabled = false; }
       return;
     }
-    const row = {id: uid(), client_id: cid, sender_id: S.me.id, body};
-    ta.value = ''; grow();
+    const row = {id: uid(), client_id: cid, sender_id: S.me.id, body, ...replyFields(cid)};
+    ta.value = ''; grow(); S.replyTo = null; paintReplyBar();
     appendMsg({...row, created_at: new Date().toISOString(), _pending: true});
-    try { const r = await saveOrQueue('msg', row); if (!r._pending) appendMsg({...row, ...r}); else toast('Sin conexión. Se enviará al volver la conexión.'); if (draftDone) draftDone(); }
+    try { const r = await saveOrQueue('msg', row); if (!r._pending) appendMsg({...row, ...r}); else toast('Sin conexión. Se enviará al volver la conexión.'); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); if (draftDone) draftDone(); }
     catch(err){ toast(err.message); }
   };
 }
@@ -7765,6 +7807,41 @@ const ACT = {
     if (!url) return toast('No se ha podido abrir el archivo. Revisa la conexión.', 5000);
     CHATIMG[path] = url;
     window.open(url, '_blank', 'noopener');
+  },
+  msgMenu(el, ev){
+    if (ev?.target?.closest('button,audio,video,img,a,textarea,input')) return;
+    const m = S.msgById[el.dataset.id]; if (!m || m._pending) return;
+    const mine = m.sender_id === S.me.id;
+    modal(`<h2>Mensaje</h2><div class="bquote" style="margin:10px 0"><b>${esc(mine ? 'Tú' : msgSenderName(m))}</b><span>${esc(msgExcerpt(m))}</span></div>
+      <div class="stack">
+      <button class="btn gold block" data-x="reply">↩ Responder a este mensaje</button>
+      <button class="btn light block" data-x="react">☺ Reaccionar</button>
+      ${mine && !m.image_path && !m.audio_path && !parseFileMark(m.body) ? '<button class="btn light block" data-x="edit">Editar</button>' : ''}
+      ${S.me.role === 'coach' ? '<button class="btn danger block" data-x="del">Eliminar mensaje</button>' : ''}
+      <button class="btn light block" data-x="no">Cancelar</button></div>`, (md, close) => {
+      md.querySelector('[data-x=no]').onclick = close;
+      md.querySelector('[data-x=reply]').onclick = () => { close(); ACT.msgReply(el); };
+      md.querySelector('[data-x=react]').onclick = () => { close(); ACT.msgReact(el); };
+      const ed = md.querySelector('[data-x=edit]'); if (ed) ed.onclick = () => { close(); ACT.msgEdit(el); };
+      const dl = md.querySelector('[data-x=del]'); if (dl) dl.onclick = () => { close(); ACT.msgDel(el); };
+    });
+  },
+  msgReply(el, ev){
+    ev?.stopPropagation?.();
+    const m = S.msgById[el.dataset.id]; if (!m || m._pending) return;
+    S.replyTo = {id: m.id, client_id: m.client_id, name: msgSenderName(m), text: msgExcerpt(m)};
+    paintReplyBar();
+    const ta = document.querySelector('#fChat textarea');
+    if (ta){ ta.focus(); ta.scrollIntoView({behavior: 'smooth', block: 'center'}); }
+  },
+  msgJump(el, ev){
+    ev?.stopPropagation?.();
+    const id = el.dataset.id;
+    const target = id && [...document.querySelectorAll('#chat [data-mid]')].find(x => x.dataset.mid === id);
+    if (!target) return toast('Ese mensaje no está cargado ahora mismo. La cita de arriba es lo que decía.', 4500);
+    target.scrollIntoView({behavior: 'smooth', block: 'center'});
+    target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash');
+    setTimeout(() => target.classList.remove('flash'), 1800);
   },
   msgReact(el, ev){
     ev?.stopPropagation?.();
