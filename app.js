@@ -1072,6 +1072,9 @@ function SupabaseAPI(){
       .on('postgres_changes', {event:'DELETE', schema:'public', table:'messages'}, p => onMsgDelete(p.old)).subscribe(); return () => sb.removeChannel(ch); },
     // Fotos y documentos (almacenamiento privado)
     photos: cid => list('progress_photos', cid, 'date', false),
+    // Subida cruda al bucket: vive aquí dentro porque sb y ok solo existen en este ámbito.
+    // storageUp (fuera) delega en esto; si usara sb/ok directamente daría «ok is not defined».
+    async storageUpload(path, blob){ return ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'application/octet-stream', upsert: true})); },
     async uploadPhoto(row, blob){ const ext = /png/.test(blob.type||'') ? 'png' : /webp/.test(blob.type||'') ? 'webp' : 'jpg'; const path = `${row.client_id}/photos/${row.id}.${ext}`; await storageUp(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
     // Mover una foto de progreso al chat: el archivo se queda donde está (mismo bucket) y pasa a ser la imagen del mensaje; solo se quita la fila de progreso. Sin aviso push al cliente.
@@ -1252,6 +1255,7 @@ function DemoAPI(){
       save(); return wait(true); },
     subscribe(cb){ listeners.push(cb); return () => { listeners = listeners.filter(f => f !== cb); }; },
     photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
+    async storageUpload(path, blob){ await putFile(path, blob); return {path}; },
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
     async movePhotoToChat(row, senderId){
@@ -6562,7 +6566,7 @@ const upTimeout = (pr, ms, label) => Promise.race([pr, new Promise((_, rej) => s
 async function storageUp(path, blob){
   let last;
   for (let i = 0; i < 2; i++){
-    try { return ok(await upTimeout(sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'application/octet-stream', upsert: true}), 60000, 'subiendo el archivo')); }
+    try { return await upTimeout(api.storageUpload(path, blob), 60000, 'subiendo el archivo'); }
     catch(e){ last = e; if (!isNetErr(e) && !/Tiempo agotado/.test(e.message || '')) throw e; }
   }
   throw last;
