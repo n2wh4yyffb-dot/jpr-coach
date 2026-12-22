@@ -7006,8 +7006,10 @@ function pushCardHTML(state){
 }
 function healthCardHTML(link){
   return `<div class="sec-title">Conectar mi salud</div>
-  <div class="card tap item" data-act="openHealth"><span class="mini ic-health">${icon('heart')}</span>
-    <div class="grow"><b>${link ? 'Salud conectada' : 'Conectar mi salud'}</b><div class="small muted">${link ? `Último envío: ${esc(ago(link.last_sync_at))}` : `Comparte tus pasos, tu sueño y tus pulsaciones con ${coachFirst()}`}</div></div><span class="chev">›</span></div>`;
+  <div class="card"><div class="item" style="padding:0"><span class="mini ic-health">${icon('heart')}</span>
+    <div class="grow"><b>${link ? 'Salud conectada' : 'Conectar mi salud'}</b><div class="small muted">${link ? `Último envío: ${esc(ago(link.last_sync_at))}` : `Comparte tus pasos, tu sueño y tus pulsaciones con ${coachFirst()}`}</div></div></div>
+    <div class="grid2" style="margin-top:12px"><button class="btn gold sm" data-act="openHealth">${link ? 'Ver mi salud' : 'Conectar mi salud'}</button><button class="btn light sm" data-act="openHealthGuide">Cómo conectar</button></div>
+    <p class="tiny muted" style="margin:8px 0 0">¿No sabes cómo se hace? Toca <b>Cómo conectar</b>: te lo explicamos paso a paso para iPhone y para Android.</p></div>`;
 }
 // Lo que se lee de un vistazo: hoy (o el último día con datos), media de 7 días y avisos
 function healthBoxHTML(link, days, asCoach){
@@ -7102,12 +7104,56 @@ function healthArrivingHTML(link, days){
     ${missing.length ? `<p class="tiny muted" style="margin:4px 0 0">Lo marcado con ⚠️ no llega desde hace más de 2 días (o nunca). Suele ser que el móvil no lo está midiendo (sin reloj/pulsera, por ejemplo la FC en reposo y la VFC) o que falta darle permiso a ese dato. Revisa el paso de permisos de tu móvil.</p>` : '<p class="tiny muted" style="margin:4px 0 0">Todo lo que compartes está llegando. 👌</p>'}</div>`;
 }
 
+/* Guía llana para conectar Salud, pensada para quien usa poco el móvil.
+   Solo explica los botones que ya existen en Conectar mi salud. */
+VIEWS.healthGuide = async () => {
+  const step = (n, title, body) => `<div class="guide-step"><span>${n}</span><div><b>${title}</b><p>${body}</p></div></div>`;
+  const iphone = `
+    ${step(1, 'Copia tu código', 'Vuelve a <b>Perfil › Conectar mi salud</b>. Verás un código largo: toca el botón de <b>copiar</b> que tiene a su derecha. No tienes que escribirlo a mano ni enseñárselo a nadie.')}
+    ${step(2, 'Instala el atajo JPR Salud', 'En esa misma pantalla toca el botón dorado <b>Instalar el atajo JPR Salud</b>. Se abrirá la app <b>Atajos</b> de tu iPhone. Si no aparece ese botón, escríbele a ' + esc(coachFirst()) + ' por Mensajes y te pasa el enlace.')}
+    ${step(3, 'Pega el código', 'En Atajos toca <b>Configurar atajo</b>. Mantén pulsado el hueco donde te pide el código, toca <b>Pegar</b> y después <b>Añadir atajo</b>.')}
+    ${step(4, 'Envía tus datos la primera vez', 'Vuelve a JPR Coach y toca <b>Enviar mis datos ahora</b>. También puedes abrir la app <b>Atajos</b> y tocar <b>JPR Salud</b>.')}
+    ${step(5, 'Dale permiso', 'El iPhone te preguntará si puede leer tus pasos, tu sueño y tus pulsaciones. Toca <b>Permitir</b> en todo lo que te pregunte. Sin ese permiso no puede enviar nada.')}
+    ${step(6, 'Comprueba que funciona', 'Vuelve a <b>Perfil › Conectar mi salud</b> y toca <b>Probar la conexión</b>. Si dice que la conexión es correcta, tu código está bien. Esa prueba no envía datos nuevos: para enviarlos usa <b>Enviar mis datos ahora</b>. Arriba debería acabar poniendo <b>Recibiendo datos</b>.')}
+    ${step(7, 'Haz que se envíe solo', 'Abre <b>Atajos</b>, toca abajo <b>Automatización</b> y luego <b>+</b>. Crea dos automatizaciones, eligiendo siempre <b>Ejecutar inmediatamente</b> y el atajo <b>JPR Salud</b>: una <b>Al abrir una app</b> que uses mucho, como WhatsApp o Instagram, y otra a la <b>Hora del día 21:30, diariamente</b>. Así no tienes que acordarte cada día.')}`;
+  const android = `
+    ${step(1, 'Descarga HC Webhook gratis', 'Vuelve a <b>Perfil › Conectar mi salud</b>, abre <b>Tengo Android</b> y toca <b>Descargar HC Webhook gratis</b>. <b>No la compres en Google Play</b>: este botón descarga la versión gratuita oficial.')}
+    ${step(2, 'Instálala', 'Cuando termine la descarga, abre el archivo y toca <b>Instalar</b>. Si Android te pide permiso, toca <b>Ajustes › Permitir de esta fuente</b>, vuelve atrás e instálala. Es normal porque viene fuera de Google Play.')}
+    ${step(3, 'Dale permiso a tus datos', 'Abre <b>HC Webhook</b> y acepta los permisos de <b>Health Connect</b> de lo que quieras compartir: <b>Pasos, Sueño, Frecuencia cardiaca en reposo, Variabilidad cardiaca, Calorías activas y Peso</b>. En Pasos elige resolución <b>Diaria</b>. Health Connect es donde Samsung Health, Fitbit, Garmin o Google Fit ya guardan esos datos. Si tu reloj o pulsera no los pasa a Health Connect, actívalo en su app, en <b>Ajustes › Health Connect</b>.')}
+    ${step(4, 'Pega la dirección', 'Vuelve a JPR Coach y copia la dirección con el botón de <b>copiar</b>. Abre HC Webhook y entra en <b>Webhooks › Añadir</b>. Mantén pulsado el hueco, toca <b>Pegar</b> y deja el formato en <b>JSON</b>.')}
+    ${step(5, 'Añade tu código', 'Vuelve a JPR Coach y copia el texto que empieza por <b>Bearer</b>. En el mismo webhook de HC Webhook añade una cabecera: en el nombre escribe <b>Authorization</b> y en el valor pega lo copiado. No compartas ese código con nadie.')}
+    ${step(6, 'Ponlo cada hora y prueba', 'En HC Webhook elige envío automático <b>cada hora</b> y toca <b>Sincronizar ahora</b>. Después vuelve a <b>Perfil › Conectar mi salud</b> y toca <b>Probar la conexión</b>. Si dice que es correcta, tu código está bien; los datos llegan al sincronizar. Arriba debería acabar poniendo <b>Recibiendo datos</b>.')}`;
+  return shell('Cómo conectar tu salud', `
+    <div class="card cream"><b>Hazlo con calma, paso a paso.</b><p class="small" style="margin:6px 0 0">No tienes que borrar nada ni apuntar números. Solo sigue los pasos de tu móvil. Si te atascas, haz una foto de la pantalla donde te has quedado y mándasela a ${esc(coachFirst())} por Mensajes.</p></div>
+    <div class="sec-title">Primero, en JPR Coach</div>
+    <div class="card stack guide-steps">
+      ${step(1, 'Entra en Conectar mi salud', 'Abajo toca <b>Perfil</b> y luego el botón <b>Conectar mi salud</b>.')}
+      ${step(2, 'Elige qué compartes', 'Marca solo los datos que quieras compartir: pasos, sueño, pulsaciones y los demás que veas. Lo que no marques no se guarda.')}
+      ${step(3, 'Da tu permiso', 'Marca la casilla de consentimiento y toca <b>Aceptar y conectar</b>. Te saldrá tu código personal y los pasos de tu móvil. Si ya hiciste esto antes, no lo repitas: sigue por tu móvil aquí abajo.')}
+    </div>
+    <div class="sec-title">Después, según tu móvil</div>
+    <details class="card" ${isIOS || !isAndroid ? 'open' : ''}><summary><b>📱 Tengo iPhone</b></summary><div class="stack guide-steps" style="margin-top:12px">${iphone}</div></details>
+    <details class="card" ${isAndroid ? 'open' : ''} style="margin-top:10px"><summary><b>🤖 Tengo Android</b></summary><div class="stack guide-steps" style="margin-top:12px">${android}</div></details>
+    <div class="sec-title">Si algo no sale</div>
+    <div class="card stack guide-steps">
+      ${step(1, 'Mira que tienes internet', 'Abre cualquier página o app. Si no tienes conexión, los datos no pueden llegar.')}
+      ${step(2, 'Repite solo el último paso', 'En iPhone toca otra vez <b>Enviar mis datos ahora</b> y acepta <b>Permitir</b> si te lo pregunta. En Android abre HC Webhook y toca <b>Sincronizar ahora</b>.')}
+      ${step(3, 'Comprueba el código', 'En <b>Perfil › Conectar mi salud</b> toca <b>Probar la conexión</b>. Si falla, vuelve a copiar el código desde ahí y pégalo otra vez donde toque, sin escribirlo a mano.')}
+      ${step(4, 'Pide ayuda con una foto', 'Si HC Webhook muestra un error, hazle una foto y mándasela a ' + esc(coachFirst()) + ' por Mensajes. En iPhone, manda foto de la pantalla donde te quedaste.')}
+    </div>
+    <div class="card cream" style="margin-top:12px"><b>⚠️ No toques «Desconectar mi salud» para arreglarlo.</b><p class="small" style="margin:6px 0 0">Ese botón es solo para dejar de compartir tus datos y te preguntará si quieres borrar lo ya enviado. Si algo falla, sigue los pasos de arriba o pide ayuda por Mensajes.</p></div>
+    <button class="btn gold block" data-act="openHealth" style="margin-top:14px">${icon('heart')} Ir a Conectar mi salud</button>`,
+    {backBtn: true, sub: CFG.BRAND});
+};
+
 VIEWS.healthConnect = async () => {
   const [link] = await Promise.all([api.healthLink(S.me.id).catch(() => null), refreshSettings()]);
   const url = (S.settings || {}).health_shortcut_url || '';
   const checks = sel => HM.map(m => `<label class="check"><input type="checkbox" name="m" value="${m.k}" ${sel.includes(m.k) ? 'checked' : ''}><span><b>${m.l}</b> <span class="muted small">· ${m.desc}</span></span></label>`).join('');
   if (!link) return shell('Conectar mi salud', `
-    <div class="card cream"><b>¿Para qué sirve?</b><p class="small" style="margin:6px 0 0">${coachFirst()} verá cada día tus pasos, cómo has dormido y tus pulsaciones en reposo. Con eso ajusta mejor tu plan y tu descanso, sin que tengas que apuntar nada. Vale para <b>iPhone y Android</b>.</p></div>
+    <div class="card cream"><b>¿Para qué sirve?</b><p class="small" style="margin:6px 0 0">${coachFirst()} verá cada día tus pasos, cómo has dormido y tus pulsaciones en reposo. Con eso ajusta mejor tu plan y tu descanso, sin que tengas que apuntar nada. Vale para <b>iPhone y Android</b>.</p>
+      <button class="btn light block" data-act="openHealthGuide" style="margin-top:12px">Cómo conectar, paso a paso</button>
+      <p class="tiny muted" style="margin:8px 0 0">Guía sencilla para iPhone y para Android, pensada para hacerlo sin prisa.</p></div>
     <form class="card stack" id="fHealth" style="margin-top:12px">
       <b>Elige qué compartes</b>
       ${checks(HM.map(m => m.k))}
@@ -7148,8 +7194,8 @@ VIEWS.healthConnect = async () => {
     <div class="card row between" style="gap:10px"><div><b><span class="live ${st.k === 'ok' ? '' : 'off'}"></span>${st.t}</b><div class="small muted">Último envío: <span data-ago="${esc(link.last_sync_at || '')}">${esc(ago(link.last_sync_at))}</span>${link.platform ? ` · ${link.platform === 'android' ? 'Android' : 'iPhone'}` : ''}</div></div>
       <span class="badge ${st.cls}">${st.badge}</span></div>
     ${st.k === 'stale' ? `<div class="card cream small" style="margin-top:10px"><b>Hace más de un día que no llegan datos.</b> Revisa que el atajo (iPhone) o HC Webhook (Android) sigue instalado y con permiso, y haz una prueba aquí abajo.</div>` : ''}
-    <button class="btn gold block" data-act="healthTest" style="margin-top:10px">${icon('send')} Probar la conexión</button>
-    <p class="tiny muted" style="margin:6px 0 0">Comprueba que tu código funciona y que el servidor responde. No guarda ningún dato nuevo.</p>
+    <div class="grid2" style="margin-top:10px"><button class="btn gold sm" data-act="healthTest">${icon('send')} Probar la conexión</button><button class="btn light sm" data-act="openHealthGuide">Cómo conectar</button></div>
+    <p class="tiny muted" style="margin:6px 0 0">Probar la conexión comprueba que tu código funciona y que el servidor responde. No guarda ningún dato nuevo. Si te atascas, toca <b>Cómo conectar</b>.</p>
     ${pst !== 'on' ? pushCardHTML(pst) : ''}
     ${days.length ? healthArrivingHTML(link, days) : ''}
     <div class="sec-title">Conectarlo en tu móvil</div>
@@ -7276,6 +7322,7 @@ const ACT = {
 
   // Conectar mi salud
   openHealth: () => go('healthConnect'),
+  openHealthGuide: () => go('healthGuide'),
   copyTok: async () => { const t = $('#hTok'); try { await navigator.clipboard.writeText(t.value); toast('Código copiado'); } catch(e){ t.select(); toast('Mantén pulsado el código para copiarlo'); } },
   copyHealthUrl: async () => { const t = $('#hUrl'); try { await navigator.clipboard.writeText(t.value); toast('Dirección copiada'); } catch(e){ t.select(); toast('Mantén pulsada la dirección para copiarla'); } },
   async healthTest(el){
