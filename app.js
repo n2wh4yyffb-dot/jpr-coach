@@ -1072,7 +1072,7 @@ function SupabaseAPI(){
       .on('postgres_changes', {event:'DELETE', schema:'public', table:'messages'}, p => onMsgDelete(p.old)).subscribe(); return () => sb.removeChannel(ch); },
     // Fotos y documentos (almacenamiento privado)
     photos: cid => list('progress_photos', cid, 'date', false),
-    async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.jpg`; ok(await sb.storage.from('jpr').upload(path, blob, {contentType:'image/jpeg', upsert:true})); return upsert('progress_photos', {...row, path}); },
+    async uploadPhoto(row, blob){ const ext = /png/.test(blob.type||'') ? 'png' : /webp/.test(blob.type||'') ? 'webp' : 'jpg'; const path = `${row.client_id}/photos/${row.id}.${ext}`; await storageUp(path, blob); return upsert('progress_photos', {...row, path}); },
     async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
     // Mover una foto de progreso al chat: el archivo se queda donde está (mismo bucket) y pasa a ser la imagen del mensaje; solo se quita la fila de progreso. Sin aviso push al cliente.
     async movePhotoToChat(row, senderId){
@@ -1082,14 +1082,14 @@ function SupabaseAPI(){
     },
     // Captura de báscula directa al chat (nunca a Fotos de progreso): se sube el archivo y se crea el mensaje «Captura de la báscula», con su botón «Pasar a medidas» para el coach. Sin aviso push.
     async sendScaleCapture(cid, senderId, blob){
-      const id = uid(), path = `${cid}/photos/chat-${id}.jpg`;
-      ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg', upsert: true}));
+      const id = uid(), path = `${cid}/photos/chat-${id}.${/png/.test(blob.type||'') ? 'png' : 'jpg'}`;
+      await storageUp(path, blob);
       try { return ok(await sb.from('messages').insert(pick({id, client_id: cid, sender_id: senderId, body: 'Captura de la báscula', image_path: path}, TABLES.messages)).select().single()); }
       catch(e){ await sb.storage.from('jpr').remove([path]).catch(() => {}); throw e; }
     },
-    async uploadChatImg(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: 'image/jpeg', upsert: true})); return path; },
-    async uploadChatAudio(path, blob){ ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'audio/mp4', upsert: true})); return path; },
-    async uploadChatFile(path, file){ ok(await sb.storage.from('jpr').upload(path, file, {contentType: file.type || 'application/octet-stream', upsert: true})); return path; },
+    async uploadChatImg(path, blob){ await storageUp(path, blob); return path; },
+    async uploadChatAudio(path, blob){ await storageUp(path, blob); return path; },
+    async uploadChatFile(path, file){ await storageUp(path, file); return path; },
     // Foto de perfil: un archivo nuevo cada vez (sin sobrescribir) y se borra el anterior
     async setAvatar(blob){
       const old = S.me.avatar_path, path = blob ? `${S.me.id}/photos/avatar-${Date.now()}.jpg` : null;
@@ -6283,13 +6283,14 @@ function mountChat(cid){
   const VID_MAX = 50 * 1024 * 1024;   // vídeo de técnica corto; sin compresión inventada
   const attKind = file => (/^image\//.test(file.type || '') || /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(file.name || '')) ? 'img' : (/^audio\//.test(file.type || '') || /\.(mp3|m4a|aac|ogg|opus|wav)$/i.test(file.name || '')) ? 'aud' : (/^video\//.test(file.type || '') || isVideoName(file.name)) ? 'vid' : 'file';
   const paintAtts = () => {
-    attBar.classList.toggle('hidden', !atts.length);
+    S.chatAtts = atts.length; attBar.classList.toggle('hidden', !atts.length);
     attBar.innerHTML = atts.map((a, i) => a.kind === 'vid'
       ? `<span class="attchip attvid"><video src="${a.url}" controls playsinline preload="metadata"></video><span class="attvidmeta"><b>Vídeo listo</b><small>${fmtSize(a.file.size)} · revísalo y toca enviar</small></span><button type="button" class="attx" data-attx="${i}" aria-label="Descartar vídeo">${icon('x')}</button></span>`
       : `<span class="attchip">${a.kind === 'img' ? `<img src="${a.url}" alt="">` : icon(a.kind === 'aud' ? 'mic' : 'file')}<span class="attname">${esc(a.file.name || 'archivo')}</span><small>${fmtSize(a.file.size)}</small><button type="button" class="attx" data-attx="${i}" aria-label="Quitar adjunto">${icon('x')}</button></span>`).join('');
     attBar.querySelectorAll('[data-attx]').forEach(b => b.onclick = () => { const [gone] = atts.splice(+b.dataset.attx, 1); if (gone?.url) URL.revokeObjectURL(gone.url); paintAtts(); ta.focus(); });
   };
-  const addFiles = async list => {
+  const addFiles = async list => { S._attBusy = true; try { return await addFilesInner(list); } finally { S._attBusy = false; } };
+  const addFilesInner = async list => {
     const files = [...(list || [])].filter(x => x && x.size >= 0);
     if (!files.length) return false;
     let added = 0;
@@ -6305,14 +6306,12 @@ function mountChat(cid){
         // Preparar la foto nada más elegirla: en Android/Xiaomi el archivo elegido
         // puede dejar de poder leerse si se espera a darle a enviar.
         try {
-          const blob = await compressImage(file, 2000, .85);
-          const nm = (file.name || 'foto').replace(/\.[^.]+$/, '') + '.jpg';
-          ready = typeof File !== 'undefined' ? new File([blob], nm, {type: 'image/jpeg'}) : blob;
+          const blob = await preparePhoto(file, 2000, .85);
+          const nm = (file.name || 'foto').replace(/\.[^.]+$/, '') + (/png/.test(blob.type) ? '.png' : '.jpg');
+          ready = typeof File !== 'undefined' ? new File([blob], nm, {type: blob.type || 'image/jpeg'}) : blob; ready._ready = true;
           if (!ready.name) ready.name = nm;
         } catch(e){
-          toast(/heic|heif/i.test(file.name || '') || /heic|heif/i.test(file.type || '')
-            ? 'Esa foto está en formato HEIC y este navegador no la puede leer. Haz una captura de la foto o cambia la cámara a JPG y vuelve a intentarlo.'
-            : `No se ha podido leer esa foto (${file.name || 'sin nombre'}). Prueba con otra o hazle una captura y sube la captura.`, 7000);
+          upDiag(e._stage || 'preparando la foto', file, e);
           continue;
         }
       }
@@ -6339,8 +6338,8 @@ function mountChat(cid){
   const sendAtt = async (a, text, rf = {}) => {
     const id = uid();
     if (a.kind === 'img'){
-      const blob = await compressImage(a.file, 2000, .85);
-      const path = `${cid}/photos/chat-${id}.jpg`, body = text || 'Foto', local = URL.createObjectURL(blob);
+      const blob = await preparePhoto(a.file, 2000, .85);
+      const path = `${cid}/photos/chat-${id}.${/png/.test(blob.type) ? 'png' : 'jpg'}`, body = text || 'Foto', local = URL.createObjectURL(blob);
       appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path, _localImg: local, created_at: new Date().toISOString(), _pending: true});
       try { await api.uploadChatImg(path, blob); const r = await api.sendMessage({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path}); CHATIMG[path] = local; appendMsg({id, client_id: cid, sender_id: S.me.id, body, ...rf, image_path: path, ...r}); if (r._replyDropped) toast('Enviado sin la cita: falta ejecutar en Supabase fase16-responder-mensajes.sql', 6000); }
       catch(err){ $(`[data-mid="${id}"]`)?.remove(); throw err; }
@@ -6470,7 +6469,7 @@ function mountChat(cid){
         }
         ta.value = ''; grow(); S.replyTo = null; paintReplyBar(); if (draftDone) draftDone();
       } catch(err){
-        toast(isNetErr(err) ? 'Sin conexión. El adjunto se queda en el cuadro para reintentarlo.' : `No se ha podido enviar: ${err.message || 'error'}`, 6000);
+        upDiag('subiendo el adjunto al servidor', atts[0] && atts[0].file, err);
       } finally { btn.disabled = false; }
       return;
     }
@@ -6541,6 +6540,7 @@ document.addEventListener('visibilitychange', () => {
   hiddenAt = 0;
   if (document.visibilityState !== 'visible' || !S.me) return;
   refreshUnread();
+  if (S._attBusy || S.chatAtts) return;   // volviendo del selector de fotos: no reconstruir el chat o se pierde el adjunto
   if (S.view === 'chat' || (S.view === 'client' && (S.p.tab === 'chat' || (S.p.tab === 'progress' && S.p.chat)))) render();
 });
 
@@ -6550,6 +6550,49 @@ document.addEventListener('visibilitychange', () => {
 const cap = s => s === 'bascula' ? 'Báscula' : s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
 const curCid = () => S.me.role === 'coach' ? S.p.id : S.me.id;
 const fmtSize = b => !b ? '' : b >= 1e6 ? `${fmtNum(b / 1e6, 1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
+
+/* --- Subida de fotos robusta (Xiaomi/PWA): nada puede quedarse colgado en silencio.
+   1) Los bytes se capturan en memoria nada más elegir la foto (en MIUI el archivo
+      elegido puede dejar de poder leerse al volver del selector).
+   2) Cada paso tiene tiempo límite; si la compresión falla o se cuelga, se sube
+      la foto original tal cual (JPG/PNG/WebP hasta 10 MB).
+   3) Si algo falla, se enseña el motivo exacto y el paso siguiente, con botón
+      para copiar el diagnóstico y mandárselo al coach. */
+const upTimeout = (pr, ms, label) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error(`Tiempo agotado ${label} (${Math.round(ms/1000)} s)`)), ms))]);
+async function storageUp(path, blob){
+  let last;
+  for (let i = 0; i < 2; i++){
+    try { return ok(await upTimeout(sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'application/octet-stream', upsert: true}), 60000, 'subiendo el archivo')); }
+    catch(e){ last = e; if (!isNetErr(e) && !/Tiempo agotado/.test(e.message || '')) throw e; }
+  }
+  throw last;
+}
+function upDiag(stage, file, err){
+  const detail = `Paso: ${stage}\nFoto: ${(file && file.name) || 'sin nombre'} · ${file ? fmtSize(file.size) : '?'} · ${(file && file.type) || 'tipo desconocido'}\nError: ${(err && (err.message || err.error || err.statusCode)) || err || 'desconocido'}\nConexión: ${navigator.onLine ? 'sí' : 'no'} · App: ${matchMedia('(display-mode: standalone)').matches ? 'icono pantalla inicio' : 'navegador'}`;
+  modal(`<h2>No se ha podido subir la foto</h2>
+    <p class="muted">No es culpa tuya. Esto es lo que ha pasado, tal cual:</p>
+    <pre style="white-space:pre-wrap;background:rgba(255,255,255,.06);border:1px solid rgba(212,175,55,.5);border-radius:10px;padding:12px;font-size:13px">${esc(detail)}</pre>
+    <p class="muted small">Prueba esto, en orden: 1) elige la foto otra vez; 2) si sigue igual, hazle una captura de pantalla y sube la captura; 3) si tampoco, copia el diagnóstico y mándaselo a tu coach por el chat.</p>
+    <div class="grid2" style="margin-top:12px"><button class="btn light" data-x="copy">Copiar diagnóstico</button><button class="btn gold" data-x="ok">Entendido</button></div>`,
+    (m, close) => { m.querySelector('[data-x=ok]').onclick = close;
+      m.querySelector('[data-x=copy]').onclick = async () => { try { await navigator.clipboard.writeText(detail); toast('Diagnóstico copiado'); } catch(e){ toast('No se ha podido copiar'); } }; });
+  return detail;
+}
+const imgTypeOf = f => /^image\//.test(f.type || '') ? f.type : /\.png$/i.test(f.name || '') ? 'image/png' : /\.webp$/i.test(f.name || '') ? 'image/webp' : /\.heic|heif$/i.test(f.name || '') ? 'image/heic' : 'image/jpeg';
+async function preparePhoto(file, max = 1280, q = .8){
+  if (file && file._ready) return file;
+  let bytes;
+  try { bytes = await upTimeout(file.arrayBuffer(), 15000, 'leyendo la foto elegida'); }
+  catch(e){ e._stage = 'leyendo la foto elegida'; throw e; }
+  if (!bytes || !bytes.byteLength){ const e = new Error('La foto elegida llegó vacía (0 bytes)'); e._stage = 'leyendo la foto elegida'; throw e; }
+  const raw = new Blob([bytes], {type: imgTypeOf(file)}); raw.name = file.name || 'foto.jpg';
+  try { return await upTimeout(compressImage(raw, max, q), 25000, 'preparando la foto'); }
+  catch(e){
+    // Ruta alternativa: original tal cual, sin comprimir
+    if (/image\/(jpeg|png|webp)/.test(raw.type) && raw.size <= 10 * 1024 * 1024){ raw._ready = true; raw._direct = true; return raw; }
+    e._stage = 'preparando la foto'; throw e;
+  }
+}
 async function compressImage(file, max = 1280, q = .8){
   if (!(file instanceof File) && file && file.type === 'image/jpeg' && file._ready) return file;   // ya preparada al elegirla
   let src;
@@ -6561,7 +6604,7 @@ async function compressImage(file, max = 1280, q = .8){
     ? [{imageOrientation: 'from-image', resizeWidth: max, resizeQuality: 'high'}, {resizeWidth: max, resizeQuality: 'high'}, {imageOrientation: 'from-image'}, undefined]
     : [{imageOrientation: 'from-image'}, undefined];
   for (const opt of tries){
-    try { src = opt ? await createImageBitmap(file, opt) : await createImageBitmap(file); break; } catch(e){ src = null; }
+    try { src = await upTimeout(opt ? createImageBitmap(file, opt) : createImageBitmap(file), 8000, 'abriendo la foto'); break; } catch(e){ src = null; }
   }
   if (!src) src = await new Promise((res, rej) => { const img = new Image(); const u = URL.createObjectURL(file);
     img.onload = () => res(img);
@@ -6577,7 +6620,7 @@ async function compressImage(file, max = 1280, q = .8){
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(W * kk)); c.height = Math.max(1, Math.round(H * kk));
     try { c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); } catch(e){ continue; }
-    blob = await new Promise(res => c.toBlob(res, 'image/jpeg', q));
+    blob = await upTimeout(new Promise(res => c.toBlob(res, 'image/jpeg', q)), 10000, 'comprimiendo la foto').catch(() => null);
     if (blob) break;
   }
   if (src.close) try { src.close(); } catch(e){}
@@ -6590,14 +6633,12 @@ async function pickPhoto(inp, box, max){
   const f = inp.files && inp.files[0]; if (!f) return null;
   box.classList.add('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Preparando…');
   try {
-    const blob = await compressImage(f, max);
+    const blob = await preparePhoto(f, max);
     box.style.backgroundImage = `url("${URL.createObjectURL(blob)}")`; box.classList.add('has');
     return blob;
   } catch(e){
     box.classList.remove('has'); box.style.backgroundImage = '';
-    toast(/heic|heif/i.test(f.name || '') || /heic|heif/i.test(f.type || '')
-      ? 'Esa foto está en formato HEIC y este navegador no la puede leer. Haz una captura de la foto y sube la captura.'
-      : e && /^No se ha podido/.test(e.message) ? e.message : `No se ha podido leer esa foto${e && e.message ? ` (${e.message})` : ''}. Prueba a hacerla con la cámara o elige otra.`, 7000);
+    upDiag(e._stage || 'preparando la foto', f, e);
     return null;
   } finally { box.classList.remove('busy'); box.querySelector('small') && (box.querySelector('small').textContent = 'Toca aquí'); inp.value = ''; }
 }
@@ -8013,8 +8054,8 @@ const ACT = {
       const r = await saveOrQueue('metric', m);
       const photos = Object.entries(S.ckPhotos || {}); let up = 0, photoErr = '';
       for (const [pose, f] of photos){
-        try { el.textContent = `Subiendo fotos ${up + 1} de ${photos.length}`; await api.uploadPhoto({id: uid(), client_id: d.client_id, date: d.date, pose}, await compressImage(f)); up++; }
-        catch(e){ photoErr = isNetErr(e) ? 'sin conexión' : (e && e.message) || 'error desconocido'; }
+        try { el.textContent = `Subiendo fotos ${up + 1} de ${photos.length}`; await api.uploadPhoto({id: uid(), client_id: d.client_id, date: d.date, pose}, await preparePhoto(f)); up++; }
+        catch(e){ photoErr = isNetErr(e) ? 'sin conexión' : (e && e.message) || 'error desconocido'; upDiag('subiendo la foto del check-in', f, e); }
       }
       let biaUp = '';
       if (S.ckBia){ try { el.textContent = 'Subiendo la captura de la báscula'; await api.sendScaleCapture(d.client_id, S.me.id, S.ckBia); biaUp = 'Captura de la báscula: en el chat'; }
