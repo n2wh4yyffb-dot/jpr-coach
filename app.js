@@ -2750,6 +2750,11 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn light block" data-act="openVidLib">${icon('play', true)} Vídeos de ejercicios (${Object.keys(vidAll()).length})</button>
     <button class="btn light block" data-act="progEdit">${icon('edit')} Programas (${progCatalog().length})</button>
   </div>
+  <div class="sec-title">Mensajes a todos</div>
+  <div class="card stack">
+    <p class="small muted" style="margin:0">Manda una foto (una felicitación, un aviso…) al chat de todos tus clientes activos. Antes de enviar ves la foto y la lista, y puedes desmarcar a quien no quieras.</p>
+    <button class="btn gold block" data-act="photoAllOpen">${icon('send')} Enviar foto a todos</button>
+  </div>
   <div class="sec-title">Cómo te pagan</div>
   <form class="card stack" id="fPayCfg">
     <label class="f">Forma de pago<select class="in" name="mode">
@@ -7624,6 +7629,76 @@ const ACT = {
         } catch(err){ btn.disabled = false; btn.textContent = 'Enviar aviso'; toast(err.message || 'No se ha podido enviar'); }
       };
     }, {esc: true});
+  },
+  /* Foto a todos los clientes activos (botón del coach en Perfil): vista previa,
+     lista con casillas y envío solo al confirmar. Cada cliente recibe su propia
+     copia en su carpeta. Los ids se apuntan en plan_notice_log ANTES de enviar
+     para que no cuenten como respuesta del coach en la cola de revisiones. Si
+     alguno falla, la ventana sigue abierta y se reintenta solo con ese. */
+  async photoAllOpen(){
+    let cl = []; try { cl = await api.clients(); } catch(e){ return toast(isNetErr(e) ? 'Sin conexión. Inténtalo de nuevo.' : e.message); }
+    const list = cl.filter(c => c.status === 'active').map(c => ({id: c.id, name: c.full_name || c.email || 'Cliente'})).sort((a, b) => a.name.localeCompare(b.name));
+    if (!list.length) return toast('No tienes clientes activos');
+    let blob = null, url = null, busy = false;
+    modal(`<h2>Enviar foto a todos</h2>
+      <p class="muted small">Le llega a cada uno en su chat con aviso al móvil, como si se la enviaras tú. Desmarca a quien no quieras.</p>
+      <label class="btn light block" style="margin-top:10px">${icon('clip')} <span data-pa="pick">Elegir foto</span><input type="file" accept="image/*,.heic,.heif" data-pa="file" style="position:absolute;width:1px;height:1px;opacity:0"></label>
+      <img data-pa="prev" class="hidden" alt="Foto que se va a enviar" style="display:block;max-width:100%;max-height:30dvh;margin:10px auto 0;border-radius:12px">
+      <label class="f" style="margin-top:12px">Texto (opcional)<textarea class="in" data-pa="text" rows="2" maxlength="1000"></textarea></label>
+      <div class="list" style="margin-top:10px;max-height:30dvh;overflow:auto">${list.map(x => `<label class="card item" style="gap:10px">
+        <input type="checkbox" data-pac="${esc(x.id)}" checked style="width:20px;height:20px;flex:0 0 auto">
+        <span class="grow"><b>${esc(x.name)}</b><br><span class="small muted" data-pas="${esc(x.id)}">Cliente activo</span></span></label>`).join('')}</div>
+      <div class="grid2" style="margin-top:14px"><button class="btn light" data-x="no">Cancelar</button>
+      <button class="btn gold" data-x="ok" disabled>Elige una foto</button></div>`, (m, close) => {
+      const q = k => m.querySelector(`[data-pa=${k}]`), ok = m.querySelector('[data-x=ok]'), no = m.querySelector('[data-x=no]');
+      const boxes = () => [...m.querySelectorAll('[data-pac]')].filter(b => b.checked && !b.dataset.sent);
+      const paint = () => { const n = boxes().length; ok.disabled = busy || !blob || !n; if (!busy) ok.textContent = !blob ? 'Elige una foto' : `Enviar a ${n} ${n === 1 ? 'cliente' : 'clientes'}`; };
+      const lock = on => { busy = on; no.disabled = on; q('file').disabled = on; q('text').disabled = on; m.querySelectorAll('[data-pac]').forEach(b => { b.disabled = on || !!b.dataset.sent; }); paint(); };
+      m.addEventListener('click', e => { if (busy && e.target === m) e.stopImmediatePropagation(); }, true);
+      m.addEventListener('change', e => { if (e.target.matches('[data-pac]')) paint(); });
+      no.onclick = close;
+      q('file').onchange = async () => {
+        const file = q('file').files[0]; if (!file) return;
+        q('pick').textContent = 'Preparando la foto…'; blob = null; lock(true);
+        try {
+          blob = await preparePhoto(file, 2000, .85);
+          if (url) URL.revokeObjectURL(url);
+          url = URL.createObjectURL(blob); q('prev').src = url; q('prev').classList.remove('hidden'); q('pick').textContent = 'Cambiar foto';
+        } catch(e){ blob = null; q('prev').classList.add('hidden'); q('pick').textContent = 'Elegir foto'; toast(e.message || 'No se ha podido preparar la foto', 5000); }
+        q('file').value = ''; lock(false);
+      };
+      ok.onclick = async () => {
+        if (busy || !blob) return;
+        if (!navigator.onLine) return toast('Sin conexión. Las fotos necesitan internet.');
+        const sel = boxes().map(b => b.dataset.pac); if (!sel.length) return toast('No has marcado a nadie');
+        const body = q('text').value.trim() || 'Foto';
+        lock(true); ok.textContent = 'Enviando…';
+        let sent = 0, failed = 0;
+        try {
+          // Recomprobación fresca: quien ya no esté activo, fuera.
+          const act = new Set((await api.clients()).filter(c => c.status === 'active').map(c => c.id));
+          const jobs = sel.filter(id => act.has(id)).map(cid => ({cid, id: uid()}));
+          const st = await api.settings();
+          let log = []; try { log = JSON.parse(st.plan_notice_log || '[]') || []; } catch(e){}
+          const val = JSON.stringify([...log, ...jobs.map(j => j.id)].slice(-800));
+          await api.saveSetting('plan_notice_log', val);
+          S.settings = {...(S.settings || {}), plan_notice_log: val};
+          for (const j of jobs){
+            ok.textContent = `Enviando ${sent + failed + 1} de ${jobs.length}…`;
+            const mark = m.querySelector(`[data-pas="${j.cid}"]`), box = m.querySelector(`[data-pac="${j.cid}"]`);
+            try {
+              const path = `${j.cid}/photos/chat-${j.id}.${imgExtOf(blob)}`;
+              await api.uploadChatImg(path, blob);
+              await api.sendMessage({id: j.id, client_id: j.cid, sender_id: S.me.id, body, image_path: path});
+              sent++; box.dataset.sent = '1'; mark.textContent = 'Enviada ✓';
+            } catch(e){ failed++; mark.textContent = 'No se ha podido enviar'; console.warn('foto a todos', j.cid, e); }
+          }
+        } catch(err){ lock(false); return toast(err.message || 'No se ha podido enviar', 4500); }
+        lock(false);
+        toast(`Foto enviada a ${sent} ${sent === 1 ? 'cliente' : 'clientes'}${failed ? ` · ${failed} sin enviar: toca Enviar para reintentarlo` : ''}`, 5000);
+        if (!failed) close();
+      };
+    }, {onClose: () => { if (url) URL.revokeObjectURL(url); }});
   },
   async activate(el, ev){ ev.stopPropagation(); await api.updateProfile(el.dataset.id, {status: 'active'}, true); toast('Cliente activado'); render(); },
   ctab: el => { S.p.tab = el.dataset.v; S.p.chat = 0; render(); },
