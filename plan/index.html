@@ -18,7 +18,7 @@
         --ink: #f4f5ef;
         --muted: #a7ab9e;
         --faint: #6e7264;
-        --volt: #d7f527;
+        --volt: #39FF14;
         --volt-ink: #141a02;
         --line: rgba(244, 245, 239, 0.14);
         --danger: #ff9d8a;
@@ -40,7 +40,7 @@
         inset: 0;
         pointer-events: none;
         background:
-          radial-gradient(120% 55% at 50% -10%, rgba(215, 245, 39, 0.10), rgba(215, 245, 39, 0) 60%),
+          radial-gradient(120% 55% at 50% -10%, rgba(57, 255, 20, 0.10), rgba(57, 255, 20, 0) 60%),
           repeating-linear-gradient(-45deg, rgba(244,245,239,0.025) 0 1px, transparent 1px 14px);
       }
       .ghost {
@@ -151,10 +151,10 @@
         border: 0;
         border-radius: 0.9rem;
         cursor: pointer;
-        box-shadow: 0 0 0 1px rgba(215, 245, 39, 0.35), 0 14px 34px rgba(215, 245, 39, 0.16);
+        box-shadow: 0 0 0 1px rgba(57, 255, 20, 0.35), 0 14px 34px rgba(57, 255, 20, 0.16);
         transition: transform 0.15s ease, background 0.15s ease;
       }
-      .cta:hover { background: #e4ff4d; }
+      .cta:hover { background: #63ff47; }
       .cta:active { transform: scale(0.985); }
       .cta .go { margin-left: 0.15rem; font-weight: 600; }
 
@@ -263,7 +263,7 @@
         border-radius: 1.1rem 1.1rem 0.3rem 1.1rem;
       }
       .msg.success {
-        border-color: rgba(215, 245, 39, 0.45);
+        border-color: rgba(57, 255, 20, 0.45);
         font-weight: 600;
       }
       @keyframes msg-in {
@@ -324,7 +324,7 @@
         cursor: pointer;
         transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
       }
-      .option:hover { border-color: rgba(215, 245, 39, 0.6); }
+      .option:hover { border-color: rgba(57, 255, 20, 0.6); }
       .option:active { background: var(--volt); color: var(--volt-ink); }
       .option.wide { flex-basis: 100%; font-weight: 600; }
 
@@ -347,7 +347,7 @@
         outline: none;
       }
       .input-row input::placeholder { color: var(--faint); }
-      .input-row input:focus { border-color: rgba(215, 245, 39, 0.65); }
+      .input-row input:focus { border-color: rgba(57, 255, 20, 0.65); }
       .send {
         flex: none;
         min-height: 3.4rem;
@@ -362,7 +362,7 @@
         cursor: pointer;
         transition: background 0.15s ease, opacity 0.15s ease;
       }
-      .send:hover { background: #e4ff4d; }
+      .send:hover { background: #63ff47; }
       .send:disabled { opacity: 0.55; cursor: default; }
 
       .composer-meta {
@@ -423,7 +423,7 @@
         border-radius: 0.8rem;
         cursor: pointer;
       }
-      .send-state .retry:hover { background: #e4ff4d; }
+      .send-state .retry:hover { background: #63ff47; }
       .send-state .retry:disabled { opacity: 0.55; cursor: default; }
       .send-state .alt {
         display: block;
