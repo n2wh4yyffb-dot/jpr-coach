@@ -961,6 +961,32 @@ main{padding:20px 16px}
 .tick{border-radius:12px}
 @media (max-width:380px){ .card{padding:14px} .stat{padding:12px 10px 13px} .stat b{font-size:34px} }
 
+
+/* Preparación de hoy */
+.rd-card{border-left:5px solid var(--steel-2)}
+.rd-card.green{border-left-color:#39FF14}
+.rd-card.amber{border-left-color:#e0aa54}
+.rd-card.red{border-left-color:var(--bad)}
+.rd-main{display:flex;align-items:center;gap:14px;width:100%;text-align:left;background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;min-height:64px}
+.rd-main b{font-size:21px;line-height:1.15}
+.rd-score{flex:0 0 76px;text-align:center;font-style:italic;font-stretch:65%;font-weight:900;font-size:46px;line-height:.95;color:var(--navy);font-variant-numeric:tabular-nums}
+.rd-card.green .rd-score{color:#1d9e4b}.rd-card.amber .rd-score{color:var(--warn)}.rd-card.red .rd-score{color:var(--bad)}
+.rd-score small{font-size:15px;font-style:normal;font-weight:700;color:var(--steel)}
+.rd-advice{display:block;margin-top:7px;font-weight:700;line-height:1.35}
+.rd-how{margin:14px 0 8px;padding-top:12px;border-top:1px solid var(--rule-2)}
+.rd-feel{display:grid;grid-template-columns:76px 1fr;gap:10px;align-items:center;margin-top:8px}
+.rd-feel>span{font-weight:700}
+.rd-opts{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.rd-opts button{min-height:46px;border:1.5px solid var(--rule);border-radius:12px;background:var(--sheet);font:inherit;font-weight:700;cursor:pointer;padding:8px 4px}
+.rd-opts button.on{background:var(--navy);border-color:var(--gold);color:#fff}
+.rd-opts button:disabled{opacity:.5;cursor:default}
+.rd-factor .bar i{background:var(--gold)}
+@media (max-width:380px){.rd-score{flex-basis:64px;font-size:40px}.rd-feel{grid-template-columns:64px 1fr}.rd-main{gap:10px}}
+html[data-theme=dark] .rd-score{color:#f2f5f7}
+html[data-theme=dark] .rd-card.green .rd-score{color:#39FF14}
+html[data-theme=dark] .rd-opts button{background:#101922;color:#edf1f4}
+html[data-theme=dark] .rd-opts button.on{background:rgba(201,163,92,.28);border-color:var(--gold);color:#fff}
+
 /* ---------- Modo oscuro por defecto (Claro o Automático en Perfil) ---------- */
 html[data-theme=dark]{color-scheme:dark;
   --chalk:#0d141b; --sheet:#16202a; --rule:rgba(201,163,92,.30); --rule-2:rgba(255,255,255,.09);

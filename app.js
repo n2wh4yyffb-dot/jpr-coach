@@ -1145,6 +1145,15 @@ function SupabaseAPI(){
       const [links, days] = await Promise.all([sb.from('health_links').select('client_id,last_sync_at').then(ok), sb.from('health_daily').select('client_id,day,steps,sleep_h').gte('day', isoDaysAgo(1)).then(ok)]);
       return {links, days};
     },
+    // Preparación de hoy (coach): solo lectura, últimos 17 días para media de 14 y repetición
+    async readinessOverview(){
+      const [links, days, logs, picks] = await Promise.all([
+        sb.from('health_links').select('client_id,last_sync_at,metrics,consented_at').then(ok),
+        sb.from('health_daily').select('client_id,day,sleep_h,resting_hr,hrv_ms,updated_at').gte('day', isoDaysAgo(17)).order('day', {ascending:true}).then(ok),
+        sb.from('workout_logs').select('client_id,date,entries,rpe').gte('date', isoDaysAgo(17)).then(ok),
+        sb.from('meal_picks').select('client_id,day,picks').gte('day', isoDaysAgo(3)).then(ok)]);
+      return {links, days, logs, picks};
+    },
     subscribeHealth(cid, cb){
       const ch = sb.channel('salud-' + cid + '-' + Date.now())
         .on('postgres_changes', {event: '*', schema: 'public', table: 'health_daily', filter: `client_id=eq.${cid}`}, () => cb())
@@ -1321,6 +1330,7 @@ function DemoAPI(){
     healthTest: () => wait({ok: true, prueba: true}),
     healthDays: (cid, n = 60) => wait(db.health_daily.filter(x => x.client_id === cid && x.day >= isoDaysAgo(n)).sort((a, b) => a.day.localeCompare(b.day))),
     healthOverview: () => wait({links: db.health_links, days: db.health_daily.filter(x => x.day >= isoDaysAgo(1))}),
+    readinessOverview: () => wait({links: db.health_links, days: db.health_daily.filter(x => x.day >= isoDaysAgo(17)), logs: db.workout_logs.filter(x => x.date >= isoDaysAgo(17)), picks: (db.meal_picks || []).filter(x => x.day >= isoDaysAgo(3))}),
     subscribeHealth(cid, cb){ const f = id => { if (id === cid) cb(); }; hlisteners.push(f); return () => { hlisteners = hlisteners.filter(x => x !== f); }; },
     async demoHealthSend(cid){
       const link = db.health_links.find(x => x.client_id === cid); if (!link) return;
@@ -2323,7 +2333,7 @@ function riskOf(c, x){
   return {level, score, reasons: sig.sort((a, b) => b[0] - a[0]).map(s => s[2])};
 }
 VIEWS.clients = async () => {
-  const [clients, act, bills, hov, risk] = await Promise.all([api.clients(), api.activity(), api.allBilling().catch(() => []), api.healthOverview().catch(() => ({links: [], days: []})), api.riskData().catch(() => ({msgs: [], picks: []})), refreshSettings()]);
+  const [clients, act, bills, hov, risk, rdOv] = await Promise.all([api.clients(), api.activity(), api.allBilling().catch(() => []), api.healthOverview().catch(() => ({links: [], days: []})), api.riskData().catch(() => ({msgs: [], picks: []})), api.readinessOverview().catch(() => null), refreshSettings()]);
   await avLoad(clients);
   const bp = Object.fromEntries(bills.map(b => [b.client_id, b.plan_name])), progName = id => progOf(id, bp[id]);
   S.rules = Object.fromEntries(clients.map(c => [c.id, planRule(progName(c.id))]));
@@ -2359,6 +2369,8 @@ VIEWS.clients = async () => {
   const needMsg = clients.filter(c => c.status === 'active' && risks[c.id].level !== 'green')
     .sort((a, b) => risks[b.id].score - risks[a.id].score);
   S.cache.riskList = needMsg.map(c => ({name: c.full_name || c.email, level: risks[c.id].level, reasons: risks[c.id].reasons}));
+  const rdEx = readinessExceptions(clients, rdOv);
+  S.cache.rdDrafts = Object.fromEntries(rdEx.map(x => [x.client.id, x.draft]));
   const q = (S.p.q || '').toLowerCase();
   const shown = clients.filter(c => !q || (c.full_name + ' ' + (c.email || '')).toLowerCase().includes(q));
   const pend = shown.filter(c => c.status === 'pending');
@@ -2422,6 +2434,14 @@ VIEWS.clients = async () => {
     ${DEMO ? '' : `<div class="card cream" style="margin-top:14px"><b>Invitar clientes</b><p class="small muted" style="margin:4px 0 10px">Comparte este enlace. Se registran y te aparecen aquí como pendientes.</p><div class="row"><input class="in grow" readonly value="${esc(location.origin + location.pathname)}"><button class="btn sm" data-act="copyLink">${icon('copy')}</button></div>
       <button class="btn gold block" style="margin-top:10px" data-act="copyInvite">${icon('copy')} Copiar mensaje para nuevo cliente</button>
       <p class="tiny muted" style="margin:8px 0 0">El mensaje lleva el enlace y cómo poner la app en la pantalla de inicio en iPhone y Android. Lo puedes retocar en tu Perfil.</p></div>`}
+    ${rdEx.length ? `<div class="sec-title">Preparación de hoy<span class="r muted">solo excepciones · ${rdEx.length}</span></div>
+    <div class="list">${rdEx.map(x => `<div class="card item">
+      <span class="sema-dot ${x.kind === 'red' ? 'red' : 'amber'}"></span>
+      <div class="grow"><b>${esc(x.client.full_name || x.client.email)}</b> <span class="badge ${x.kind === 'red' ? 'bad' : 'warn'}">${esc(x.label)}</span>
+      <div class="sema-why">${esc(x.r.reason)}</div></div>
+      <button class="btn gold sm" data-act="readinessMsg" data-id="${esc(x.client.id)}">${icon('chat')} Escribirle</button>
+    </div>`).join('')}</div>
+    <p class="tiny muted" style="margin:6px 2px 0">Escribirle abre un borrador editable en su chat. Nunca se envía solo.</p>` : ''}
     ${needMsg.length ? `<div class="sec-title">Necesitan un mensaje hoy<span class="r muted">${needMsg.length}</span></div>
     <div class="list">${needMsg.map(c => `<div class="card tap item" data-act="openClient" data-id="${esc(c.id)}">
       <span class="sema-dot ${risks[c.id].level}"></span>
@@ -5096,6 +5116,195 @@ function habitsCardHTML(hist, auto){
   </div>`;
 }
 
+
+/* ---------- Preparación de hoy ----------
+   Guía de esfuerzo, no diagnóstico y nunca cambia el plan ni las series.
+   Media personal: mediana de los 14 días previos. Pesos sueño 30, VFC 25,
+   FC reposo 15, carga de ayer 15 y energía/agujetas 15. Si falta un factor
+   secundario se redistribuye su peso; sin sueño o VFC de hoy no hay número.
+   Energía/agujetas viven en meal_picks.picks._readiness (misma ruta segura
+   que _habits: el cliente escribe su fila y el coach la lee, sin SQL nuevo). */
+const RD_W = {sleep:30, hrv:25, hr:15, load:15, feel:15};
+const rdClamp = (v, a=0, b=100) => Math.max(a, Math.min(b, v));
+const rdMedian = a => { const x = a.filter(v => v != null && isFinite(v)).sort((p,q)=>p-q); if (!x.length) return null;
+  const m = Math.floor(x.length/2); return x.length % 2 ? x[m] : (x[m-1]+x[m])/2; };
+const rdKey = () => `jpr-readiness-${S.me?.id}`;
+const rdLocal = () => { try { return JSON.parse(localStorage.getItem(rdKey()) || '{}'); } catch(e){ return {}; } };
+const rdLocalSet = v => { try { localStorage.setItem(rdKey(), JSON.stringify(v)); } catch(e){} };
+function rdFeelOf(rows, day){
+  const row = (rows || []).find(r => r.day === day);
+  const server = row?.picks?._readiness || {};
+  const local = (S.me && rows && S.cache.rdMine) ? (rdLocal()[day] || {}) : {};
+  return {...server, ...local};
+}
+let rdSyncT = 0;
+function rdSync(){
+  clearTimeout(rdSyncT);
+  rdSyncT = setTimeout(async () => {
+    try {
+      const row = (await api.mealPicks(S.me.id, 0)).find(x => x.day === today());
+      const picks = {...(row?.picks || {}), _readiness: (rdLocal()[today()] || {})};
+      await api.mealPickSave(S.me.id, today(), picks, row?.nutrition_id || S.cache.nut?.id || null);
+    } catch(e){ console.warn(e); toast('Guardado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); }
+  }, 400);
+}
+// Carga de un día: series con trabajo apuntado (las bajadas cuentan media) y RPE de sesión si existe
+function rdLoadDay(logs, day){
+  const ls = (logs || []).filter(l => l.date === day);
+  if (!ls.length) return {sets:0, load:0, trained:false};
+  let sets = 0, load = 0;
+  ls.forEach(l => {
+    let n = 0;
+    (l.entries || []).forEach(e => (e.sets || []).forEach(st => {
+      if (st && (String(st.reps ?? '').trim() || String(st.kg ?? '').trim() || st.note || st.drops?.length)) n += 1 + (st.drops?.length || 0) * .5;
+    }));
+    sets += n;
+    load += n * (l.rpe ? .7 + (+l.rpe) / 20 : 1);
+  });
+  return {sets: Math.round(sets * 10) / 10, load, trained:true, rpe: ls.find(l => l.rpe)?.rpe || null};
+}
+const RD_FEEL = {energy:{low:['Baja',35], normal:['Normal',75], high:['Alta',100]},
+                 soreness:{none:['Nada',100], some:['Algo',65], much:['Muchas',30]}};
+function readinessCompute({link, days, logs, picks, day = today(), feel = null} = {}){
+  days = days || []; logs = logs || []; picks = picks || [];
+  const cur = days.find(d => d.day === day) || null;
+  const prior = days.filter(d => d.day < day && d.day >= addIso(day, -14));
+  const baseDays = prior.filter(d => d.sleep_h != null && d.hrv_ms != null).length;
+  const feelToday = feel || rdFeelOf(picks, day);
+  const syncH = link?.last_sync_at ? (Date.now() - new Date(link.last_sync_at)) / 36e5 : null;
+  const out = {day, score:null, state:'nodata', title:'Sin datos de hoy', reason:'', factors:[], confidence:null,
+    baseDays, feel:feelToday, syncH, link:!!link, cur};
+  if (!link){ out.reason = 'Conecta tu salud para ver tu preparación con tu sueño y tu VFC.'; return out; }
+  if ((!cur || cur.sleep_h == null || cur.hrv_ms == null) && syncH != null && syncH >= 48){
+    out.title = 'Sin datos desde hace más de 48 h';
+    out.reason = 'Tu reloj no ha enviado sueño y VFC de hoy, así que no inventamos una puntuación. Revisa la conexión.';
+    return out;
+  }
+  if (baseDays < 7){ out.state = 'learning'; out.title = 'Aprendiendo tu media';
+    out.reason = `Llevas ${baseDays} de 14 días con sueño y VFC. Con unos 14 conoceremos tu media y te daremos una preparación fiable.`;
+    return out; }
+  if (!cur || cur.sleep_h == null || cur.hrv_ms == null){
+    out.title = syncH != null && syncH >= 48 ? 'Sin datos desde hace más de 48 h' : 'Sin datos de esta mañana';
+    out.reason = 'Tu reloj no ha enviado sueño y VFC de hoy, así que no inventamos una puntuación. Revisa la conexión.';
+    return out;
+  }
+  const med = k => rdMedian(prior.map(d => d[k]));
+  const F = [];
+  const add = (k, label, value, base, score, detail) => { if (score != null && isFinite(score)) F.push({k, label, value, base, score:Math.round(rdClamp(score)), w:RD_W[k], detail}); };
+  const sleepBase = med('sleep_h'), hrvBase = med('hrv_ms'), hrBase = med('resting_hr');
+  let sleepScore = 100 - Math.max(0, 1 - cur.sleep_h / sleepBase) * 220;
+  if (cur.sleep_h < 5.5) sleepScore = Math.min(sleepScore, 45); else if (cur.sleep_h < 6) sleepScore = Math.min(sleepScore, 65);
+  add('sleep', 'Sueño', fmtSleep(cur.sleep_h), fmtSleep(sleepBase), sleepScore,
+    cur.sleep_h >= sleepBase ? 'En tu media o por encima.' : `${fmtSleep(sleepBase - cur.sleep_h)} menos que tu media.`);
+  add('hrv', 'VFC', `${fmtNum(cur.hrv_ms,0)} ms`, `${fmtNum(hrvBase,0)} ms`,
+    100 - Math.max(0, 1 - cur.hrv_ms / hrvBase) * 250,
+    cur.hrv_ms >= hrvBase ? 'En tu media o por encima.' : `${Math.round((1 - cur.hrv_ms/hrvBase)*100)} % por debajo de tu media.`);
+  if (cur.resting_hr != null && hrBase != null)
+    add('hr', 'FC en reposo', `${fmtNum(cur.resting_hr,0)} ppm`, `${fmtNum(hrBase,0)} ppm`,
+      100 - Math.max(0, cur.resting_hr - hrBase) * 12,
+      cur.resting_hr <= hrBase ? 'En tu media o por debajo.' : `${fmtNum(cur.resting_hr - hrBase,0)} ppm por encima de tu media.`);
+  const yDay = addIso(day, -1), yLoad = rdLoadDay(logs, yDay);
+  const priorLoads = [];
+  for (let i = 2; i <= 15; i++){ const ld = rdLoadDay(logs, addIso(day, -i)); if (ld.trained) priorLoads.push(ld.load); }
+  const loadBase = rdMedian(priorLoads);
+  if (!yLoad.trained)
+    add('load', 'Carga de ayer', 'Sin entreno registrado', loadBase ? `${fmtNum(loadBase,0)} series duras` : '—', 95, 'Ayer no consta entreno registrado.');
+  else if (loadBase)
+    add('load', 'Carga de ayer', `${fmtNum(yLoad.sets,0)} series${yLoad.rpe ? ` · RPE ${yLoad.rpe}` : ''}`, `${fmtNum(loadBase,0)} series duras`,
+      100 - Math.max(0, yLoad.load / loadBase - .8) * 110,
+      yLoad.load <= loadBase ? 'En tu media o por debajo.' : 'Por encima de tu media de entreno.');
+  const feelScores = [];
+  if (RD_FEEL.energy[feelToday.energy]) feelScores.push(RD_FEEL.energy[feelToday.energy][1]);
+  if (RD_FEEL.soreness[feelToday.soreness]) feelScores.push(RD_FEEL.soreness[feelToday.soreness][1]);
+  if (feelScores.length)
+    add('feel', 'Cómo te notas',
+      [feelToday.energy && `Energía ${RD_FEEL.energy[feelToday.energy][0].toLowerCase()}`,
+       feelToday.soreness && `agujetas ${RD_FEEL.soreness[feelToday.soreness][0].toLowerCase()}`].filter(Boolean).join(' · '),
+      'Tu marca de hoy', feelScores.reduce((a,b)=>a+b,0)/feelScores.length, 'Lo que has marcado esta mañana también cuenta.');
+  const wSum = F.reduce((a,f)=>a+f.w,0);
+  F.forEach(f => f.effW = Math.round(f.w / wSum * 100));
+  out.factors = F;
+  out.score = Math.round(F.reduce((a,f)=>a+f.score*f.w,0) / wSum);
+  out.state = out.score >= 75 ? 'green' : out.score >= 50 ? 'amber' : 'red';
+  out.title = out.state === 'green' ? 'A por ello' : out.state === 'amber' ? 'Hoy baja un punto' : 'Hoy entrena suave';
+  const worst = [...F].sort((a,b)=>a.score-b.score).filter(f=>f.score < 75).slice(0,2);
+  out.reason = worst.length ? worst.map(f => `${f.label}: ${f.detail}`).join(' ')
+    : 'Sueño y VFC en tu media. Buen día para entrenar como marca el plan.';
+  out.confidence = baseDays >= 12 && F.length >= 5 && (syncH == null || syncH <= 24) ? 'alta'
+    : baseDays >= 7 && F.length >= 4 ? 'media' : 'baja';
+  return out;
+}
+const rdAdvice = (r, training = true) => !training
+  ? 'Sigue tu plan de hoy y cuida el descanso esta noche.'
+  : r.state === 'green' ? 'Entrena como marca el plan y busca tu RPE objetivo.'
+  : r.state === 'amber' ? 'Haz el entreno completo, con las mismas series. Ajusta kilos o reps para quedarte 1-2 puntos por debajo de tu RPE objetivo, más lejos del fallo según te notes.'
+  : r.state === 'red' ? 'Haz el entreno completo, con las mismas series, pero suave: RIR 2-3, lejos del fallo, técnica y moverte. Ajusta kilos o reps según te notes.'
+  : 'Entrena como marca tu plan. Cuando lleguen tus datos, aquí verás cómo ajustar el esfuerzo.';
+function readinessCardHTML(r, training = true){
+  const feel = r.feel || {};
+  const btns = (k, label) => `<div class="rd-feel"><span>${label}</span><div class="rd-opts">${Object.entries(RD_FEEL[k]).map(([v,[l]]) =>
+    `<button type="button" class="${feel[k] === v ? 'on' : ''}" data-act="readinessFeel" data-k="${k}" data-v="${v}" aria-pressed="${feel[k] === v}" ${S.me?.status !== 'active' ? 'disabled' : ''}>${l}</button>`).join('')}</div></div>`;
+  return `<div class="sec-title">Preparación de hoy</div>
+  <div class="card rd-card ${r.state}" id="rdCard">
+    <button type="button" class="rd-main" data-act="readinessOpen" aria-label="Ver detalle de preparación de hoy">
+      <span class="rd-score">${r.score == null ? '—' : r.score}<small>${r.score == null ? '' : '/100'}</small></span>
+      <span class="grow"><b>${esc(r.title)}</b><span class="small muted" style="display:block">${esc(r.reason)}</span>
+      <span class="rd-advice">${esc(rdAdvice(r, training))}</span></span><span class="chev">›</span>
+    </button>
+    <div class="rd-how"><b>¿Cómo te notas?</b><span class="small muted"> Dos toques y listo. Cuenta para tu preparación.</span></div>
+    ${btns('energy','Energía')}${btns('soreness','Agujetas')}
+    ${S.me?.status !== 'active' ? '<p class="tiny muted">Tu cuenta está pausada: puedes verlo, pero no guardar marcas.</p>' : ''}
+  </div>`;
+}
+VIEWS.readiness = async () => {
+  const [{logs}, h, picks] = await Promise.all([myData(), healthData(S.me.id).catch(() => ({})), api.mealPicks(S.me.id, 3).catch(() => [])]);
+  S.cache.rdMine = true;
+  const r = readinessCompute({link:h.link, days:h.days || [], logs, picks});
+  S.cache.readiness = r;
+  const training = trainingOn();
+  const factor = f => `<div class="card rd-factor"><div class="row between" style="gap:10px"><b>${esc(f.label)}</b><span class="badge ${f.score >= 75 ? 'ok' : f.score >= 50 ? 'warn' : 'bad'}">${f.score}/100 · ${f.effW} %</span></div>
+    <div class="small" style="margin-top:4px">${esc(f.value)} <span class="muted">· tu media: ${esc(f.base)}</span></div>
+    <div class="bar" style="margin:8px 0"><i style="width:${f.score}%"></i></div>
+    <div class="small muted">${esc(f.detail)}</div></div>`;
+  return shell('Preparación de hoy', `
+    <div class="card rd-card ${r.state}"><div class="rd-main" style="cursor:default">
+      <span class="rd-score">${r.score == null ? '—' : r.score}<small>${r.score == null ? '' : '/100'}</small></span>
+      <span class="grow"><b>${esc(r.title)}</b><span class="small muted" style="display:block">${esc(r.reason)}</span></span></div>
+      <p style="margin:10px 2px 0"><b>Hoy haz esto:</b> ${esc(rdAdvice(r, training))}</p>
+      <p class="small muted" style="margin:8px 2px 0">Esto no cambia tus series ni tu plan solo. Solo orienta el esfuerzo de hoy.</p>
+    </div>
+    ${r.factors.length ? `<div class="sec-title">Por qué<span class="r muted">tu media de 14 días</span></div><div class="stack">${r.factors.map(factor).join('')}</div>` : ''}
+    <div class="card" style="margin-top:14px"><b>Cómo se calcula</b>
+      <p class="small muted" style="margin:6px 0 0">Comparado con tu media personal de los últimos 14 días: sueño 30 %, VFC 25 %, FC en reposo 15 %, carga de ayer 15 % y energía/agujetas 15 %. Si falta un dato secundario, su peso se reparte entre los demás. Sin sueño o VFC de hoy no hay puntuación.</p>
+      <p class="small muted" style="margin:6px 0 0">${r.confidence ? `Confianza <b>${esc(r.confidence)}</b>: ${r.baseDays} días de media y datos de hoy.` : `Días con sueño y VFC para tu media: ${r.baseDays} de 14.`} No es un diagnóstico médico.</p>
+      ${r.state === 'nodata' || r.state === 'learning' ? `<button class="btn gold block" style="margin-top:12px" data-act="openHealth">Revisar conexión</button>` : ''}
+    </div>`, {tabs: clientTabs('today'), sub: CFG.BRAND, backBtn:true});
+};
+function readinessExceptions(clients, ov){
+  if (!ov) return [];
+  const by = (rows, cid) => (rows || []).filter(x => x.client_id === cid);
+  const out = [];
+  (clients || []).filter(c => c.status === 'active').forEach(c => {
+    const link = (ov.links || []).find(x => x.client_id === c.id) || null;
+    if (!link) return;
+    const days = by(ov.days, c.id), logs = by(ov.logs, c.id), picks = by(ov.picks, c.id);
+    const r = readinessCompute({link, days, logs, picks, feel: rdFeelOf(picks, today())});
+    const y = readinessCompute({link, days, logs, picks, day: addIso(today(), -1), feel: rdFeelOf(picks, addIso(today(), -1))});
+    let kind = null, label = '';
+    if (r.state === 'red'){ kind = 'red'; label = `${r.score} · rojo${y.state === 'red' ? ' · 2 días en rojo' : ''}`; }
+    else if (r.state === 'amber' && ['amber','red'].includes(y.state)){ kind = 'amber'; label = `${r.score} · ámbar repetido`; }
+    else if (r.state === 'nodata' && r.syncH != null && r.syncH >= 48){ kind = 'nodata'; label = `Sin datos · ${Math.floor(r.syncH)} h`; }
+    if (!kind) return;
+    const name = firstName(c.full_name) || 'Hola';
+    const draft = kind === 'nodata'
+      ? `Hola ${name}, llevas más de 48 horas sin sincronizar tu salud y no me llega tu sueño ni tu VFC. Revisa cuando puedas Perfil › Conectar mi salud. El entreno sigue como marca tu plan; si te notas flojo, ajusta el esfuerzo con el RPE y me cuentas.`
+      : `Hola ${name}, hoy tu preparación sale en ${r.score} (${r.title.toLowerCase()}). ${r.reason} Haz el entreno completo, con las mismas series${r.state === 'red' ? ', pero suave a RIR 2-3, lejos del fallo' : ', quedándote 1-2 puntos por debajo de tu RPE objetivo'}. ¿Cómo te notas tú?`;
+    out.push({client:c, r, kind, label, draft});
+  });
+  return out.sort((a,b) => ({red:0,nodata:1,amber:2}[a.kind] - {red:0,nodata:1,amber:2}[b.kind]) || ((a.r.score ?? 999) - (b.r.score ?? 999)));
+}
+
+
 /* ---------- Onboarding primeros 14 días (cliente nuevo) ----------
    Sin tabla nueva: el inicio es welcomed_at (primera entrada ya activo) o, si
    aún no existe, created_at. Solo se enseña a cuentas activas creadas hace
@@ -5241,11 +5450,15 @@ VIEWS.today = async () => {
   HABITS.forEach(hb => { if (habToday[hb.k] == null && habA[hb.k]){ habToday[hb.k] = 1; habNew = true; } });
   if (habNew){ const loc = habLocal(); loc[today()] = {...(loc[today()] || {}), ...habToday}; habLocalSet(loc); habSync(); }
   S.cache.hab = {hist: habHist, auto: habA};
+  S.cache.rdMine = true;
+  const rd = readinessCompute({link:h.link, days:h.days || [], logs, picks:habRows});
+  S.cache.readiness = rd;
   const obD = await onboardingData(S.me, {logs, mets, picks: habRows});
   return shell('Hoy', `
     <div class="row between" style="margin-bottom:10px;gap:10px;align-items:flex-start"><div><h1>Hola, ${esc(firstName(S.me.full_name))}</h1>
       ${S.me.goal ? `<p class="small" style="margin:4px 0 0"><span class="muted">Tu objetivo:</span> <b>${esc(S.me.goal)}</b></p>` : ''}</div>${payDuePill(bill)}</div>
     ${missHTML(miss)}${payBanner(bill)}
+    ${readinessCardHTML(rd, tr)}
     <div class="sec-title" style="margin-top:10px">${w.every > 1 ? `Check-in cada ${w.every} semanas` : 'Check-in semanal'}</div>${ckCard}
     ${tr ? `<div class="sec-title">Entreno de hoy</div>${locked ? '' : sessResumeHTML(S.me.id)}${trainCard}` : ''}
     ${tr && plan && !locked ? `<button class="btn light block" style="margin-top:10px" data-act="tab" data-v="train">Ver todo el plan</button>` : ''}
@@ -5656,6 +5869,7 @@ function picksSend(delay = 600){
     Object.entries(p).forEach(([mi, oi]) => { const meal = nut?.meals?.[mi], s = sw[mi] && sw[mi].o === oi && sw[mi].t ? sw[mi].t : '';
       out[mi] = {o: oi, meal: meal?.name || '', opt: s || meal?.options?.[oi] || ''}; if (s){ out[mi].sw = 1; out[mi].ch = sw[mi].ch || {}; } });
     const hab = habLocal()[today()]; if (hab && Object.keys(hab).length) out._habits = hab; // no pisar los hábitos de hoy
+    const rd = rdLocal()[today()]; if (rd && Object.keys(rd).length) out._readiness = rd; // no pisar energía/agujetas
     const sk = skipGet(); if (Object.keys(sk).length) out._skipped = sk;
     const ex = extraGet(); if (Object.keys(ex).length) out._extras = ex;
     api.mealPickSave(S.me.id, today(), out, nut?.id).catch(e => { console.warn(e); toast('Marcado en tu móvil, pero no se ha podido enviar a tu coach. Revisa la conexión.'); });
@@ -8069,6 +8283,18 @@ const ACT = {
       const card = $('#habCard'); if (card) card.outerHTML = habitsCardHTML(S.cache.hab.hist, S.cache.hab.auto); }
     habSync();
     if (!cur) toast('Hecho. Un día más sumando, sin prisa.');
+  },
+  readinessOpen(){ go('readiness'); },
+  readinessFeel(el){
+    if (S.me?.status !== 'active') return toast('Tu cuenta está pausada: no se pueden guardar marcas.');
+    const loc = rdLocal(), t = today();
+    loc[t] = {...(loc[t] || {}), [el.dataset.k]: el.dataset.v};
+    rdLocalSet(loc); rdSync();
+    render();
+  },
+  readinessMsg(el, ev){
+    ev.stopPropagation();
+    go('client', {id: el.dataset.id, tab:'chat', prefill: (S.cache.rdDrafts || {})[el.dataset.id] || ''});
   },
   mealPick(el){
     const p = picksGet(), m = el.dataset.m, o = +el.dataset.o;
