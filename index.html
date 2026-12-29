@@ -393,20 +393,32 @@ body.no-tabs .composer{bottom:calc(var(--safe-b) + 6px)}
 .intake-draft b{display:flex;align-items:center;gap:6px}
 .intake-draft b svg{width:18px;height:18px;flex:0 0 auto}
 .intake-draft .btn{width:auto;padding:0 12px;flex:0 0 auto}
-/* Chat del check-in dentro de Progreso (coach): panel a la derecha, los datos quedan a la izquierda */
+/* Chat del check-in dentro de Progreso (coach): panel a la derecha, los datos quedan a la izquierda.
+   Una sola variable reparte la pantalla: chat, hueco de Progreso, panel de revisión y barra
+   inferior usan el mismo ancho, así ninguno se mete sobre el otro en ventana estrecha/partida. */
+:root{--ck-w:min(500px,46vw)}
 .ckfab{position:fixed;right:16px;bottom:calc(var(--safe-b) + 20px);z-index:30;display:inline-flex;align-items:center;gap:8px;border:0;border-radius:24px;padding:12px 18px;background:var(--gold);color:#fff;font-weight:700;font-size:16px;box-shadow:0 6px 18px rgba(27,35,44,.25);cursor:pointer}
 body.ck-open .ckfab{display:none}
-.ckdrawer{position:fixed;top:0;right:0;bottom:0;width:50vw;z-index:40;background:var(--chalk);border-left:3px solid var(--gold);box-shadow:-8px 0 24px rgba(27,35,44,.18);display:flex;flex-direction:column;padding-top:var(--safe-t)}
+.ckdrawer{position:fixed;top:0;right:0;bottom:0;width:var(--ck-w);max-width:100vw;z-index:40;background:var(--chalk);border-left:3px solid var(--gold);box-shadow:-8px 0 24px rgba(27,35,44,.18);display:flex;flex-direction:column;padding-top:var(--safe-t);overflow:hidden}
 .ckdrawer.hidden{display:none}
 .ckhead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;background:var(--sheet);border-bottom:1px solid var(--rule)}
-.ckbody{flex:1;overflow-y:auto;padding:0 14px calc(var(--safe-b) + 6px);-webkit-overflow-scrolling:touch}
+.ckhead b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ckbody{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 14px calc(var(--safe-b) + 6px);-webkit-overflow-scrolling:touch}
 .ckbody .chat{min-height:100%}
 .ckbody .composer{bottom:0}
 .ckbody .bub{max-width:90%}
-body.ck-open{padding-right:50vw}
+body.ck-open{padding-right:var(--ck-w);overflow-x:clip}
+body.ck-open main{max-width:min(820px,100%)}
+body.ck-open .tabs{right:var(--ck-w)}
+body.ck-open::after{left:calc((100vw - var(--ck-w)) / 2)}
+/* Con el chat abierto, el panel de revisión nunca invade su zona: deja siempre 20px de aire */
+@media (min-width:700px){
+  body.ck-open .modal.side .sheet{width:min(440px,calc(100vw - var(--ck-w) - 20px))}
+}
 .bub.tap{cursor:pointer}
 /* Móvil estrecho: misma mitad y mitad, con menos márgenes */
 @media (max-width:760px){
+  :root{--ck-w:50vw}
   body.ck-open main{padding-left:10px;padding-right:8px}
   .ckbody{padding:0 8px calc(var(--safe-b) + 6px)}
   .ckhead{padding:8px 10px}
