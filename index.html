@@ -407,9 +407,34 @@ body.ck-open .ckfab{display:none}
 .ckbody .chat{min-height:100%;width:100%;max-width:100%;min-width:0}
 .ckbody .bub{min-width:0;overflow-wrap:anywhere}
 .ckbody .bub .btn{max-width:100%;white-space:normal}
-.ckbody .composer{width:100%;max-width:100%;min-width:0;box-sizing:border-box}
-.ckbody .composer textarea{flex:1 1 120px;width:auto;min-width:0}
+.ckbody .composer{width:100%;max-width:100%;min-width:0;box-sizing:border-box;align-items:center}
+/* Composer cómodo (v154): caja de escribir a todo el ancho en la primera fila
+   y botones repartidos en la segunda, enviar a la derecha. Antes el textarea
+   quedaba estrecho entre los 5 botones. */
+.ckbody .composer>.intake-draft,.ckbody .composer>.replybar,.ckbody .composer>.attbar,.ckbody .composer>.vidbar{order:0}
+.ckbody .composer>textarea{order:1;flex:1 1 100%;width:100%;max-width:100%;min-width:0;min-height:56px;box-sizing:border-box}
+.ckbody .composer>.att{order:2;width:48px;height:48px;min-height:48px}
+.ckbody .composer>button[type=submit]{order:3;width:56px;height:48px;min-height:48px;margin-left:auto}
+.ckbody .composer>.rec{order:1;flex:1 1 100%;min-width:0;box-sizing:border-box}
+@media (max-width:760px){
+  .ckbody .composer{gap:6px}
+  .ckbody .composer>.att{flex:1 1 30%;width:auto;min-width:0;height:44px;min-height:44px}
+  .ckbody .composer>button[type=submit]{flex:1 1 30%;width:auto;min-width:0;height:44px;min-height:44px;margin-left:0}
+}
 .ckbody .attbar,.ckbody .rec,.ckbody .replybar,.ckbody .intake-draft{max-width:100%;min-width:0}
+/* Divisor arrastrable Progreso/chat (v154): asa sobre el borde izquierdo del
+   chat; el ancho elegido se guarda en localStorage (jpr-ck-w). */
+.ckgrip{display:none}
+@media (min-width:761px){
+  body.ck-open .ckgrip{display:flex;align-items:center;justify-content:center;position:fixed;top:0;bottom:0;
+    right:calc(var(--ck-w) + var(--ck-gap) - 9px);width:18px;z-index:45;cursor:col-resize;touch-action:none;
+    -webkit-user-select:none;user-select:none}
+  .ckgrip i{display:block;width:6px;height:64px;border-radius:999px;background:var(--gold);
+    box-shadow:0 0 0 2px rgba(0,0,0,.35);opacity:.85}
+  .ckgrip:hover i,.ckgrip.drag i{opacity:1;width:8px}
+  body.ck-dragging{cursor:col-resize;-webkit-user-select:none;user-select:none}
+  body.ck-dragging iframe{pointer-events:none}
+}
 .ckbody .composer{bottom:0}
 .ckbody .bub{max-width:min(90%,calc(100% - 8px))}
 body.ck-open{padding-right:calc(var(--ck-w) + (var(--ck-gap) * 2));overflow-x:clip}
@@ -1084,6 +1109,56 @@ html[data-theme=dark] .ckhead{background:var(--sheet)}
 <script src="config.js"></script>
 <script src="vendor/supabase.js"></script>
 <script src="app.js"></script>
+<script>
+  /* Divisor arrastrable entre Progreso y chat (v154): regula --ck-w con
+     ratón o dedo, con límites para que ninguna zona quede inusable, y
+     guarda el ancho en localStorage. En móvil estrecho no actúa. */
+  (function(){
+    var KEY = 'jpr-ck-w', GAP = 12, MIN = 320, PROG_MIN = 380, MAX = 760;
+    var root = document.documentElement;
+    function desktop(){ return window.innerWidth > 760; }
+    function clamp(w){
+      var hi = Math.min(MAX, window.innerWidth - PROG_MIN - GAP * 2);
+      return Math.round(Math.max(MIN, Math.min(Math.max(MIN, hi), w)));
+    }
+    function apply(w){ root.style.setProperty('--ck-w', clamp(w) + 'px'); }
+    function stored(){ try { return parseInt(localStorage.getItem(KEY), 10) || 0; } catch(e){ return 0; } }
+    function restore(){
+      if (!desktop()){ root.style.removeProperty('--ck-w'); return; }
+      var w = stored(); if (w) apply(w);
+    }
+    var grip = document.createElement('div');
+    grip.className = 'ckgrip'; grip.title = 'Arrastra para regular el ancho del chat';
+    grip.setAttribute('role', 'separator'); grip.setAttribute('aria-label', 'Regular el ancho del chat');
+    grip.innerHTML = '<i></i>';
+    document.body.appendChild(grip);
+    var dragging = false;
+    grip.addEventListener('pointerdown', function(e){
+      if (!desktop()) return;
+      dragging = true; grip.classList.add('drag'); document.body.classList.add('ck-dragging');
+      try { grip.setPointerCapture(e.pointerId); } catch(err){}
+      e.preventDefault();
+    });
+    grip.addEventListener('pointermove', function(e){
+      if (!dragging) return;
+      apply(window.innerWidth - e.clientX - GAP);
+    });
+    function end(e){
+      if (!dragging) return;
+      dragging = false; grip.classList.remove('drag'); document.body.classList.remove('ck-dragging');
+      var w = parseInt(root.style.getPropertyValue('--ck-w'), 10);
+      if (w) { try { localStorage.setItem(KEY, String(w)); } catch(err){} }
+    }
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
+    grip.addEventListener('dblclick', function(){
+      try { localStorage.removeItem(KEY); } catch(err){}
+      root.style.removeProperty('--ck-w'); restore();
+    });
+    window.addEventListener('resize', restore);
+    restore();
+  })();
+</script>
 <script>
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(r => r.update()).catch(() => {}));
