@@ -941,7 +941,7 @@ const TABLES = {
   workout_logs: ['id','client_id','plan_id','day_name','date','entries','rpe','notes','duration_min'],
   body_metrics: ['id','client_id','date','weight_kg','height_cm','waist_cm','hip_cm','chest_cm','arm_cm','thigh_cm','body_fat','visceral_fat','muscle_kg','bmi','subcut_fat','skeletal_pct','bone_kg','lean_kg','metabolic_age','bmr_kcal','water_pct','protein_pct','sleep','stress','energy','notes'],
   messages: ['id','client_id','sender_id','body','image_path','audio_path','audio_secs','reply_to','reply_name','reply_text'],
-  progress_photos: ['id','client_id','date','pose','path','notes'],
+  progress_photos: ['id','client_id','date','pose','path','notes','deleted_at'],
   documents: ['id','client_id','name','kind','path','size_bytes'],
   billing: ['client_id','plan_name','amount_cents','currency','period','manual_until'],
   payments: ['id','client_id','amount_cents','currency','status','description','paid_at'],
@@ -956,6 +956,19 @@ const FILE_MARK = /\n?📎\[jpr-file:([^\]|]+)\|([^\]|]*)(?:\|(\d+))?\]\s*$/;
 const fileMark = (path, name, size) => `📎[jpr-file:${path}|${String(name || 'archivo').replace(/[\]|]/g, '')}${size ? '|' + Math.round(size) : ''}]`;
 const parseFileMark = body => { const m = String(body || '').match(FILE_MARK); return m ? {path: m[1], name: m[2] || 'archivo', size: m[3] ? +m[3] : 0, text: String(body).replace(FILE_MARK, '').trim()} : null; };
 const isVideoName = name => /\.(mp4|mov|webm|m4v)$/i.test(String(name || ''));
+
+/* Papelera de fotos de progreso (30 días). Con fase17 la fecha va en deleted_at
+   y RLS oculta la fila al cliente. Antes de ejecutar ese SQL, la app guarda la
+   misma fecha como marca al principio de notes, conservando la nota original
+   detrás, para que la papelera funcione igual y nada se borre por error. */
+const TRASH_DAYS = 30;
+const TRASH_MARK = /^__jpr_papelera__:([^\n]+)\n?([\s\S]*)$/;
+const trashMark = (iso, notes) => `__jpr_papelera__:${iso}\n${notes || ''}`;
+const photoTrashAt = row => row?.deleted_at || (String(row?.notes || '').match(TRASH_MARK)?.[1] || null);
+const photoNotes = row => { const m = String(row?.notes || '').match(TRASH_MARK); return m ? (m[2] || null) : (row?.notes ?? null); };
+const photoInTrash = row => !!photoTrashAt(row);
+const photoTrashDaysLeft = row => { const t = Date.parse(photoTrashAt(row) || ''); return Number.isNaN(t) ? TRASH_DAYS : Math.max(0, Math.ceil((t + TRASH_DAYS * 864e5 - Date.now()) / 864e5)); };
+const photoTrashExpired = row => { const t = Date.parse(photoTrashAt(row) || ''); return !Number.isNaN(t) && Date.now() - t > TRASH_DAYS * 864e5; };
 
 function SupabaseAPI(){
   const sb = window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
@@ -1074,12 +1087,30 @@ function SupabaseAPI(){
       .on('postgres_changes', {event:'UPDATE', schema:'public', table:'messages'}, p => onMsgUpdate(p.new))
       .on('postgres_changes', {event:'DELETE', schema:'public', table:'messages'}, p => onMsgDelete(p.old)).subscribe(); return () => sb.removeChannel(ch); },
     // Fotos y documentos (almacenamiento privado)
-    photos: cid => list('progress_photos', cid, 'date', false),
+    photos: async cid => (await list('progress_photos', cid, 'date', false)).filter(p => !photoInTrash(p)),
+    async trashPhotos(){ const rows = ok(await sb.from('progress_photos').select('*').order('date', {ascending:false})); return rows.filter(photoInTrash); },
+    async purgeExpiredTrash(){ const rows = await this.trashPhotos().catch(() => []); const old = rows.filter(photoTrashExpired);
+      for (const r of old) await this.purgePhoto(r).catch(e => console.warn('papelera', e)); return old.length; },
     // Subida cruda al bucket: vive aquí dentro porque sb y ok solo existen en este ámbito.
     // storageUp (fuera) delega en esto; si usara sb/ok directamente daría «ok is not defined».
     async storageUpload(path, blob){ return ok(await sb.storage.from('jpr').upload(path, blob, {contentType: blob.type || 'application/octet-stream', upsert: true})); },
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.${imgExtOf(blob)}`; await storageUp(path, blob); return upsert('progress_photos', {...row, path}); },
-    async deletePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
+    // Borrar = a la papelera 30 días: el archivo y la fila se quedan intactos.
+    async deletePhoto(row){
+      const iso = new Date().toISOString();
+      const upd = patch => sb.from('progress_photos').update(patch).eq('id', row.id).select().single().then(ok);
+      try { return await upd({deleted_at: iso}); }
+      catch(e){ if (!/deleted_at|schema cache|column/i.test(String(e.message || e))) throw e;
+        return upd({notes: trashMark(iso, photoNotes(row))}); }
+    },
+    async restorePhoto(row){
+      const upd = patch => sb.from('progress_photos').update(patch).eq('id', row.id).select().single().then(ok);
+      try { return await upd({deleted_at: null, notes: photoNotes(row)}); }
+      catch(e){ if (!/deleted_at|schema cache|column/i.test(String(e.message || e))) throw e;
+        return upd({notes: photoNotes(row)}); }
+    },
+    // Borrar para siempre: solo desde la papelera o al pasar los 30 días.
+    async purgePhoto(row){ await sb.storage.from('jpr').remove([row.path]); return del('progress_photos', row.id); },
     // Mover una foto de progreso al chat: el archivo se queda donde está (mismo bucket) y pasa a ser la imagen del mensaje; solo se quita la fila de progreso. Sin aviso push al cliente.
     async movePhotoToChat(row, senderId){
       const msg = ok(await sb.from('messages').insert(pick({id: uid(), client_id: row.client_id, sender_id: senderId, body: row.pose === 'bascula' ? 'Captura de la báscula' : 'Foto', image_path: row.path}, TABLES.messages)).select().single());
@@ -1266,10 +1297,15 @@ function DemoAPI(){
         && !db.profiles.some(x => x.avatar_path === path)) delFile(path);
       save(); return wait(true); },
     subscribe(cb){ listeners.push(cb); return () => { listeners = listeners.filter(f => f !== cb); }; },
-    photos: cid => wait(byClient('progress_photos', cid).sort((a,b) => b.date.localeCompare(a.date))),
+    photos: cid => wait(byClient('progress_photos', cid).filter(p => !photoInTrash(p)).sort((a,b) => b.date.localeCompare(a.date))),
+    trashPhotos: () => wait(db.progress_photos.filter(photoInTrash).sort((a,b) => b.date.localeCompare(a.date))),
+    async purgeExpiredTrash(){ const old = db.progress_photos.filter(p => photoInTrash(p) && photoTrashExpired(p));
+      for (const r of old) await this.purgePhoto(r); return old.length; },
     async storageUpload(path, blob){ await putFile(path, blob); return {path}; },
     async uploadPhoto(row, blob){ const path = `${row.client_id}/photos/${row.id}.${imgExtOf(blob)}`; await putFile(path, blob); return upsert('progress_photos', {...row, path}); },
-    async deletePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
+    async deletePhoto(row){ const p = db.progress_photos.find(x => x.id === row.id); if (p){ p.deleted_at = now(); save(); } return wait(p ? {...p} : null); },
+    async restorePhoto(row){ const p = db.progress_photos.find(x => x.id === row.id); if (p){ p.deleted_at = null; p.notes = photoNotes(p); save(); } return wait(p ? {...p} : null); },
+    async purgePhoto(row){ delFile(row.path); return del('progress_photos', row.id); },
     async movePhotoToChat(row, senderId){
       const msg = {id: uid(), client_id: row.client_id, sender_id: senderId, body: row.pose === 'bascula' ? 'Captura de la báscula' : 'Foto', image_path: row.path, read_at: null, created_at: now()};
       db.messages.push(msg); db.progress_photos = db.progress_photos.filter(x => x.id !== row.id); save();
@@ -2333,6 +2369,7 @@ function riskOf(c, x){
   return {level, score, reasons: sig.sort((a, b) => b[0] - a[0]).map(s => s[2])};
 }
 VIEWS.clients = async () => {
+  await api.purgeExpiredTrash().catch(e => console.warn('papelera', e));
   const [clients, act, bills, hov, risk, rdOv] = await Promise.all([api.clients(), api.activity(), api.allBilling().catch(() => []), api.healthOverview().catch(() => ({links: [], days: []})), api.riskData().catch(() => ({msgs: [], picks: []})), api.readinessOverview().catch(() => null), refreshSettings()]);
   await avLoad(clients);
   const bp = Object.fromEntries(bills.map(b => [b.client_id, b.plan_name])), progName = id => progOf(id, bp[id]);
@@ -2758,7 +2795,7 @@ function holidayHTML(){
   </div>`;
 }
 VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await welcomeText(true); await refreshSettings();
-  const [ncl, nhov] = await Promise.all([api.clients().catch(() => []), api.healthOverview().catch(() => ({links: []}))]);
+  const [ncl, nhov, trashN] = await Promise.all([api.clients().catch(() => []), api.healthOverview().catch(() => ({links: []})), api.trashPhotos().then(r => r.length).catch(() => 0)]);
   return shell('Perfil', `
   <div class="card item"><div class="avatar lg">${esc(initials(S.me.full_name))}</div><div><h2>${esc(S.me.full_name)}</h2><div class="muted small">${esc(S.me.email || '')}</div><span class="badge navy">Coach</span></div></div>
   ${themeCardHTML()}
@@ -2769,6 +2806,7 @@ VIEWS.coachProfile = async () => { const wt = await welcomeText(), wn = await we
     <button class="btn light block" data-act="openFoodLib">${icon('scale')} Tabla de alimentos (${FOODS_BASE.length + foodsMine().length})</button>
     <button class="btn light block" data-act="openVidLib">${icon('play', true)} Vídeos de ejercicios (${Object.keys(vidAll()).length})</button>
     <button class="btn light block" data-act="progEdit">${icon('edit')} Programas (${progCatalog().length})</button>
+    <button class="btn light block" data-act="openPhotoTrash">${icon('trash')} Papelera de fotos${trashN ? ` (${trashN})` : ''}</button>
   </div>
   <div class="sec-title">Mensajes a todos</div>
   <div class="card stack">
@@ -3053,6 +3091,29 @@ VIEWS.programs = async () => {
   `, {backBtn: true, sub: 'Tus programas'});
 };
 VIEWS.programs.mount = () => bindDraft();
+/* Papelera de fotos: solo coach. Restaurar devuelve la foto a su sitio exacto
+   (misma fila, fecha, pose, notas y archivo); borrar para siempre sí elimina. */
+VIEWS.photoTrash = async () => {
+  if (S.me.role !== 'coach') return shell('Papelera', empty('Solo para el coach', ''), {backBtn: true});
+  await api.purgeExpiredTrash().catch(e => console.warn('papelera', e));
+  const [rows, clients] = await Promise.all([api.trashPhotos().catch(() => []), api.clients().catch(() => [])]);
+  const nameOf = id => clients.find(c => c.id === id)?.full_name || 'Cliente';
+  const urls = await api.fileUrls(rows.map(r => r.path)).catch(() => ({}));
+  S.cache.trash = rows;
+  return shell('Papelera de fotos', `
+    <p class="small muted" style="margin:0 2px 12px">Las fotos borradas se quedan aquí 30 días. Tu cliente no las ve. Pasado ese plazo se borran para siempre.</p>
+    ${rows.length ? `<div class="list">${rows.map(r => { const left = photoTrashDaysLeft(r); return `<div class="card item">
+      ${urls[r.path] ? `<img src="${esc(urls[r.path])}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none">` : '<span class="mini">' + icon('camera') + '</span>'}
+      <div class="grow"><b>${esc(nameOf(r.client_id))}</b>
+        <div class="small muted">${esc(cap(r.pose))} · foto del ${esc(fmtDate(r.date, {day:'numeric', month:'short', year:'numeric'}))}</div>
+        <div class="small ${left <= 3 ? 'bad' : 'muted'}">${left === 0 ? 'Se borra hoy' : `Quedan ${left} día${left === 1 ? '' : 's'}`}</div></div>
+      <div class="stack" style="gap:6px;flex:none">
+        <button class="btn sm gold" data-act="trashRestore" data-id="${esc(r.id)}">Restaurar</button>
+        <button class="btn sm danger" data-act="trashPurge" data-id="${esc(r.id)}">Borrar para siempre</button>
+      </div></div>`; }).join('')}</div>`
+    : empty('Papelera vacía', 'Cuando borres una foto de progreso, se quedará aquí 30 días por si fue un error.')}`,
+    {backBtn: true, sub: 'Fotos borradas', tabs: coachTabs('coachProfile')});
+};
 function lastCheckinHTML(c, mets){
   const ck = [...mets].reverse().find(isCheckin); if (!ck) return '';
   const prev = [...mets].reverse().find(m => m.date < ck.date && m.weight_kg != null);
@@ -5968,6 +6029,7 @@ function progressHTML(c, logs, mets, asCoach, photos = [], urls = {}){
       <p class="tiny muted">S/E/E: sueño, estrés y energía. Los registros antiguos van del 1 al 5 y los nuevos del 1 al 10.</p>` : ''}
     ${mets.length ? `<div class="sec-title">${asCoach ? 'Su cuerpo' : 'Tu cuerpo'}: inicio y ahora</div>${bodyTableHTML(mets, c)}` : ''}
     ${trainingFor(c.id) ? weeklyHTML(logs, mets) : ''}
+    ${asCoach ? `<button class="btn light block" data-act="openPhotoTrash" style="margin-top:14px">${icon('trash')} Papelera de fotos</button>` : ''}
     ${photosHTML(photos, urls)}
     ${trainingFor(c.id) ? `<div class="sec-title">Fuerza</div>
     <div class="card">
@@ -8116,6 +8178,15 @@ const ACT = {
       toast(vidFor(name) ? `Cambiado a ${name}, con su vídeo. Guarda el plan para que se quede.` : `Cambiado a ${name}. Guarda el plan para que se quede.`, 4000); }); },
   setAdd: (el, quiet) => { const e = S.draft.entries[el.dataset.e]; const last = e.sets.at(-1); e.sets.push({reps: '', kg: '', rir: '', _ph: {kg: last.kg || last._ph.kg, reps: last.reps || last._ph.reps, rir: last.rir || last._ph.rir}, _prev: e._last?.sets[e.sets.length] || null, _done: false}); if (quiet !== true) render(); },
   progEdit: () => go('programs'),
+  openPhotoTrash: () => go('photoTrash'),
+  async trashRestore(el){ const r = (S.cache.trash || []).find(x => x.id === el.dataset.id); if (!r) return;
+    el.disabled = true;
+    try { await api.restorePhoto(r); toast('Foto restaurada en su sitio'); render(); }
+    catch(e){ toast(`No se ha podido restaurar: ${e.message || 'error'}`, 6000); el.disabled = false; } },
+  async trashPurge(el){ const r = (S.cache.trash || []).find(x => x.id === el.dataset.id); if (!r) return;
+    if (!(await confirmBox('Borrar para siempre', 'Esta foto se eliminará del todo y ya no se podrá recuperar.', 'Borrar para siempre', true))) return;
+    try { await api.purgePhoto(r); toast('Foto borrada para siempre'); render(); }
+    catch(e){ toast(`No se ha podido borrar: ${e.message || 'error'}`, 6000); } },
   progAdd: () => { S.draft.list.push({name: '', training: false, every: '1', photos: '4', _old: ''}); render(); },
   progDel(el){ const x = S.draft.list[+el.dataset.i], n = x._old ? Object.values(progAll()).filter(v => v === x._old).length : 0;
     if (n) return toast(`${n} cliente${n === 1 ? ' tiene' : 's tienen'} este programa. Cámbiales el programa antes de quitarlo.`, 4500);
@@ -8494,7 +8565,9 @@ const ACT = {
         if (!(await confirmBox('Mover al chat', 'La foto saldrá de Fotos de progreso y quedará en el chat con tu cliente. No se borra.', 'Mover al chat'))) return;
         try { await api.movePhotoToChat(p, S.me.id); toast('Foto movida al chat'); render(); }
         catch(e){ toast(isNetErr(e) ? 'Sin conexión. Inténtalo con internet.' : `No se ha podido mover: ${e.message || 'error'}`, 6000); } };
-      m.querySelector('[data-x=del]').onclick = async () => { close(); if (!(await confirmBox('Borrar foto', 'Se borrará para siempre.', 'Borrar', true))) return; await api.deletePhoto(p); toast('Foto borrada'); render(); };
+      m.querySelector('[data-x=del]').onclick = async () => { close(); if (!(await confirmBox('Borrar foto', S.me.role === 'coach' ? 'Irá a la papelera 30 días. Podrás restaurarla desde Perfil › Papelera de fotos.' : 'Dejará de verse en tu progreso. Tu coach podrá recuperarla durante 30 días si fue un error.', 'Borrar', true))) return;
+        try { await api.deletePhoto(p); toast('Foto enviada a la papelera'); render(); }
+        catch(e){ toast(`No se ha podido borrar: ${e.message || 'error'}`, 6000); } };
     });
   },
   async docDel(el){
